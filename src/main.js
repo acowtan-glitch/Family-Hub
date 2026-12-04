@@ -1,0 +1,525 @@
+import '@fontsource-variable/manrope';
+import { initializeApp } from 'firebase/app';
+import { getAuth, connectAuthEmulator, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, updateProfile } from 'firebase/auth';
+import { initializeFirestore, connectFirestoreEmulator, persistentLocalCache, persistentSingleTabManager, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, onSnapshot, query, orderBy, limit, arrayUnion } from 'firebase/firestore';
+import Anthropic from '@anthropic-ai/sdk';
+import { Capacitor } from '@capacitor/core';
+import { LocalNotifications } from '@capacitor/local-notifications';
+import { firebaseConfig as builtInConfig } from './firebase-config.js';
+
+const REPO = 'acowtan-glitch/family-hub';
+const APK_URL = `https://github.com/${REPO}/releases/latest/download/FamilyHub.apk`;
+const VERSION = Number(__APP_VERSION__) || 0;
+const MODEL = 'claude-opus-5-5';
+
+// ---------- helpers ----------
+const CATS = ['Groceries','Housing','Utilities','Transport','Dining','Kids','Health','Entertainment','Shopping','Insurance','Savings','Income','Other'];
+const LOCS = ['Fridge','Freezer','Pantry','Household','Other'];
+const pad = n => String(n).padStart(2,'0');
+const ymd = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+const pd = s => { const [y,m,d] = String(s).split('-').map(Number); return new Date(y,(m||1)-1,d||1); };
+const today = () => ymd(new Date());
+const addDays = (s,n) => { const d = pd(s); d.setDate(d.getDate()+n); return ymd(d); };
+const addMonths = (s,n) => { const d = pd(s), day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth()+n); d.setDate(Math.min(day,new Date(d.getFullYear(),d.getMonth()+1,0).getDate())); return ymd(d); };
+const nextDue = (s,r) => r==='weekly'?addDays(s,7):r==='biweekly'?addDays(s,14):r==='daily'?addDays(s,1):r==='yearly'?addMonths(s,12):r==='monthly'?addMonths(s,1):s;
+const dayDiff = (a,b) => Math.round((pd(b)-pd(a))/864e5);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = n => (Number(n)<0?'−':'')+'$'+Math.abs(Number(n)||0).toLocaleString('en-CA',{minimumFractionDigits:2,maximumFractionDigits:2});
+const fmt0 = n => (Number(n)<0?'−':'')+'$'+Math.abs(Math.round(Number(n)||0)).toLocaleString('en-CA');
+const dayLabel = s => { const n = dayDiff(today(),s); if(n===0)return'Today'; if(n===1)return'Tomorrow'; if(n===-1)return'Yesterday'; return pd(s).toLocaleDateString('en-CA',{weekday:'long',month:'short',day:'numeric'}); };
+const short = s => pd(s).toLocaleDateString('en-CA',{month:'short',day:'numeric'});
+const t12 = t => { if(!t)return'All day'; const [h,m] = t.split(':').map(Number); return `${(h%12)||12}:${pad(m)}${h<12?'am':'pm'}`; };
+const $ = id => document.getElementById(id);
+const newId = () => Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const ls = { get(k,d){ try{ const v = localStorage.getItem(k); return v===null?d:JSON.parse(v); }catch(e){ return d; } }, set(k,v){ try{ localStorage.setItem(k,JSON.stringify(v)); }catch(e){} } };
+
+// ---------- state ----------
+const S = { bills:[], txns:[], items:[], events:[], tasks:[], home:{} };
+const COLLS = ['bills','txns','items','events','tasks'];
+let fb = null, auth = null, fs = null, me = null, hid = null, unsubs = [], aiKey = '', ai = null;
+let tab = 'today', pSeg = 'list', mOff = 0, busy = false, lastDel = null, brief = (ls.get('fh-brief',{})[today()] || '');
+let chat = { system:null, messages:[], view:[] }, update = null;
+
+const nm = id => id==='both' ? 'Both' : ((S.home.names||{})[id] || 'Someone').split(' ')[0];
+const members = () => S.home.members || [];
+const whoOpts = () => [['both','Both of us'], ...members().map(id => [id, nm(id)])];
+const SPEC = {
+  bills:{label:'Bill',f:[['name','Name','text'],['amount','Amount ($)','number'],['due','Next due date','date'],['repeat','Repeats','select',()=>['monthly','biweekly','weekly','yearly','none']],['category','Category','select',()=>CATS],['autopay','Paid automatically (autopay)','check']],def:()=>({due:today(),repeat:'monthly',category:'Utilities'})},
+  txns:{label:'Transaction',f:[['kind','Type','select',()=>[['expense','Money out'],['income','Money in']]],['amount','Amount ($)','number'],['category','Category','select',()=>CATS],['note','Note','text'],['date','Date','date']],def:()=>({kind:'expense',date:today(),category:'Groceries'})},
+  items:{label:'Pantry item',f:[['name','Item','text'],['qty','How many we have','number'],['unit','Unit (optional)','text'],['low','Restock when at or below','number'],['location','Where','select',()=>LOCS],['expires','Best before (optional)','date'],['onList','On the shopping list','check']],def:()=>({qty:1,low:0,location:'Pantry'})},
+  events:{label:'Event',f:[['title','What','text'],['date','Date','date'],['time','Time (blank = all day)','time'],['who','Who','select',whoOpts],['repeat','Repeats','select',()=>['none','weekly']],['notes','Notes','text']],def:()=>({date:today(),who:'both',repeat:'none'})},
+  tasks:{label:'To-do',f:[['title','What needs doing','text'],['who','Who','select',whoOpts],['due','Due (optional)','date'],['repeat','Repeats','select',()=>['none','daily','weekly','monthly']]],def:()=>({who:'both',repeat:'none'})}
+};
+const optList = o => o().map(x => Array.isArray(x) ? x : [x,x]);
+function clean(coll, data, base){
+  const out = { ...(base||{}) };
+  for (const [k,,t,o] of SPEC[coll].f){
+    if (!(k in data)) continue; let v = data[k];
+    if (t==='number') v = Math.round((parseFloat(String(v).replace(/[$,]/g,''))||0)*100)/100;
+    else if (t==='check') v = v===true || v==='true' || v==='on';
+    else if (t==='date') v = /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : '';
+    else if (t==='time') v = /^\d{2}:\d{2}$/.test(v) ? v : '';
+    else if (t==='select'){ const ok = optList(o); const hit = ok.find(([id,l]) => String(id).toLowerCase()===String(v).toLowerCase() || (k==='who' && String(l).toLowerCase()===String(v).toLowerCase())); v = hit ? hit[0] : ok[0][0]; }
+    else v = String(v ?? '').slice(0,140);
+    out[k] = v;
+  }
+  return out;
+}
+
+// ---------- data writes (one at a time per document) ----------
+const Q = {};
+const ref = (coll,id) => doc(fs,'households',hid,coll,id);
+function w(coll,id,body){
+  const key = coll+'/'+id;
+  Q[key] = (Q[key]||Promise.resolve()).then(() => body===null ? deleteDoc(ref(coll,id)) : setDoc(ref(coll,id), body))
+    .catch(e => toast(e?.code==='permission-denied' ? 'You don’t have access to change this hub.' : 'Could not save. It will retry when you’re back online.'));
+  return Q[key];
+}
+function put(coll,id,body){
+  const b = { ...body }; delete b.id; b.updated = Date.now(); if (me) b.by = b.by || me.uid;
+  const arr = S[coll], i = arr.findIndex(x => x.id===id);
+  if (i>=0) arr[i] = { id, ...b }; else arr.push({ id, ...b });
+  render(); return w(coll,id,b);
+}
+function del(coll,id){ const r = S[coll].find(x => x.id===id); if(!r) return; lastDel = { coll, r }; S[coll] = S[coll].filter(x => x.id!==id); render(); w(coll,id,null); toast('Deleted',true); }
+function saveHome(patch){ S.home = { ...S.home, ...patch }; render(); return updateDoc(doc(fs,'households',hid), patch).catch(() => toast('Could not save settings.')); }
+
+// ---------- derived ----------
+const ym0 = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}`; };
+const ym = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth()+mOff); return `${d.getFullYear()}-${pad(d.getMonth()+1)}`; };
+function month(key){ const tx = S.txns.filter(t => String(t.date).startsWith(key)); const inc = tx.filter(t => t.kind==='income').reduce((a,t)=>a+(+t.amount||0),0); const out = tx.filter(t => t.kind!=='income').reduce((a,t)=>a+(+t.amount||0),0); const by = {}; tx.filter(t => t.kind!=='income').forEach(t => by[t.category||'Other'] = (by[t.category||'Other']||0)+(+t.amount||0)); return { tx, inc, out, by }; }
+const openBills = () => S.bills.filter(b => !b.paidOn).sort((a,b) => String(a.due).localeCompare(b.due));
+const lowItems = () => S.items.filter(i => +i.low>0 && (+i.qty||0) <= +i.low);
+const listItems = () => S.items.filter(i => i.onList).sort((a,b) => String(a.name).localeCompare(b.name));
+const expiring = () => S.items.filter(i => i.expires && +i.qty>0 && dayDiff(today(),i.expires)<=3).sort((a,b) => a.expires.localeCompare(b.expires));
+function agenda(from, days){
+  const out = {}; for (let n=0;n<days;n++) out[addDays(from,n)] = [];
+  const keys = Object.keys(out), last = keys[keys.length-1];
+  for (const e of S.events){ if(!e.date) continue; if (e.repeat==='weekly'){ for (const d of keys) if (d>=e.date && dayDiff(e.date,d)%7===0) out[d].push({k:'event',r:e,time:e.time}); } else if (out[e.date]) out[e.date].push({k:'event',r:e,time:e.time}); }
+  for (const b of openBills()) if (out[b.due]) out[b.due].push({k:'bill',r:b,time:''});
+  for (const t of S.tasks) if (!t.done && t.due){ const d = t.due<from ? from : t.due; if (out[d] && d<=last) out[d].push({k:'task',r:t,time:'',late:t.due<from}); }
+  for (const d of keys) out[d].sort((a,b) => (a.time||'00').localeCompare(b.time||'00'));
+  return out;
+}
+
+// ---------- shell ----------
+const TABS = [['today','Today','<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>'],['money','Money','<rect x="2" y="6" width="20" height="13" rx="3"/><path d="M2 10h20M6 15h4"/>'],['pantry','Groceries','<path d="M6 7h12l-1 13H7z"/><path d="M9 7a3 3 0 0 1 6 0"/>'],['plan','Schedule','<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/>'],['ask','Ask AI','<path d="M12 3l2.2 5.3L20 9l-4.4 3.8L17 19l-5-3.2L7 19l1.4-6.2L4 9l5.8-.7z"/>']];
+function mountShell(){
+  document.body.classList.remove('noapp');
+  $('app').innerHTML = `<header><div class="hrow"><div><h1 id="hName">Family Hub</h1><div class="sub" id="hSub"></div></div><div class="acts" style="margin:0;flex-wrap:nowrap"><div class="sync"><i class="dot" id="dot"></i><span id="syncT">Syncing</span></div><button class="hbtn" data-act="settings" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button></div></div></header>
+  <main id="view"></main><nav class="tabs" id="tabs">${TABS.map(([id,l,ic]) => `<button class="tab" data-tab="${id}" aria-label="${l}"><svg viewBox="0 0 24 24">${ic}</svg>${l}</button>`).join('')}</nav>
+  <div class="sheet-bg" id="sheetBg"><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div></div>
+  <div class="toast" id="toast"><span id="toastT"></span><button id="toastU" hidden>Undo</button></div>
+  <input type="file" id="receipt" accept="image/*" hidden>`;
+  $('sheetBg').addEventListener('click', e => { if (e.target.id==='sheetBg') closeSheet(); });
+  $('toastU').onclick = () => { if (lastDel){ const { coll, r } = lastDel; put(coll, r.id, r); lastDel = null; } $('toast').classList.remove('on'); };
+  $('receipt').addEventListener('change', onReceipt);
+}
+function sync(state){ const d = $('dot'), t = $('syncT'); if(!d) return; d.className = 'dot'+(state==='live'?' live':state==='off'?' off':''); t.textContent = state==='live'?'Live':state==='off'?'Offline':'Syncing'; }
+window.addEventListener('online', () => sync('live')); window.addEventListener('offline', () => sync('off'));
+
+// ---------- views ----------
+const row = (inner,act) => `<button class="row" ${act}>${inner}</button>`;
+function itemRow(x){
+  const r = x.r, a = `data-act="edit" data-c="${x.k==='event'?'events':x.k==='bill'?'bills':'tasks'}" data-id="${esc(r.id)}"`;
+  if (x.k==='event') return row(`<span class="time">${esc(t12(r.time))}</span><span class="main"><span class="t">${esc(r.title)}</span><span class="m">${esc(nm(r.who||'both'))}${r.notes?' · '+esc(r.notes):''}${r.repeat==='weekly'?' · weekly':''}</span></span>`, a);
+  if (x.k==='bill') return row(`<span class="time">Bill</span><span class="main"><span class="t">${esc(r.name)} due</span><span class="m">${r.autopay?'Autopay':'Pay manually'}</span></span><span class="amt">${fmt(r.amount)}</span>`, a);
+  return `<div class="row"><button class="chk" data-act="done" data-id="${esc(r.id)}" aria-label="Mark done"></button><span class="main"><span class="t">${esc(r.title)}</span><span class="m">${esc(nm(r.who||'both'))}${x.late?' · overdue':''}</span></span>${x.late?'<span class="tag warn">Late</span>':''}</div>`;
+}
+function billRow(b){ const n = dayDiff(today(),b.due); return `<div class="row"><span class="main" data-act="edit" data-c="bills" data-id="${esc(b.id)}" role="button" tabindex="0"><span class="t">${esc(b.name)}</span><span class="m">${n<0?'Overdue · ':''}${esc(dayLabel(b.due))} · ${esc(b.repeat||'once')}${b.autopay?' · autopay':''}</span></span><span class="amt">${fmt(b.amount)}</span><button class="btn sm ghost" data-act="pay" data-id="${esc(b.id)}">Paid</button></div>`; }
+const noAI = () => !aiKey;
+const aiHint = () => noAI() ? '<p class="muted" style="margin:6px 4px 14px">Add your AI key in Settings (gear icon) to turn on the assistant, briefings and receipt scanning.</p>' : '<p class="muted" style="margin:6px 4px 14px">AI files it in the right place: bills, spending, groceries, events or to-dos.</p>';
+
+function vToday(){
+  const h = new Date().getHours(), g = h<12?'Good morning':h<18?'Good afternoon':'Good evening';
+  const m = month(ym0()), bud = Object.values(S.home.budget||{}).reduce((a,b)=>a+(+b||0),0);
+  const wk = openBills().filter(b => dayDiff(today(),b.due)<=7); const ag = agenda(today(),1)[today()], late = S.tasks.filter(t => !t.done && t.due && t.due<today());
+  return `${update?`<a class="update" href="${esc(APK_URL)}">Update available — tap to download version ${esc(update)}</a>`:''}
+  <h2 style="margin-top:4px">${g}, ${esc(nm(me.uid))}</h2>
+  <form class="ask" data-form="quick"><input id="quick" placeholder="Tell the hub anything: “dentist Thu 3pm”, “out of milk”" autocomplete="off" aria-label="Tell the hub"><button class="btn sm" ${noAI()?'disabled':''}>Add</button></form>${aiHint()}
+  <div class="grid">
+   <div class="stat"><span>Spent this month</span><b>${fmt0(m.out)}</b><span>${bud?`of ${fmt0(bud)} budget`:'No budget set'}</span></div>
+   <div class="stat"><span>Bills next 7 days</span><b>${fmt0(wk.reduce((a,b)=>a+(+b.amount||0),0))}</b><span>${wk.length} bill${wk.length===1?'':'s'}</span></div>
+   <div class="stat"><span>Shopping list</span><b>${listItems().length}</b><span>${lowItems().filter(i=>!i.onList).length} running low</span></div>
+   <div class="stat"><span>Today</span><b>${ag.length}</b><span>${late.length?late.length+' overdue':'things planned'}</span></div>
+  </div>
+  <h2>Daily briefing <button class="btn sm ghost" data-act="brief" ${noAI()?'disabled':''}>${brief?'Refresh':'Get briefing'}</button></h2>
+  <div class="card"><div class="ai ${brief?'':'load'}" id="briefT">${brief?esc(brief):'Tap “Get briefing” for a short rundown of today: what’s due, what’s running low, how the budget is pacing, and anything to watch.'}</div></div>
+  <h2>Today <small>${esc(new Date().toLocaleDateString('en-CA',{weekday:'long',month:'long',day:'numeric'}))}</small></h2>
+  <div class="list">${[...late.map(t => ({k:'task',r:t,late:true})), ...ag.filter(x => !x.late)].map(itemRow).join('') || '<div class="empty">Nothing planned today.</div>'}</div>
+  ${wk.length?`<h2>Bills due soon</h2><div class="list">${wk.map(billRow).join('')}</div>`:''}
+  ${expiring().length?`<h2>Use it up</h2><div class="list">${expiring().map(i => row(`<span class="main"><span class="t">${esc(i.name)}</span><span class="m">${esc(i.location||'')}</span></span><span class="tag warn">${dayDiff(today(),i.expires)<0?'Expired':'By '+esc(short(i.expires))}</span>`, `data-act="edit" data-c="items" data-id="${esc(i.id)}"`)).join('')}</div>`:''}`;
+}
+function vMoney(){
+  const key = ym(), m = month(key), bud = S.home.budget||{}; const label = pd(key+'-01').toLocaleDateString('en-CA',{month:'long',year:'numeric'});
+  const cats = [...new Set([...Object.keys(bud).filter(k => +bud[k]>0), ...Object.keys(m.by)])];
+  const budTotal = Object.values(bud).reduce((a,b)=>a+(+b||0),0);
+  const first = pd(key+'-01'), dim = new Date(first.getFullYear(), first.getMonth()+1, 0).getDate(), dn = mOff===0 ? new Date().getDate() : dim, pace = mOff===0 && dn>0 ? m.out/dn*dim : m.out;
+  return `<h2 style="margin-top:4px"><span>${esc(label)}</span><span class="acts" style="margin:0"><button class="btn sm ghost" data-act="mprev" aria-label="Previous month">‹</button><button class="btn sm ghost" data-act="mnext" aria-label="Next month" ${mOff>=0?'disabled':''}>›</button></span></h2>
+  <div class="grid">
+   <div class="stat"><span>Money in</span><b style="color:var(--ok)">${fmt0(m.inc)}</b></div>
+   <div class="stat"><span>Money out</span><b>${fmt0(m.out)}</b></div>
+   <div class="stat"><span>Left over</span><b>${fmt0(m.inc-m.out)}</b></div>
+   <div class="stat"><span>${mOff===0?'On pace for':'Budget'}</span><b style="${budTotal&&pace>budTotal?'color:var(--warn)':''}">${fmt0(mOff===0?pace:budTotal)}</b><span>${budTotal?'vs '+fmt0(budTotal)+' budget':'set a budget'}</span></div>
+  </div>
+  <h2>Budget by category <button class="btn sm ghost" data-act="budget">Edit budget</button></h2>
+  <div class="card">${cats.length ? cats.map(c => { const s = m.by[c]||0, b = +bud[c]||0, p = b ? Math.min(100, s/b*100) : 100; return `<div class="cat"><div class="l"><span>${esc(c)}</span><span>${fmt0(s)}${b?' / '+fmt0(b):''}</span></div><div class="bar"><i class="${b&&s>b?'over':''}" style="width:${p}%"></i></div></div>`; }).join('') : '<div class="empty">Set a monthly budget, then log spending to see where it goes.</div>'}</div>
+  <h2>Bills <button class="btn sm" data-act="new" data-c="bills">+ Bill</button></h2>
+  <div class="list">${openBills().map(billRow).join('') || '<div class="empty">Add your recurring bills (rent, hydro, phone, insurance) and the hub tracks due dates and reminds you.</div>'}</div>
+  <h2>Transactions <span class="acts" style="margin:0"><button class="btn sm ghost" data-act="scan" ${noAI()?'disabled':''}>Scan receipt</button><button class="btn sm" data-act="new" data-c="txns">+ Add</button></span></h2>
+  <div class="list">${m.tx.slice().sort((a,b) => String(b.date).localeCompare(a.date)).map(t => row(`<span class="main"><span class="t">${esc(t.note||t.category)}</span><span class="m">${esc(short(t.date))} · ${esc(t.category)}${t.by?' · '+esc(nm(t.by)):''}</span></span><span class="amt" style="${t.kind==='income'?'color:var(--ok)':''}">${t.kind==='income'?'+':''}${fmt(t.amount)}</span>`, `data-act="edit" data-c="txns" data-id="${esc(t.id)}"`)).join('') || '<div class="empty">No transactions this month yet.</div>'}</div>
+  <p class="muted">Amounts in CAD. Don’t store bank passwords or full card numbers here.</p>`;
+}
+function vPantry(){
+  const L = listItems(), low = lowItems().filter(i => !i.onList);
+  const head = `<div class="seg"><button class="${pSeg==='list'?'on':''}" data-act="seg" data-v="list">Shopping list (${L.length})</button><button class="${pSeg==='house'?'on':''}" data-act="seg" data-v="house">In the house (${S.items.filter(i => +i.qty>0).length})</button></div>`;
+  if (pSeg==='list') return head + `<form class="ask" data-form="addList"><input id="addList" placeholder="Add to the list…" autocomplete="off" aria-label="Add to shopping list"><button class="btn sm">Add</button></form>
+  <div class="acts" style="margin-top:12px">${low.length?`<button class="btn sm ghost" data-act="addLow">Add ${low.length} running-low</button>`:''}<button class="btn sm ghost" data-act="scan" ${noAI()?'disabled':''}>Scan receipt</button></div>
+  <div class="list">${L.map(i => `<div class="row"><button class="chk" data-act="bought" data-id="${esc(i.id)}" aria-label="Bought ${esc(i.name)}"></button><span class="main" data-act="edit" data-c="items" data-id="${esc(i.id)}" role="button" tabindex="0"><span class="t">${esc(i.name)}</span><span class="m">${+i.qty>0?'Have '+esc(i.qty)+' '+esc(i.unit||''):'None at home'}</span></span></div>`).join('') || '<div class="empty">The list is empty. Checking an item off adds it to the house.</div>'}</div>`;
+  const groups = LOCS.map(l => [l, S.items.filter(i => (i.location||'Other')===l && (+i.qty>0 || +i.low>0)).sort((a,b) => String(a.name).localeCompare(b.name))]).filter(g => g[1].length);
+  return head + `<div class="acts"><button class="btn sm" data-act="new" data-c="items">+ Item</button><button class="btn sm ghost" data-act="cook" ${noAI()?'disabled':''}>What can we cook?</button></div>
+  <div class="card" id="cookC" hidden><div class="ai" id="cookT"></div></div>
+  ${groups.map(([l,its]) => `<div class="day">${esc(l)}</div><div class="list">${its.map(i => { const lw = +i.low>0 && +i.qty<=+i.low, ex = i.expires && dayDiff(today(),i.expires)<=3; return `<div class="row"><span class="main" data-act="edit" data-c="items" data-id="${esc(i.id)}" role="button" tabindex="0"><span class="t">${esc(i.name)}</span><span class="m">${esc(i.unit||'')}${ex?' · best before '+esc(short(i.expires)):''}</span></span>${lw?'<span class="tag warn">Low</span>':''}<span class="step"><button data-act="qty" data-d="-1" data-id="${esc(i.id)}" aria-label="One less">−</button><b>${esc(i.qty)}</b><button data-act="qty" data-d="1" data-id="${esc(i.id)}" aria-label="One more">+</button></span></div>`; }).join('')}</div>`).join('') || '<div class="empty">Track what’s in the fridge and pantry. Set a restock level and the hub tells you when to buy more.</div>'}`;
+}
+function vPlan(){
+  const ag = agenda(today(),14), open = S.tasks.filter(t => !t.done).sort((a,b) => String(a.due||'9').localeCompare(b.due||'9'));
+  return `<div class="acts" style="margin-top:0"><button class="btn sm" data-act="new" data-c="events">+ Event</button><button class="btn sm ghost" data-act="new" data-c="tasks">+ To-do</button></div>
+  <h2>To-dos <small>${open.length} open</small></h2>
+  <div class="list">${open.map(t => `<div class="row"><button class="chk" data-act="done" data-id="${esc(t.id)}" aria-label="Mark done"></button><span class="main" data-act="edit" data-c="tasks" data-id="${esc(t.id)}" role="button" tabindex="0"><span class="t">${esc(t.title)}</span><span class="m">${esc(nm(t.who||'both'))}${t.due?' · '+esc(dayLabel(t.due)):''}${t.repeat&&t.repeat!=='none'?' · '+esc(t.repeat):''}</span></span>${t.due&&t.due<today()?'<span class="tag warn">Late</span>':''}</div>`).join('') || '<div class="empty">No open to-dos.</div>'}</div>
+  <h2>Next two weeks</h2>
+  ${Object.entries(ag).map(([d,xs]) => `<div class="day">${esc(dayLabel(d))}</div>${xs.filter(x => x.k!=='task').length?`<div class="list">${xs.filter(x => x.k!=='task').map(itemRow).join('')}</div>`:'<div class="muted" style="margin:0 4px 4px">Free</div>'}`).join('')}`;
+}
+function vAsk(){
+  return `<h2 style="margin-top:4px">Ask your hub ${chat.view.length?'<button class="btn sm ghost" data-act="newchat">New chat</button>':''}</h2>
+  <div class="chips">${['How are we doing on budget this month?','Plan dinners for this week from what we have','What bills are coming up?','Which bills could we cut or lower?','Make a shopping list for tacos','What does our week look like?'].map(q => `<button data-act="chip">${esc(q)}</button>`).join('')}</div>
+  <div class="chat" id="chat">${chat.view.map(c => `<div class="msg ${c.role==='user'?'u':'a'}">${esc(c.text)}</div>`).join('') || `<div class="card muted">${noAI()?'Add your AI key in Settings to turn on the assistant.':'Ask anything about your money, groceries or schedule. The assistant sees everything in the hub and can add or update things: “add a $60 internet bill on the 20th”, “we used the last of the eggs”.'}</div>`}</div>
+  <form class="ask" data-form="ask"><input id="askI" placeholder="${noAI()?'AI is off: add a key in Settings':'Ask or tell me something…'}" autocomplete="off" aria-label="Ask the assistant" ${noAI()?'disabled':''}><button class="btn sm" ${!noAI()&&!busy?'':'disabled'}>${busy?'…':'Send'}</button></form>`;
+}
+function render(){
+  const v = $('view'); if (!v) return;
+  const keep = document.activeElement?.id, val = keep ? $(keep)?.value : null;
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.tab===tab));
+  $('hName').textContent = S.home.name || 'Family Hub';
+  $('hSub').textContent = members().length>1 ? members().map(nm).join(' & ') : 'Invite your partner in Settings';
+  v.innerHTML = ({ today:vToday, money:vMoney, pantry:vPantry, plan:vPlan, ask:vAsk }[tab] || vToday)();
+  if (keep && $(keep)){ $(keep).value = val || ''; $(keep).focus(); }
+  if (tab==='ask') $('chat')?.lastElementChild?.scrollIntoView({ block:'end' });
+  scheduleReminders();
+}
+
+// ---------- sheets ----------
+function openSheet(html){ $('sheet').innerHTML = html; $('sheetBg').classList.add('on'); }
+function closeSheet(){ $('sheetBg')?.classList.remove('on'); }
+function openForm(coll,id){
+  const sp = SPEC[coll], rec = id ? S[coll].find(x => x.id===id) : { ...sp.def() }; if (!rec) return;
+  openSheet(`<h3>${id?'Edit':'New'} ${sp.label.toLowerCase()}</h3><form data-form="rec" data-c="${coll}" data-id="${esc(id||'')}">${sp.f.map(([k,l,t,o]) => t==='check'
+    ? `<label class="f c"><input type="checkbox" name="${k}" ${rec[k]?'checked':''}><span>${esc(l)}</span></label>`
+    : t==='select' ? `<label class="f"><span>${esc(l)}</span><select name="${k}">${optList(o).map(([v,lb]) => `<option value="${esc(v)}" ${String(rec[k])===String(v)?'selected':''}>${esc(String(lb).replace(/^./, c => c.toUpperCase()))}</option>`).join('')}</select></label>`
+    : `<label class="f"><span>${esc(l)}</span><input name="${k}" type="${t}" ${t==='number'?'step="any" inputmode="decimal"':''} value="${esc(rec[k]??'')}"></label>`).join('')}
+  <div class="acts" style="justify-content:space-between;margin-top:16px"><span>${id?'<button type="button" class="btn ghost" data-act="del" style="color:var(--warn)">Delete</button>':''}</span><span class="acts" style="margin:0"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn">Save</button></span></div></form>`);
+}
+function openBudget(){ const b = S.home.budget||{}; openSheet(`<h3>Monthly budget</h3><p class="muted">How much you plan to spend each month per category. Leave blank to skip.</p><form data-form="budget">${CATS.filter(c => c!=='Income').map(c => `<label class="f"><span>${esc(c)}</span><input name="${esc(c)}" type="number" step="any" inputmode="decimal" value="${esc(b[c]||'')}"></label>`).join('')}<div class="acts" style="justify-content:flex-end"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn">Save</button></div></form>`); }
+function openSettings(){
+  const notif = ls.get('fh-notif', true);
+  openSheet(`<h3>Settings</h3>
+  <form data-form="settings">
+   <label class="f"><span>Hub name</span><input name="hname" value="${esc(S.home.name||'')}" placeholder="Family Hub"></label>
+   <label class="f"><span>Your name</span><input name="myname" value="${esc((S.home.names||{})[me.uid]||'')}"></label>
+   <label class="f"><span>AI key (from console.anthropic.com) — shared with your household</span><input name="aikey" type="password" autocomplete="off" placeholder="${aiKey?'Saved. Paste a new key to replace it':'sk-ant-…'}"></label>
+   <label class="f c"><input type="checkbox" name="notif" ${notif?'checked':''}><span>Reminders on this phone (bills, events, to-dos)</span></label>
+   <div class="acts" style="justify-content:flex-end"><button class="btn">Save</button></div>
+  </form>
+  <h3 style="margin-top:18px">Invite your partner</h3>
+  <p class="muted">They install the app, create an account, choose “Join a hub” and enter this code.</p>
+  <div class="code" id="inv">${esc(hid)}</div>
+  <div class="acts"><button class="btn sm ghost" data-act="copy">Copy code</button></div>
+  <h3 style="margin-top:18px">App</h3>
+  <p class="muted">Version ${VERSION||'dev'} · signed in as ${esc(me.email||'')}</p>
+  <p class="muted">Install link for another phone:<br><span class="code" style="display:block;margin-top:6px">${esc(APK_URL)}</span></p>
+  <div class="acts"><button class="btn sm ghost" data-act="copyapk">Copy install link</button><button class="btn sm ghost" data-act="signout" style="color:var(--warn)">Sign out</button></div>`);
+}
+
+// ---------- actions ----------
+function pay(id){ const b = S.bills.find(x => x.id===id); if(!b) return; put('txns', newId(), { date:today(), amount:+b.amount||0, kind:'expense', category:b.category||'Other', note:b.name }); put('bills', id, b.repeat && b.repeat!=='none' ? { ...b, due:nextDue(b.due,b.repeat), lastPaid:today() } : { ...b, paidOn:today() }); toast(`${b.name} marked paid and logged`); }
+function doneTask(id){ const t = S.tasks.find(x => x.id===id); if(!t) return; put('tasks', id, t.repeat && t.repeat!=='none' ? { ...t, due:nextDue(t.due||today(), t.repeat) } : { ...t, done:true, doneOn:today() }); toast('Done'); }
+function bought(id){ const i = S.items.find(x => x.id===id); if(!i) return; put('items', id, { ...i, onList:false, qty:Math.max((+i.qty||0)+1, (+i.low||0)+1) }); }
+function addToList(name){ name = String(name).trim(); if(!name) return; const ex = S.items.find(i => String(i.name).toLowerCase()===name.toLowerCase()); if (ex) put('items', ex.id, { ...ex, onList:true }); else put('items', newId(), { name, qty:0, low:0, location:'Pantry', onList:true }); }
+async function copy(text){ try{ await navigator.clipboard.writeText(text); toast('Copied'); }catch(e){ toast('Press and hold the text to copy it'); } }
+
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-act],[data-tab]'); if (!t) return;
+  if (t.dataset.tab){ tab = t.dataset.tab; render(); scrollTo(0,0); return; }
+  const a = t.dataset.act, id = t.dataset.id;
+  const act = {
+    edit:()=>openForm(t.dataset.c,id), new:()=>openForm(t.dataset.c), close:closeSheet,
+    del:()=>{ const f = $('sheet').querySelector('form'); closeSheet(); del(f.dataset.c, f.dataset.id); },
+    pay:()=>pay(id), done:()=>doneTask(id), bought:()=>bought(id),
+    qty:()=>{ const i = S.items.find(x => x.id===id); if (i) put('items', id, { ...i, qty:Math.max(0,(+i.qty||0)+(+t.dataset.d)) }); },
+    seg:()=>{ pSeg = t.dataset.v; render(); },
+    addLow:()=>{ lowItems().filter(i => !i.onList).forEach(i => put('items', i.id, { ...i, onList:true })); toast('Running-low items added'); },
+    mprev:()=>{ mOff--; render(); }, mnext:()=>{ mOff = Math.min(0,mOff+1); render(); },
+    budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(),
+    chip:()=>askAI(t.textContent), newchat:()=>{ chat = { system:null, messages:[], view:[] }; render(); },
+    copy:()=>copy(hid), copyapk:()=>copy(APK_URL), signout:()=>{ closeSheet(); signOut(auth); }
+  }[a];
+  if (act) act();
+});
+document.addEventListener('keydown', e => { if (e.key==='Escape') closeSheet(); if ((e.key==='Enter'||e.key===' ') && e.target.matches('[role=button]')){ e.preventDefault(); e.target.click(); } });
+document.addEventListener('submit', async e => {
+  const f = e.target, k = f.dataset.form; if (!k || k.startsWith('auth')) return; e.preventDefault();
+  if (k==='rec'){
+    const c = f.dataset.c, id = f.dataset.id, fd = {};
+    SPEC[c].f.forEach(([n,,t]) => { fd[n] = t==='check' ? f.elements[n].checked : f.elements[n].value; });
+    const first = SPEC[c].f[0][0];
+    if (c!=='txns' && !String(fd[first]).trim()){ f.elements[first].focus(); return; }
+    if (c==='txns' && !(+fd.amount>0)){ f.elements.amount.focus(); return; }
+    put(c, id||newId(), clean(c, fd, id ? S[c].find(x => x.id===id) : {})); closeSheet();
+  } else if (k==='budget'){
+    const b = {}; CATS.forEach(c => { const v = f.elements[c]?.value; if (v && +v>0) b[c] = +v; }); saveHome({ budget:b }); closeSheet();
+  } else if (k==='settings'){
+    const patch = {}; const hn = f.elements.hname.value.trim().slice(0,40), mn = f.elements.myname.value.trim().slice(0,40);
+    if (hn !== (S.home.name||'')) patch.name = hn;
+    if (mn && mn !== (S.home.names||{})[me.uid]) patch[`names.${me.uid}`] = mn;
+    if (Object.keys(patch).length) await saveHome(patch);
+    const key = f.elements.aikey.value.trim();
+    if (key){ await setDoc(doc(fs,'households',hid,'private','ai'), { key }).catch(() => toast('Could not save the AI key.')); }
+    ls.set('fh-notif', f.elements.notif.checked); if (f.elements.notif.checked) await askNotif(); else cancelReminders();
+    closeSheet(); toast('Settings saved');
+  } else if (k==='addList'){ addToList($('addList').value); $('addList').value=''; }
+  else if (k==='quick'){ const v = $('quick').value.trim(); if (v){ $('quick').value=''; quick(v); } }
+  else if (k==='ask'){ const v = $('askI').value.trim(); if (v) askAI(v); }
+});
+let tt; function toast(msg, undo){ const el = $('toast'); if (!el) return; $('toastT').textContent = msg; $('toastU').hidden = !undo; el.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => el.classList.remove('on'), undo?6000:3500); }
+
+// ---------- AI (Claude API, called from the phone with the household's own key) ----------
+function ctx(){
+  const m = month(ym0()); const d = new Date(); d.setDate(1); d.setMonth(d.getMonth()-1); const p = month(`${d.getFullYear()}-${pad(d.getMonth()+1)}`);
+  return JSON.stringify({ today:today(), weekday:new Date().toLocaleDateString('en-CA',{weekday:'long'}), time:new Date().toTimeString().slice(0,5),
+    members:members().map(id => ({ id, name:(S.home.names||{})[id]||'Someone', isMe:id===me.uid })), budget:S.home.budget||{},
+    thisMonth:{ income:m.inc, spent:m.out, byCategory:m.by }, lastMonth:{ income:p.inc, spent:p.out, byCategory:p.by },
+    bills:openBills().map(({id,name,amount,due,repeat,category,autopay}) => ({id,name,amount,due,repeat,category,autopay})),
+    recentTxns:S.txns.slice().sort((a,b) => String(b.date).localeCompare(a.date)).slice(0,80).map(({id,date,amount,kind,category,note}) => ({id,date,amount,kind,category,note})),
+    pantry:S.items.map(({id,name,qty,unit,low,location,expires,onList}) => ({id,name,qty,unit,low,location,expires,onList})),
+    events:Object.entries(agenda(today(),30)).flatMap(([dd,xs]) => xs.filter(x => x.k==='event').map(x => ({ id:x.r.id, date:dd, time:x.r.time, title:x.r.title, who:x.r.who, repeat:x.r.repeat }))),
+    openTasks:S.tasks.filter(t => !t.done).map(({id,title,who,due,repeat}) => ({id,title,who,due,repeat})) });
+}
+const RULES = () => `You are the assistant inside a couple's shared Family Hub phone app (Ontario, Canada; money in CAD). Today is ${today()} (${new Date().toLocaleDateString('en-CA',{weekday:'long'})}).
+Be warm, brief and practical: short paragraphs or tight lines, plain text only (no markdown symbols like # or *). When the user states a fact or asks for a change, use the tools to add or update records, then confirm in one short line what you did. Never invent data; the household data arrives with each message. Dates are YYYY-MM-DD and times HH:MM 24h; resolve words like "Thursday" relative to today.
+Collections and fields:
+- bills: name, amount, due, repeat (monthly|biweekly|weekly|yearly|none), category, autopay (bool)
+- txns: kind (expense|income), amount, category, note, date
+- items (pantry and shopping list in one): name, qty, unit, low (restock level), location (Fridge|Freezer|Pantry|Household|Other), expires, onList (bool)
+- events: title, date, time, who (member id or "both"), repeat (none|weekly), notes
+- tasks: title, who, due, repeat (none|daily|weekly|monthly), done (bool)
+Categories: ${CATS.join(', ')}.
+If a pantry item already exists, update it rather than adding a duplicate ("out of milk" means qty 0 and onList true). Use pay_bill when a bill has been paid. Offer general guidance only, not professional financial advice.`;
+const COLL_ENUM = ['bills','txns','items','events','tasks'];
+const TOOLS = [
+  { name:'add_record', description:'Create a new record in the household hub. Put the record fields in data, using the field names listed in the instructions for that collection.', input_schema:{ type:'object', properties:{ collection:{ type:'string', enum:COLL_ENUM }, data:{ type:'object', description:'Field values for the new record.' } }, required:['collection','data'] } },
+  { name:'update_record', description:'Change fields on an existing record, found by its id from the household data.', input_schema:{ type:'object', properties:{ collection:{ type:'string', enum:COLL_ENUM }, id:{ type:'string' }, data:{ type:'object', description:'Only the fields to change.' } }, required:['collection','id','data'] } },
+  { name:'pay_bill', description:'Mark a bill as paid: logs the expense and moves the due date to the next cycle.', input_schema:{ type:'object', properties:{ id:{ type:'string' } }, required:['id'] } }
+];
+function runTool(name, input){
+  const inp = input && typeof input==='object' ? input : {};
+  if (name==='add_record'){
+    if (!COLL_ENUM.includes(inp.collection) || !inp.data || typeof inp.data!=='object') throw new Error('collection and data are required');
+    const id = newId(); put(inp.collection, id, clean(inp.collection, { ...SPEC[inp.collection].def(), ...inp.data })); return `Created ${inp.collection} record ${id}.`;
+  }
+  if (name==='update_record'){
+    const r = S[inp.collection]?.find(x => x.id===inp.id); if (!r) throw new Error('No record with that id.');
+    const nr = clean(inp.collection, inp.data||{}, r); if (inp.collection==='tasks' && inp.data?.done===true){ nr.done = true; nr.doneOn = today(); }
+    put(inp.collection, inp.id, nr); return 'Updated.';
+  }
+  if (name==='pay_bill'){ if (!S.bills.find(b => b.id===inp.id)) throw new Error('No bill with that id.'); pay(inp.id); return 'Bill marked paid.'; }
+  throw new Error('Unknown tool');
+}
+// Runs one assistant turn: calls Claude, executes any tool calls, repeats until Claude finishes.
+// `messages` is appended to in place (never edited), so the conversation stays valid across turns.
+async function converse(system, messages, { tools = true, maxSteps = 8 } = {}){
+  for (let step = 0; step < maxSteps; step++){
+    const r = await ai.beta.messages.create({
+      model: MODEL, max_tokens: 16000, system, messages,
+      output_config: { effort: 'medium' },
+      betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
+      ...(tools ? { tools: TOOLS } : {})
+    });
+    if (r.stop_reason === 'refusal') return 'Sorry, I can’t help with that one.';
+    messages.push({ role:'assistant', content:r.content });
+    const text = r.content.filter(b => b.type==='text').map(b => b.text).join('').trim();
+    if (r.stop_reason !== 'tool_use') return text || 'Done.';
+    const results = r.content.filter(b => b.type==='tool_use').map(b => {
+      try { return { type:'tool_result', tool_use_id:b.id, content:runTool(b.name, b.input) }; }
+      catch (err){ return { type:'tool_result', tool_use_id:b.id, content:String(err.message||err), is_error:true }; }
+    });
+    messages.push({ role:'user', content:results });
+  }
+  return 'Done.';
+}
+function aiErr(e){
+  if (e instanceof Anthropic.AuthenticationError) return 'The AI key was not accepted. Check it in Settings.';
+  if (e instanceof Anthropic.PermissionDeniedError) return 'The AI key doesn’t have access. Check your Anthropic account.';
+  if (e instanceof Anthropic.RateLimitError) return 'The assistant is busy. Try again in a minute.';
+  if (e instanceof Anthropic.APIConnectionError) return 'No internet connection for the assistant right now.';
+  if (e instanceof Anthropic.APIError) return e.status===400 && /credit/i.test(e.message) ? 'Your Anthropic account is out of credit. Top it up at console.anthropic.com.' : 'The assistant could not answer just now.';
+  return 'The assistant could not answer just now.';
+}
+const dataMsg = text => `Current household data (JSON):\n${ctx()}\n\n${text}`;
+async function quick(text){
+  if (!ai) return; toast('Working on it…');
+  try { const out = await converse(RULES(), [{ role:'user', content:dataMsg(`The user typed this into the quick-add bar. File it using the tools, then reply in one short line.\n\n${text}`) }]); toast(out.slice(0,180)); }
+  catch (e){ toast(aiErr(e)); }
+}
+async function askAI(text){
+  if (!ai || busy) return; busy = true; tab = 'ask';
+  if (!chat.system) chat.system = RULES();
+  chat.view.push({ role:'user', text }, { role:'assistant', text:'Thinking…' }); render();
+  chat.messages.push({ role:'user', content:dataMsg(text) });
+  const last = chat.view[chat.view.length-1];
+  try { last.text = await converse(chat.system, chat.messages); }
+  catch (e){ last.text = aiErr(e); chat.messages.pop(); }
+  busy = false; render();
+}
+async function getBrief(btn){
+  btn.disabled = true; const el = $('briefT'); el.textContent = 'Reading your hub…'; el.classList.add('load');
+  try {
+    brief = await converse(RULES(), [{ role:'user', content:dataMsg('Write today’s family briefing in 4 to 7 short lines: today’s plans and who is on them, bills due in the next week (flag any not on autopay), budget pace this month against the budget, groceries running low or expiring, and one genuinely useful money or time-saving tip based on this household’s own data. No greeting line.') }], { tools:false });
+    const all = {}; all[today()] = brief; ls.set('fh-brief', all); el.textContent = brief; el.classList.remove('load');
+  } catch (e){ el.textContent = aiErr(e); }
+  btn.disabled = false;
+}
+async function cook(btn){
+  btn.disabled = true; const c = $('cookC'), el = $('cookT'); c.hidden = false; el.textContent = 'Looking in the fridge…';
+  try { el.textContent = await converse(RULES(), [{ role:'user', content:dataMsg('Suggest 3 realistic dinners we can make mostly from what is in the house (qty above 0), using what expires soonest first. For each: name, what we have, what we would need to buy (if anything), and roughly how long it takes. Plain text, compact.') }], { tools:false }); }
+  catch (e){ el.textContent = aiErr(e); }
+  btn.disabled = false;
+}
+async function shrink(file){
+  const bmp = await createImageBitmap(file); const sc = Math.min(1, 1600/Math.max(bmp.width,bmp.height));
+  const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width*sc); cv.height = Math.round(bmp.height*sc);
+  cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height); return cv.toDataURL('image/jpeg', 0.85).split(',')[1];
+}
+async function onReceipt(e){
+  const file = e.target.files[0]; e.target.value = ''; if (!file || !ai) return;
+  openSheet('<h3>Reading receipt…</h3><p class="muted">This takes a few seconds.</p>');
+  try {
+    const data = await shrink(file);
+    const out = await converse(null, [{ role:'user', content:[
+      { type:'image', source:{ type:'base64', media_type:'image/jpeg', data } },
+      { type:'text', text:`Read this store receipt. Reply with only JSON, no other text: {"store":string,"date":"YYYY-MM-DD" or "","total":number,"category":one of ${JSON.stringify(CATS)},"items":[{"name":short everyday name like "Milk","qty":number}]}. Only include food and household goods in items. Today is ${today()}.` }
+    ] }], { tools:false });
+    const j = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}')+1));
+    const items = (Array.isArray(j.items) ? j.items : []).slice(0,60).map(i => ({ name:String(i.name||'').slice(0,60), qty:Math.max(1, Math.round(+i.qty||1)) })).filter(i => i.name);
+    const total = Math.round((+j.total||0)*100)/100, date = /^\d{4}-\d{2}-\d{2}$/.test(j.date) ? j.date : today(), cat = CATS.includes(j.category) ? j.category : 'Groceries';
+    openSheet(`<h3>${esc(j.store||'Receipt')}</h3><label class="f c"><input type="checkbox" id="rT" ${total>0?'checked':''}><span>Log ${esc(fmt(total))} expense on ${esc(short(date))} (${esc(cat)})</span></label><label class="f c"><input type="checkbox" id="rI" ${items.length?'checked':''}><span>Add ${items.length} item${items.length===1?'':'s'} to the house and tick them off the list</span></label><div class="muted" style="margin:-4px 0 12px 34px">${items.map(i => esc(i.name)+(i.qty>1?' ×'+i.qty:'')).join(', ')}</div><div class="acts" style="justify-content:flex-end"><button type="button" class="btn ghost" data-act="close">Cancel</button><button type="button" class="btn" id="rGo">Save</button></div>`);
+    $('rGo').onclick = () => {
+      if ($('rT').checked && total>0) put('txns', newId(), clean('txns', { kind:'expense', amount:total, category:cat, note:String(j.store||'Receipt'), date }));
+      if ($('rI').checked) items.forEach(it => { const ex = S.items.find(x => String(x.name).toLowerCase()===it.name.toLowerCase()); if (ex) put('items', ex.id, { ...ex, qty:(+ex.qty||0)+it.qty, onList:false }); else put('items', newId(), { name:it.name, qty:it.qty, low:0, location:'Pantry', onList:false }); });
+      closeSheet(); toast('Receipt saved');
+    };
+  } catch (err){ openSheet(`<h3>Couldn’t read that receipt</h3><p class="muted">${esc(err instanceof Anthropic.APIError || err instanceof Anthropic.APIConnectionError ? aiErr(err) : 'Try a clearer, well-lit photo of the whole receipt.')}</p><div class="acts" style="justify-content:flex-end"><button class="btn" data-act="close">OK</button></div>`); }
+}
+
+// ---------- phone reminders ----------
+const native = Capacitor.isNativePlatform();
+let remT = null, remSig = '';
+async function askNotif(){ if (!native) return false; try { const p = await LocalNotifications.requestPermissions(); return p.display==='granted'; } catch(e){ return false; } }
+async function cancelReminders(){ if (!native) return; try { const p = await LocalNotifications.getPending(); if (p.notifications.length) await LocalNotifications.cancel({ notifications:p.notifications.map(n => ({ id:n.id })) }); } catch(e){} remSig = ''; }
+function scheduleReminders(){
+  if (!native || !ls.get('fh-notif', true)) return;
+  clearTimeout(remT); remT = setTimeout(async () => {
+    const now = Date.now(), list = [];
+    const at = (d, hh, mm) => { const x = pd(d); x.setHours(hh, mm, 0, 0); return x; };
+    for (const b of openBills()){ const when = at(addDays(b.due,-1), 9, 0); list.push({ title:`${b.name} is due tomorrow`, body:`${fmt(b.amount)}${b.autopay?' (autopay)':' — remember to pay it'}`, at:when }); }
+    for (const [d, xs] of Object.entries(agenda(today(), 14))) for (const x of xs){
+      if (x.k==='event'){ const when = x.r.time ? new Date(at(d, ...x.r.time.split(':').map(Number)).getTime() - 30*60e3) : at(d, 8, 0); list.push({ title:x.r.title, body:x.r.time ? `At ${t12(x.r.time)} · ${nm(x.r.who||'both')}` : `Today · ${nm(x.r.who||'both')}`, at:when }); }
+      if (x.k==='task' && !x.late){ list.push({ title:`To-do: ${x.r.title}`, body:`Due today · ${nm(x.r.who||'both')}`, at:at(d, 9, 0) }); }
+    }
+    const items = list.filter(n => n.at.getTime() > now + 60e3).sort((a,b) => a.at - b.at).slice(0, 60).map((n, i) => ({ id:i+1, title:n.title, body:n.body, schedule:{ at:n.at } }));
+    const sig = JSON.stringify(items.map(n => [n.title, n.body, +n.schedule.at])); if (sig === remSig) return;
+    try { const perm = await LocalNotifications.checkPermissions(); if (perm.display!=='granted') return; await cancelReminders(); if (items.length) await LocalNotifications.schedule({ notifications:items }); remSig = sig; } catch(e){}
+  }, 2500);
+}
+
+// ---------- updates ----------
+async function checkUpdate(){
+  if (!VERSION) return;
+  try { const r = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`); if (!r.ok) return; const j = await r.json(); const v = Number(String(j.tag_name||'').replace(/\D/g,'')); if (v > VERSION){ update = v; render(); } } catch(e){}
+}
+
+// ---------- sign-in and household setup ----------
+function authView(mode, msg=''){
+  document.body.classList.add('noapp'); unsubs.forEach(u => u()); unsubs = [];
+  const signup = mode==='signup';
+  $('app').innerHTML = `<div class="auth"><h1>Family Hub</h1><p>${signup?'Create your account. Each of you gets your own login to the same shared hub.':'Your household’s money, groceries and schedule, shared and synced.'}</p>
+  <form data-form="auth" id="authF">${signup?'<label class="f"><span>Your first name</span><input name="name" required autocomplete="given-name"></label>':''}
+  <label class="f"><span>Email</span><input name="email" type="email" required autocomplete="email"></label>
+  <label class="f"><span>Password${signup?' (at least 8 characters)':''}</span><input name="pw" type="password" required minlength="${signup?8:1}" autocomplete="${signup?'new-password':'current-password'}"></label>
+  <div class="err" id="aErr">${esc(msg)}</div><button class="btn">${signup?'Create account':'Sign in'}</button></form>
+  <button class="link" id="swap">${signup?'Already have an account? Sign in':'New here? Create an account'}</button>${signup?'':'<br><button class="link" id="reset">Forgot password?</button>'}</div>`;
+  $('swap').onclick = () => authView(signup?'signin':'signup');
+  $('reset')?.addEventListener('click', async () => { const em = $('authF').elements.email.value.trim(); if (!em){ $('aErr').textContent = 'Enter your email first.'; return; } try { await sendPasswordResetEmail(auth, em); $('aErr').textContent = 'Password reset email sent.'; } catch(e){ $('aErr').textContent = 'Could not send the reset email.'; } });
+  $('authF').addEventListener('submit', async e => {
+    e.preventDefault(); const f = e.target, em = f.elements.email.value.trim(), pw = f.elements.pw.value; const btn = f.querySelector('.btn'); btn.disabled = true; $('aErr').textContent = '';
+    try {
+      if (signup){ const c = await createUserWithEmailAndPassword(auth, em, pw); await updateProfile(c.user, { displayName:f.elements.name.value.trim().slice(0,40) }); }
+      else await signInWithEmailAndPassword(auth, em, pw);
+    } catch (err){
+      const code = err?.code||''; $('aErr').textContent = code.includes('email-already') ? 'That email already has an account. Sign in instead.' : code.includes('weak-password') ? 'Use a longer password.' : code.includes('invalid') || code.includes('wrong') || code.includes('not-found') ? 'Email or password is incorrect.' : code.includes('network') ? 'No internet connection.' : 'Something went wrong. Try again.';
+      btn.disabled = false;
+    }
+  });
+}
+function joinView(msg=''){
+  document.body.classList.add('noapp');
+  $('app').innerHTML = `<div class="auth"><h1>Set up your hub</h1><p>Start a new hub for your household, or join the one your partner already made.</p>
+  <button class="btn" id="mk">Start a new hub</button>
+  <h3 style="margin:28px 0 8px">Join your partner’s hub</h3><p style="margin-bottom:10px">Ask them for the invite code in Settings (gear icon).</p>
+  <form id="jf"><label class="f"><span>Invite code</span><input name="code" autocomplete="off" autocapitalize="off" required></label><div class="err" id="jErr">${esc(msg)}</div><button class="btn">Join hub</button></form>
+  <button class="link" id="so">Sign out</button></div>`;
+  $('so').onclick = () => signOut(auth);
+  const myName = () => (auth.currentUser?.displayName || (me.email||'').split('@')[0]).slice(0,40);
+  $('mk').onclick = async () => {
+    $('mk').disabled = true; const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => 'abcdefghjkmnpqrstuvwxyz23456789'[b%31]).join('');
+    try { await setDoc(doc(fs,'households',id), { name:'Family Hub', members:[me.uid], names:{ [me.uid]:myName() }, budget:{}, created:Date.now() }); await setDoc(doc(fs,'users',me.uid), { household:id }); openHub(id); }
+    catch (e){ $('mk').disabled = false; $('jErr').textContent = 'Could not create the hub. Check your connection and that the Firebase rules are published.'; }
+  };
+  $('jf').addEventListener('submit', async e => {
+    e.preventDefault(); const code = e.target.elements.code.value.trim().toLowerCase().replace(/\s/g,''); $('jErr').textContent = '';
+    try {
+      const h = await getDoc(doc(fs,'households',code)); if (!h.exists()){ $('jErr').textContent = 'No hub found with that code.'; return; }
+      await updateDoc(doc(fs,'households',code), { members:arrayUnion(me.uid), [`names.${me.uid}`]:myName() });
+      await setDoc(doc(fs,'users',me.uid), { household:code }); openHub(code);
+    } catch (err){ $('jErr').textContent = 'Could not join. Check the code and your connection.'; }
+  });
+}
+function openHub(id){
+  hid = id; mountShell(); render(); sync('syncing'); checkUpdate();
+  const timer = setTimeout(() => { if (!navigator.onLine) sync('off'); }, 10000);
+  unsubs.push(onSnapshot(doc(fs,'households',hid), { includeMetadataChanges:true }, s => { S.home = s.exists() ? s.data() : {}; if (!s.metadata.fromCache){ clearTimeout(timer); sync('live'); } render(); }, () => sync('off')));
+  for (const c of COLLS){
+    const q = c==='txns' ? query(collection(fs,'households',hid,c), orderBy('date','desc'), limit(1500)) : collection(fs,'households',hid,c);
+    unsubs.push(onSnapshot(q, { includeMetadataChanges:false }, s => { S[c] = s.docs.map(d => ({ id:d.id, ...d.data() })); render(); }, () => sync('off')));
+  }
+  unsubs.push(onSnapshot(doc(fs,'households',hid,'private','ai'), s => { aiKey = s.exists() ? String(s.data().key||'') : ''; ai = aiKey ? new Anthropic({ apiKey:aiKey, dangerouslyAllowBrowser:true }) : null; render(); }, () => {}));
+  if (ls.get('fh-notif', true)) askNotif();
+}
+async function startFor(user){
+  me = user;
+  try { const u = await getDoc(doc(fs,'users',user.uid)); const h = u.exists() ? u.data().household : null; if (h) openHub(h); else joinView(); }
+  catch (e){ joinView('Could not load your account. Check your connection.'); }
+}
+
+// ---------- first-run Firebase config (only if not built in) ----------
+function configView(msg=''){
+  $('app').innerHTML = `<div class="auth"><h1>Connect Firebase</h1><p>Paste the <b>firebaseConfig</b> block from your Firebase project settings. This is a one-time step.</p><form id="cf"><label class="f"><span>Firebase config</span><textarea name="cfg" rows="8" required></textarea></label><div class="err">${esc(msg)}</div><button class="btn">Continue</button></form></div>`;
+  $('cf').addEventListener('submit', e => { e.preventDefault(); const t = e.target.elements.cfg.value; try { const j = JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}')+1).replace(/([{,]\s*)([A-Za-z_]\w*)\s*:/g, '$1"$2":').replace(/'/g,'"').replace(/,\s*}/g,'}')); if (!j.apiKey || !j.projectId) throw 0; ls.set('fh-fbcfg', j); location.reload(); } catch(err){ configView('That doesn’t look like a Firebase config. Copy the whole { … } block.'); } });
+}
+function boot(){
+  const cfg = builtInConfig || ls.get('fh-fbcfg', null);
+  if (!cfg){ configView(); return; }
+  fb = initializeApp(cfg); auth = getAuth(fb);
+  fs = initializeFirestore(fb, { localCache: persistentLocalCache({ tabManager: persistentSingleTabManager() }) });
+  if (import.meta.env.VITE_EMULATOR){ connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings:true }); connectFirestoreEmulator(fs, '127.0.0.1', 8080); } // local testing only
+  onAuthStateChanged(auth, user => { if (user){ if (!me || me.uid!==user.uid) startFor(user); } else { me = null; hid = null; authView('signin'); } });
+}
+boot();
