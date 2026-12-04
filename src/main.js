@@ -7,7 +7,7 @@ import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { firebaseConfig as builtInConfig } from './firebase-config.js';
 
-const REPO = 'acowtan-glitch/family-hub';
+const REPO = 'acowtan-glitch/Family-Hub';
 const APK_URL = `https://github.com/${REPO}/releases/latest/download/FamilyHub.apk`;
 const VERSION = Number(__APP_VERSION__) || 0;
 const MODEL = 'claude-opus-5-5';
