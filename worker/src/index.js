@@ -89,6 +89,18 @@ function payeeOf(t){
   for (const c of [t.merchant_name, cp?.name, cleanOrig(t.original_description), t.name]) if (c && !GENERIC.test(String(c).trim())) return String(c).trim();
   return '';
 }
+// Everything Plaid sent that could name the store, shown under "From your bank" when you tap a transaction.
+function bankDetails(t){
+  const s = v => v == null ? '' : String(v).slice(0, 120), d = {};
+  const add = (k, v) => { v = s(v); if (v) d[k] = v; };
+  add('Description', t.name); add('Merchant', t.merchant_name); add('Original description', t.original_description); add('Website', t.website);
+  (t.counterparties||[]).forEach((c, i) => add(`Counterparty ${i+1}`, [c.name, c.type].filter(Boolean).join(' · ')));
+  for (const [k, v] of Object.entries(t.payment_meta||{})) add(`Payment ${k.replace(/_/g,' ')}`, v);
+  const loc = t.location || {}; add('Location', [loc.address, loc.city, loc.region, loc.postal_code, loc.store_number && `store ${loc.store_number}`].filter(Boolean).join(', '));
+  add('Channel', t.payment_channel); add('Plaid category', t.personal_finance_category && `${t.personal_finance_category.detailed} (${t.personal_finance_category.confidence_level||'?'})`);
+  add('Transaction code', t.transaction_code); if (t.merchant_entity_id) d['Merchant ID'] = 'yes';
+  return d;
+}
 function toTxn(t, accounts){
   const kind = t.amount > 0 ? 'expense' : 'income';
   const payee = payeeOf(t), generic = !payee, raw = payee || 'Card purchase';
@@ -99,13 +111,13 @@ function toTxn(t, accounts){
   if (!category) category = kind === 'income' ? 'Gifts & other income' : 'Other';
   if (!ALL_CATS.includes(category)) category = kind === 'income' ? 'Gifts & other income' : 'Other';
   return { date:t.authorized_date || t.date, amount:Math.round(Math.abs(t.amount)*100)/100, kind, category,
-    note:String(canonName(low) || (/[a-z]/.test(raw) ? raw : titleCase(String(raw).toLowerCase()))).slice(0,80), source:'bank', bank:t.transaction_id, ...(generic ? { generic:true } : {}), desc:String(t.original_description || t.name || '').slice(0,80),
+    note:String(canonName(low) || (/[a-z]/.test(raw) ? raw : titleCase(String(raw).toLowerCase()))).slice(0,80), source:'bank', bank:t.transaction_id, ...(generic ? { generic:true } : {}), desc:String(t.original_description || t.name || '').slice(0,80), plaid:bankDetails(t),
     pending:!!t.pending, account:accounts[t.account_id] || '', by:'bank', updated:Date.now() };
 }
 
 // Pull everything new for one connected bank and write it into the hub.
 async function syncItem(env, item){
-  const { hid } = item, start = item.v === 3 ? (item.cursor || '') : ''; let cursor = start, added = [], modified = [], removed = [], accounts = {};
+  const { hid } = item, start = item.v === 4 ? (item.cursor || '') : ''; let cursor = start, added = [], modified = [], removed = [], accounts = {};
   for (let n = 0; n < 50; n++){
     let j;
     try { j = await plaid(env, '/transactions/sync', { access_token:item.access_token, cursor:cursor || undefined, count:500, options:{ include_personal_finance_category:true, include_original_description:true } }); }
@@ -134,8 +146,9 @@ async function syncItem(env, item){
   if (fresh.length){
     const since = fresh.reduce((m, t) => (t.authorized_date||t.date) < m ? (t.authorized_date||t.date) : m, '9999');
     existing = (await runQuery(env, `households/${hid}`, { from:[{ collectionId:'txns' }], where:{ fieldFilter:{ field:{ fieldPath:'date' }, op:'GREATER_THAN_OR_EQUAL', value:{ stringValue:ymd(new Date(new Date(since).getTime() - 4*864e5)) } } } }))
-      .filter(x => x.source !== 'bank');
   }
+  const mine = new Map(existing.filter(x => x.source === 'bank').map(x => [x.id, x]));
+  existing = existing.filter(x => x.source !== 'bank');
   const used = new Set(), bills = fresh.length ? await runQuery(env, `households/${hid}`, { from:[{ collectionId:'bills' }] }) : [], billWrites = new Map();
   let count = 0;
   for (const t of fresh){
@@ -143,7 +156,9 @@ async function syncItem(env, item){
     if (t.pending_transaction_id) writes.push(delW(env, tpath(t.pending_transaction_id)));
     const m = existing.find(e => !used.has(e.id) && e.kind === x.kind && Math.abs((+e.amount||0) - x.amount) < 0.01 && Math.abs(dayDiff(e.date, x.date)) <= 3);
     if (m){ used.add(m.id); writes.push(delW(env, tpath(t.transaction_id))); continue; }
-    writes.push(setW(env, tpath(t.transaction_id), x)); count++;
+    const prev = mine.get(`bank_${t.transaction_id}`);
+    if (prev?.edited){ x.note = prev.note; x.category = prev.category; x.edited = true; }
+    writes.push(setW(env, tpath(t.transaction_id), x)); if (!prev) count++;
     // A posted payment that matches a bill moves the bill to its next due date.
     if (x.kind === 'expense' && !x.pending){
       const b = bills.find(b => !b.paidOn && Math.abs((+b.amount||0) - x.amount) <= Math.max(1, x.amount*0.03) && Math.abs(dayDiff(x.date, b.due)) <= 12 && (payeeKey(b.name) === payeeKey(x.note) || String(b.name).toLowerCase().split(/\s+/).some(w => w.length > 2 && x.note.toLowerCase().includes(w))));
@@ -155,7 +170,7 @@ async function syncItem(env, item){
   }
   for (const r of removed) writes.push(delW(env, tpath(r.transaction_id)));
   writes.push(...billWrites.values());
-  writes.push(mergeW(env, `plaidItems/${item.id}`, { cursor, v:3 }));
+  writes.push(mergeW(env, `plaidItems/${item.id}`, { cursor, v:4 }));
   writes.push(mergeW(env, `households/${hid}/banks/${item.id}`, { status:'ok', error:'', lastSync:Date.now(), accounts:Object.values(accounts) }));
   await commit(env, writes);
   return { added:count, removed:removed.length, billsPaid:billWrites.size };

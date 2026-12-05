@@ -246,7 +246,13 @@ function openForm(coll,id){
     ? `<label class="f c"><input type="checkbox" name="${k}" ${rec[k]?'checked':''}><span>${esc(l)}</span></label>`
     : t==='select' ? `<label class="f"><span>${esc(l)}</span><select name="${k}">${optList(o).map(([v,lb]) => `<option value="${esc(v)}" ${String(rec[k])===String(v)?'selected':''}>${esc(String(lb).replace(/^./, c => c.toUpperCase()))}</option>`).join('')}</select></label>`
     : `<label class="f"><span>${esc(l)}</span><input name="${k}" type="${t}" ${t==='number'?'step="any" inputmode="decimal"':''} value="${esc(rec[k]??'')}"></label>`).join('')}
+  ${coll==='txns' && rec.source==='bank' ? bankInfo(rec) : ''}
   <div class="acts" style="justify-content:space-between;margin-top:16px"><span>${id?'<button type="button" class="btn ghost" data-act="del" style="color:var(--warn)">Delete</button>':''}</span><span class="acts" style="margin:0"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn">Save</button></span></div></form>`);
+}
+function bankInfo(t){
+  const d = t.plaid || {}, rows = Object.entries(d);
+  return `<details class="list" style="padding:0;margin-top:12px"><summary class="row" style="cursor:pointer;list-style:none"><span class="main"><span class="t">From your bank</span><span class="m">${esc(t.account||'Bank')}${t.pending?' · pending':''} · what the bank sent</span></span><span class="tag">View</span></summary>
+  <div style="padding:4px 14px 12px">${rows.length ? rows.map(([k,v]) => `<div class="cat"><div class="l" style="gap:12px"><span class="muted">${esc(k)}</span><span style="text-align:right;word-break:break-word">${esc(v)}</span></div></div>`).join('') : `<p class="muted">${esc(t.desc||'No details yet. Tap Refresh under Bank accounts.')}</p>`}</div></details>`;
 }
 function openBudget(){ const b = S.home.budget||{}; openSheet(`<h3>Monthly budget</h3><p class="muted">How much you plan to spend each month per category. Leave blank to skip.</p><form data-form="budget">${CATS.filter(c => c!=='Income').map(c => `<label class="f"><span>${esc(c)}</span><input name="${esc(c)}" type="number" step="any" inputmode="decimal" value="${esc(b[c]||'')}"></label>`).join('')}<div class="acts" style="justify-content:flex-end"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn">Save</button></div></form>`); }
 function openSettings(){
@@ -303,7 +309,8 @@ document.addEventListener('submit', async e => {
     const first = SPEC[c].f[0][0];
     if (c!=='txns' && !String(fd[first]).trim()){ f.elements[first].focus(); return; }
     if (c==='txns' && !(+fd.amount>0)){ f.elements.amount.focus(); return; }
-    put(c, id||newId(), clean(c, fd, id ? S[c].find(x => x.id===id) : {})); closeSheet();
+    const base = id ? S[c].find(x => x.id===id) : {};
+    put(c, id||newId(), { ...clean(c, fd, base), ...(base?.source==='bank' ? { edited:true, generic:false } : {}) }); closeSheet();
   } else if (k==='budget'){
     const b = {}; CATS.forEach(c => { const v = f.elements[c]?.value; if (v && +v>0) b[c] = +v; }); saveHome({ budget:b }); closeSheet();
   } else if (k==='settings'){
