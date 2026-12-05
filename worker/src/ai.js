@@ -34,7 +34,7 @@ export async function run(env, fs, { messages, tools, json, think = false, max =
   if (json) input.response_format = { type:'json_schema', json_schema:{ name:'out', schema:json, strict:true } };
   let r;
   try { r = await env.AI.run(MODEL, input); }
-  catch (e){ const err = new Error(/limit|quota|neuron|4006/i.test(String(e.message)) ? 'The free AI allowance for today is used up. It resets at 7pm.' : 'The AI is not responding right now. Try again in a minute.'); err.status = 502; throw err; }
+  catch (e){ const err = new Error(/limit|quota|neuron|4006/i.test(String(e.message)) ? 'The free AI allowance for today is used up. It resets at 7pm.' : 'The AI is not responding right now. Try again in a minute. (' + String(e?.message || e).replace(/\s+/g, ' ').slice(0, 120) + ')'); err.status = 502; console.log('ai.run failed', String(e?.message || e).slice(0, 300)); throw err; }
   const n = neuronsOf(r.usage) || (JSON.stringify(messages).length / 4 * NEURONS_IN + 300 * NEURONS_OUT);
   await addUsage(env, fs, Math.round(n * 100) / 100).catch(() => {});
   const msg = r.choices?.[0]?.message || { role:'assistant', content: r.response || '' };
