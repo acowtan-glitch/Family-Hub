@@ -658,7 +658,7 @@ async function onStatement(e){
     const fps = new Set(S.txns.map(x => x.fp).filter(Boolean)), used = new Set();
     for (const r of rows){ if (r.skip) continue;
       let dup = fps.has(r.fp);
-      if (!dup){ const m = S.txns.find(x => !used.has(x.id) && x.source!=='statement' && x.kind===r.kind && Math.abs((+x.amount||0)-r.amount) < 0.01 && Math.abs(dayDiff(x.date, r.date)) <= 3); if (m){ used.add(m.id); dup = true; } }
+      if (!dup){ const m = S.txns.find(x => !used.has(x.id) && x.source!=='statement' && x.kind===r.kind && Math.abs((+x.amount||0)-r.amount) < 0.01 && Math.abs(dayDiff(x.date, r.date)) <= 3); if (m){ used.add(m.id); dup = true; if (m.source==='bank' && m.generic) r.fixBank = m.id; } }
       r.dup = dup;
       r.bill = r.kind==='expense' ? (openBills().find(b => Math.abs((+b.amount||0)-r.amount) <= Math.max(1, r.amount*0.03) && (payeeKey(b.name)===payeeKey(r.note) || String(b.name).toLowerCase().split(/\s+/).some(w => w.length > 2 && String(r.raw).toLowerCase().includes(w))) && Math.abs(dayDiff(r.date, b.due)) <= 12)?.id || null) : null;
       r.on = !dup && !r.transfer;
@@ -718,6 +718,8 @@ async function saveImport(){
   const rows = imp.rows.filter(x => x.on), writes = [];
   const sids = new Map(imp.sources.map(s => [s, newId()]));
   rows.forEach(x => writes.push(['txns', newId(), { date:x.date, amount:x.amount, kind:x.kind, category:x.category, note:x.note, source:'statement', statement:sids.get(x.src), fp:x.fp }]));
+  // Bank purchases that only said "Card purchase" get the store name and category from the statement.
+  imp.rows.filter(x => x.fixBank).forEach(x => { const b = S.txns.find(t => t.id===x.fixBank); if (b) writes.push(['txns', b.id, { ...b, note:x.note, category:x.category, generic:false }]); });
   const paid = new Set();
   rows.filter(x => x.bill).sort((a,b) => a.date.localeCompare(b.date)).forEach(x => { if (paid.has(x.bill)) return; const b = S.bills.find(y => y.id===x.bill); if (!b) return; paid.add(b.id); writes.push(['bills', b.id, b.repeat && b.repeat!=='none' ? { ...b, due:nextDue(b.due, b.repeat), lastPaid:x.date } : { ...b, paidOn:x.date }]); });
   imp.recs.filter(x => x.on).forEach(x => { let due = /^\d{4}-\d{2}-\d{2}$/.test(x.last_date) ? x.last_date : today(); for (let n = 0; due < today() && n < 400; n++) due = nextDue(due, x.repeat); writes.push(['bills', newId(), { name:String(x.name).slice(0,60), type:x.type==='subscription'?'subscription':'bill', amount:Math.round(+x.amount*100)/100, due, repeat:x.repeat, category:x.category || (x.type==='subscription'?'Subscriptions':'Other'), autopay:true }]); });
