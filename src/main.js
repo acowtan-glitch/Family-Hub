@@ -662,14 +662,25 @@ let tt; function toast(msg, undo){ const el = $('toast'); if (!el) return; $('to
 // ---------- AI (Claude API, called from the phone with the household's own key) ----------
 // Month-to-date in context: last month at the same day, what's still expected before month end, and how much is unexplained.
 function outlook(m, p){
-  const td = today(), day = +td.slice(8,10), r = x => Math.round(x*100)/100;
+  const td = today(), day = +td.slice(8,10), r = x => Math.round(x*100)/100, $ = x => fmt0(Math.abs(x));
   const lastSame = p.tx.filter(t => +String(t.date).slice(8,10) <= day), sum = (xs, inc) => r(xs.filter(t => (t.kind==='income')===inc).reduce((a,t)=>a+(+t.amount||0),0));
-  const end = (() => { const d = new Date(td+'T12:00'); d.setMonth(d.getMonth()+1, 0); return d.toISOString().slice(0,10); })();
-  let rest = null; try { const f = forecast({ start:0, bills:S.bills, txns:S.txns, today:td, days:dayDiff(td,end), pays:pays(), caps:debtCaps() }); const ev = f.events.filter(e => e.date > td && e.date <= end && e.kind!=='spend');
-    rest = { paychequesStillComing:r(ev.filter(e => e.amount>0).reduce((a,e)=>a+e.amount,0)), billsStillDue:r(-ev.filter(e => e.amount<0).reduce((a,e)=>a+e.amount,0)), items:ev.slice(0,25).map(e => `${e.date} ${e.label} ${e.amount}`) }; } catch {}
+  const lastSpent = sum(lastSame,false), lastBy = {}; lastSame.filter(t => t.kind!=='income').forEach(t => lastBy[t.category||'Other'] = r((lastBy[t.category||'Other']||0)+(+t.amount||0)));
+  const diff = r(m.out - lastSpent);
+  const out = { dayOfMonth:day, spentSoFar:r(m.out), incomeSoFar:r(m.inc),
+    lastMonthBySameDay:{ spent:lastSpent, income:sum(lastSame,true), byCategory:lastBy },
+    comparison: Math.abs(diff) < 1 ? 'about the same as by this day last month' : `${$(diff)} ${diff>0?'MORE':'LESS'} than by this day last month (${$(lastSpent)})` };
+  const end = (() => { const d = new Date(td+'T12:00'); d.setMonth(d.getMonth()+1, 0); return ymd(d); })(), left = dayDiff(td, end);
+  try {
+    const f = forecast({ start:0, bills:S.bills, txns:S.txns, today:td, days:left, pays:pays(), caps:debtCaps() }), ev = f.events.filter(e => e.date > td && e.date <= end);
+    const pay = r(ev.filter(e => e.amount>0).reduce((a,e)=>a+e.amount,0)), bills = r(-ev.filter(e => e.amount<0).reduce((a,e)=>a+e.amount,0)), everyday = r((+f.daily||0)*left);
+    const est = r(m.inc + pay - m.out - bills - everyday);
+    out.restOfMonth = { daysLeft:left, paychequesStillComing:pay, billsStillDue:bills, usualEverydaySpending:everyday, items:ev.slice(0,25).map(e => `${e.date} ${e.label} ${e.amount}`) };
+    out.monthEndEstimate = est;
+    out.verdict = `${est>=0?`About ${$(est)} left over`:`Short by about ${$(est)}`} at month end (income so far ${$(m.inc)} + paycheques coming ${$(pay)} - spent ${$(m.out)} - bills due ${$(bills)} - usual everyday spending ${$(everyday)}).`;
+  } catch {}
   const other = m.tx.filter(t => t.kind!=='income' && (!t.category || t.category==='Other'));
-  return { dayOfMonth:day, lastMonthBySameDay:{ income:sum(lastSame,true), spent:sum(lastSame,false) }, restOfMonth:rest,
-    otherCategory:{ count:other.length, total:r(other.reduce((a,t)=>a+(+t.amount||0),0)) } };
+  out.otherCategory = { count:other.length, total:r(other.reduce((a,t)=>a+(+t.amount||0),0)) };
+  return out;
 }
 function ctx(){
   const m = month(ym0()); const d = new Date(); d.setDate(1); d.setMonth(d.getMonth()-1); const p = month(`${d.getFullYear()}-${pad(d.getMonth()+1)}`);
@@ -699,7 +710,7 @@ Collections and fields:
 - debts: name, balance, apr (% per year), payment, repeat (weekly|biweekly|monthly), next (next payment date), asOf (date of the balance)
 - goals: name, target, account (bank account name or empty), saved, per (amount per payday), by (date)
 Spending categories: ${CATS.join(', ')}. Money-in categories: ${INC_CATS.join(', ')} (Paycheque for job pay).
-If a pantry item already exists, update it instead of adding a duplicate ("out of milk" means qty 0 and onList true). Use pay_bill when a bill has been paid. For "how are we doing" money questions, don't just list totals: compare with lastMonthBySameDay, note big once-a-month items (like rent) that make early-month numbers look worse, use restOfMonth to say roughly where the month should end up (income so far plus paycheques still coming, minus spent so far and bills still due), and give one concrete next step. If a lot sits in Other, say it's unexplained and suggest answering the quick questions on the Today screen. If there's no budget, you can offer to suggest one from their last few months (money_view months) and set it with update_settings once they agree.
+If a pantry item already exists, update it instead of adding a duplicate ("out of milk" means qty 0 and onList true). Use pay_bill when a bill has been paid. For "how are we doing" money questions, use monthOutlook and don't do your own arithmetic: state monthOutlook.comparison and monthOutlook.verdict in plain words with their numbers exactly as given (never call a shortfall "tight" or "on track"). If last month by this day was much higher, name the categories that made it higher (lastMonthBySameDay.byCategory). Mention big once-a-month items (like rent) that make early-month numbers look worse. Give one concrete next step, e.g. which bill or category to cut if they are short. If a lot sits in Other, say it's unexplained and suggest answering the quick questions on the Today screen. If there's no budget, you can offer to suggest one from their last few months (money_view months) and set it with update_settings once they agree.
 Offer general guidance, not professional financial advice.`;
 const COLL_ENUM = ['txns','bills','items','events','tasks','debts','goals'];
 const TOOL_DEFS = [
