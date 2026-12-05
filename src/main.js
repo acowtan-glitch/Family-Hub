@@ -175,7 +175,7 @@ function vToday(){
   <h2 style="margin-top:4px">${g}, ${esc(nm(me.uid))}</h2>
   <form class="ask" data-form="quick"><input id="quick" placeholder="Tell the hub anything: “dentist Thu 3pm”, “out of milk”" autocomplete="off" aria-label="Tell the hub">${micBtn('quick')}<button class="btn sm">Add</button></form>
   <div class="chips" style="margin-top:12px">${['spent $42 groceries','dentist Thu 3pm','milk and eggs','got paid $1500','rent $1800 due the 1st','todo call the bank'].map(q => `<button type="button" data-act="qchip">${esc(q)}</button>`).join('')}</div>${aiHint()}
-  ${todayForecast()}${todayPayday()}${todayStub()}${todayQA()}${todayGifts()}${todayFree()}${todayTax()}${todayGoal()}${todaySafety()}${todayCheckin()}
+  ${todayForecast()}${todayPayday()}${todayStub()}${todayQA()}${todayFamily()}${todayGifts()}${todayFree()}${todayTax()}${todayGoal()}${todaySafety()}${todayCheckin()}
   <div class="grid">
    <div class="stat"><span>Spent this month</span><b>${fmt0(m.out)}</b><span>${bud?`of ${fmt0(bud)} budget`:'No budget set'}</span></div>
    <div class="stat"><span>Bills next 7 days</span><b>${fmt0(wk.reduce((a,b)=>a+(+b.amount||0),0))}</b><span>${wk.length} bill${wk.length===1?'':'s'}</span></div>
@@ -491,6 +491,56 @@ function todayCheckin(){
   return `<button class="row card" data-act="checkin" style="margin-bottom:12px;${hot?'border-color:var(--hi)':''}"><span class="main"><span class="t">${hot?'📋 Your weekly check-in is ready':'📋 Weekly check-in'}</span><span class="m">${done?`Gone over this week ✓`:'This week’s money, debts, goals and what’s coming'}</span></span><span class="amt">Open</span></button>`;
 }
 
+// ---------- family: kids and a baby on the way ----------
+const fam = () => ({ kids:[], due:'', done:{}, ...(S.home.family||{}) });
+const ageOf = born => { const a = pd(born), n = new Date(); let y = n.getFullYear() - a.getFullYear(); if (n.getMonth() < a.getMonth() || (n.getMonth()===a.getMonth() && n.getDate() < a.getDate())) y--; return y; };
+const kidsNow = () => fam().kids.filter(k => k.born && k.born <= today() && ageOf(k.born) < 18);
+const kidLabel = k => `${k.name || 'Child'}${k.born ? `, ${ageOf(k.born) < 1 ? 'baby' : ageOf(k.born)}` : ''}`;
+function saveFam(f){ saveHome({ family:f }); S.home.family = f; }
+// RESP grant room: $500 of grant per child for each year since birth (since 2007), $1,000 of grant can be caught up a year.
+function respRoom(k){ const y = new Date().getFullYear(), from = Math.max(2007, +k.born.slice(0,4)); return Math.min(7200, (y - from + 1) * 500); }
+const BABY = [
+  ['before','seat','Car seat installed rear-facing','Many fire stations and public health units check installs for free. The hospital won’t let you leave without one.'],
+  ['before','bag','Hospital bag packed','Health cards, ID, phone charger, clothes for baby to come home in, diapers, snacks.'],
+  ['before','leave','Plan the leave','Mom: if she worked at least 600 insured hours in the last year, she can get EI maternity (15 weeks) and parental benefits; apply within 4 weeks of her last day of work. Parents who share parental leave get extra weeks (5 standard / 8 extended).'],
+  ['before','egar','Ask Egar about parental leave and top-ups','Dad can take job-protected parental leave in Ontario too (give 2 weeks’ written notice). Ask whether Egar or the union tops up EI, and when to add the baby to your benefits.'],
+  ['before','budget','Add baby costs to the budget','Diapers, wipes, formula if needed, clothes: add a monthly “Baby supplies” bill so the payday plan sets money aside.'],
+  ['before','will','Update wills and name a guardian','With two kids this matters most: who would raise them. Also check life insurance covers both kids until they’re grown.'],
+  ['after','register','Register the birth (Newborn Registration Service)','One online ServiceOntario form registers the birth and applies for her birth certificate, SIN and the Canada Child Benefit together. Do it in the first few weeks.'],
+  ['after','ohip','OHIP health card','The hospital gives you the form for the baby’s health card. Send it in quickly so her first checkups are covered.'],
+  ['after','benefits','Add her to your group benefits','Most plans need the baby added within about 31 days of birth. Call Egar HR or the union office.'],
+  ['after','ccb','Canada Child Benefit for both kids','Paid monthly, tax-free, starting the month after she’s born (once registered). Both of you must file taxes every year to keep it coming. Ontario Child Benefit comes with it.'],
+  ['after','resp','RESP for both kids','A family RESP lets both kids share the money. The government adds 20% (up to $500 a year each), and you can catch up on missed years for your older child.'],
+  ['after','benef','Update beneficiaries and insurance','Name the kids (through a trust in your will) or each other on insurance and accounts.']
+];
+const babyDays = () => { const d = fam().due; return d ? dayDiff(today(), d) : null; };
+function todayFamily(){
+  const f = fam(), d = babyDays();
+  if (!f.kids.length && !f.due) return `<button class="row card" data-act="family" style="margin-bottom:12px"><span class="main"><span class="t">👨‍👩‍👧 Add your kids</span><span class="m">For child benefits, RESP grants and a new-baby checklist</span></span><span class="tag">Set up</span></button>`;
+  if (d === null || d < -90) return '';
+  const done = BABY.filter(([,k]) => f.done[k]).length, next = BABY.find(([w,k]) => !f.done[k] && (d > 0 ? w==='before' : true));
+  return `<button class="row card" data-act="baby" style="margin-bottom:12px;border-color:var(--hi)"><span class="main"><span class="t">👶 ${d > 0 ? `Baby in ${esc(plural(d,'day'))}` : d===0 ? 'Baby due today!' : 'Welcome, little one'} · ${done} of ${BABY.length} done</span><span class="m">${next ? esc(next[2]) : 'All set 🎉'}</span></span><span class="tag">Open</span></button>`;
+}
+function openFamily(){
+  const f = fam();
+  openSheet(`<h3>Your family</h3>
+  <p class="muted" style="margin:0 0 10px">Used for child benefits, RESP grants, the new-baby checklist and better advice from the assistant.</p>
+  <div class="list">${f.kids.map((k,i) => `<div class="row"><span class="main"><span class="t">${esc(k.name||'Child')}</span><span class="m">Born ${esc(short(k.born))} ${esc(k.born.slice(0,4))} · ${esc(String(ageOf(k.born)))} years old</span></span><button class="btn sm ghost" data-act="kidrm" data-i="${i}">Remove</button></div>`).join('') || '<div class="empty">No kids added yet.</div>'}</div>
+  <form data-form="kid" class="card" style="margin-top:10px"><label class="f"><span>Child’s first name (optional)</span><input name="name"></label><label class="f"><span>Birth date</span><input name="born" type="date" required></label><div class="acts" style="justify-content:flex-end"><button class="btn sm">Add child</button></div></form>
+  <form data-form="due" class="card"><label class="f"><span>Baby on the way? Due date</span><input name="due" type="date" value="${esc(f.due)}"></label><label class="f"><span>Baby’s name (optional)</span><input name="bname" value="${esc(f.babyName||'')}"></label><div class="acts" style="justify-content:flex-end"><button class="btn sm">Save</button></div></form>
+  <div class="acts" style="justify-content:flex-end"><button class="btn ghost" data-act="close">Close</button></div>`);
+}
+function openBaby(){
+  const f = fam(), d = babyDays(), sec = w => BABY.filter(x => x[0]===w).map(([,k,l,why]) => `<button class="row" data-act="babydo" data-k="${k}"><span class="chk ${f.done[k]?'on':''}">${f.done[k]?'✓':''}</span><span class="main"><span class="t" style="${f.done[k]?'opacity:.6':''}">${esc(l)}</span><span class="m">${esc(why)}</span></span></button>`).join('');
+  openSheet(`<h3>👶 ${esc(f.babyName || 'Baby')} ${d > 0 ? `<small class="muted" style="font-weight:500">due ${esc(short(f.due))} · ${esc(plural(d,'day'))}</small>` : ''}</h3>
+  <p style="margin:12px 4px 6px"><b>Before she arrives</b></p><div class="list">${sec('before')}</div>
+  <p style="margin:16px 4px 6px"><b>After she’s born</b></p><div class="list">${sec('after')}</div>
+  <div class="card" style="margin-top:12px"><b>Money during leave</b><p class="muted" style="margin:6px 0 10px">EI pays 55% of insured earnings (up to a weekly maximum) for maternity and standard parental leave, or 33% for extended. If a paycheque changes, update Money → Forecast → Pay so the forecast and payday plan stay right.</p>
+  <div class="acts" style="margin:0;flex-wrap:wrap"><button class="btn sm ghost" data-act="addyearly" data-n="Baby supplies" data-c="Kids">+ Baby supplies cost</button><button class="btn sm" data-act="idea" data-ask="We have ${esc(kidsNow().map(k => `${k.name||'a child'} (${ageOf(k.born)})`).join(' and ') || 'no other kids')} and a baby due ${esc(f.due)}. Using our real numbers (forecast, payday plan, debts), help us plan the money for the next 6 months: maternity/parental leave income, baby costs, the Canada Child Benefit, and what to cut or pause. Ask me what you need to know.">Plan the money with the assistant</button></div></div>
+  ${d !== null && d <= 3 ? `<div class="acts" style="justify-content:center"><button class="btn" data-act="babyhere">She’s here! 🎉</button></div>` : ''}
+  <div class="acts" style="justify-content:flex-end"><button class="btn ghost" data-act="family">Family details</button><button class="btn" data-act="close">Done</button></div>`);
+}
+
 // ---------- free money finder ----------
 // Rough combined federal + Ontario marginal rate for a taxable income (2026 brackets, rounded). For estimates only.
 function margRate(inc){
@@ -518,8 +568,13 @@ function freeMoney(){
     out.push({ id:'rrsp-'+uid, title:`${who}RRSP`, body:p.rrspRoom ? `${fmt0(rleft)} of room. Each $1,000 in is roughly ${fmt0(1000*rate)} back${p.income?'':' (add your yearly income for a better estimate)'}. Contributions until March 1 count for ${y}. Fill the FHSA first if a home is a goal.` : 'Your RRSP room is on your last Notice of Assessment, or in CRA My Account. Add it here and the hub estimates your refund.', todo:!p.rrspRoom || rleft>0, value:Math.round(Math.min(rleft, 5000)*rate) });
     out.push({ id:'tfsa-'+uid, title:`${who}TFSA`, body:`Growth and interest are tax-free. Once your emergency fund passes $1,000, keep it in a TFSA savings account or high-interest ETF.${p.tfsaRoom?` ${fmt0(Math.max(0,p.tfsaRoom-(+p.tfsa||0)))} of room.`:' Your room is in CRA My Account.'}`, todo:false });
   }
-  const kids = +h.kids || 0;
-  if (kids > 0) out.push({ id:'resp', title:'RESP for the kids', body:`The government adds 20% on the first $2,500 a year per child (up to $500 each, $7,200 in total), and lower-income families can also get the Canada Learning Bond with no contribution needed. ${kids>1?`For ${kids} kids that’s up to ${fmt0(500*kids)} a year free.`:''}`, todo:true, value:500*kids });
+  const ks = kidsNow(), due = fam().due;
+  if (ks.length || due){
+    const room = ks.reduce((t,k) => t + respRoom(k), 0), older = ks.filter(k => ageOf(k.born) >= 1);
+    out.push({ id:'resp', title:`RESP for ${ks.length ? ks.map(k => k.name || 'your child').join(' and ') : 'the kids'}${due && due > today() ? ' (and the baby)' : ''}`,
+      body:`The government adds 20% on the first $2,500 a year per child (up to $500 a year each, $7,200 per child in total). A family RESP lets siblings share it.${older.length ? ` Missed years carry forward: ${older.map(k => `${k.name || 'your older child'} has up to ${fmt0(respRoom(k))} of grant room so far`).join(', ')}. You can catch up $1,000 of grant a year by putting in $5,000, or just start with what you can.` : ''} Lower-income families can also get the Canada Learning Bond with no contribution needed. Opening a family RESP is free at Wealthsimple.`,
+      todo:!(S.home.fm||{}).home?.respOpen, value:Math.min(room, 500 * Math.max(1, ks.length + (due && due > today() ? 1 : 0))) });
+  }
   return out;
 }
 function todayFree(){
@@ -544,7 +599,8 @@ function openFree(){
     <div class="grid" style="margin-bottom:0"><label class="f"><span>FHSA put in this year</span><input name="fhsa_${u}" inputmode="decimal" value="${p.fhsa||''}"></label><label class="f"><span>FHSA room</span><input name="fhsaRoom_${u}" inputmode="decimal" value="${p.fhsaRoom||''}" placeholder="8000"></label>
     <label class="f"><span>RRSP put in this year</span><input name="rrsp_${u}" inputmode="decimal" value="${p.rrsp||''}"></label><label class="f"><span>RRSP room</span><input name="rrspRoom_${u}" inputmode="decimal" value="${p.rrspRoom||''}"></label>
     <label class="f"><span>TFSA put in this year</span><input name="tfsa_${u}" inputmode="decimal" value="${p.tfsa||''}"></label><label class="f"><span>TFSA room</span><input name="tfsaRoom_${u}" inputmode="decimal" value="${p.tfsaRoom||''}"></label></div>`; }).join('')}
-    <label class="f"><span>Kids under 18 (for RESP grants)</span><input name="kids" inputmode="numeric" value="${esc(h.kids)}" placeholder="0"></label>
+    <label class="f c"><input type="checkbox" name="respOpen" ${h.respOpen?'checked':''}><span>We have an RESP for the kids</span></label>
+    <p class="muted" style="margin:0 0 10px">Kids and the baby’s due date: <a href="#" data-act="family">family details</a>.</p>
     <label class="f"><span>Employer match details (optional)</span><input name="matchNote" value="${esc(h.matchNote||'')}" placeholder="e.g. 50% of the first 6%"></label>
     <div class="acts" style="justify-content:space-between"><button type="button" class="btn ghost" data-act="close">Close</button><button class="btn">Save</button></div></form>
   <p class="muted" style="margin:8px 4px 0">Refund estimates use rough 2026 federal + Ontario tax rates. General information, not tax advice.</p>`);
@@ -890,6 +946,7 @@ function openSettings(){
   <form data-form="settings">
    <label class="f"><span>Hub name</span><input name="hname" value="${esc(S.home.name||'')}" placeholder="Family Hub"></label>
    <label class="f"><span>Your name</span><input name="myname" value="${esc((S.home.names||{})[me.uid]||'')}"></label>
+   <div class="acts" style="margin:4px 0 10px"><button type="button" class="btn sm ghost" data-act="family">👨‍👩‍👧 Family details</button></div>
    <h3 style="margin-top:6px">Assistant</h3>
    <p class="muted" style="margin:0 0 8px">${ai ? 'Using your Claude key.' : hubOn() ? 'Family Hub AI is on: Google’s Gemma 4 running free on your own Cloudflare account. It has a free daily allowance; when that’s used up it pauses until 7pm.' : 'Connect your bank to turn on the free Family Hub AI.'}</p>
    ${(S.home.memory||[]).length ? `<p style="margin:8px 0 4px"><b>What it remembers</b></p><div class="list">${(S.home.memory||[]).map((m,i) => `<div class="row"><span class="main"><span class="t" style="font-weight:500">${esc(m)}</span></span><button type="button" class="btn sm ghost" data-act="memx" data-i="${i}">Forget</button></div>`).join('')}</div>` : ''}
@@ -943,6 +1000,10 @@ document.addEventListener('click', e => {
     payrm:()=>{ const ps = pays().slice(); ps.splice(+t.dataset.i, 1); payEdit = null; saveHome({ pays:ps }); },
     fcacct:()=>{ if (goalAccts().has(t.dataset.v)) return; const n = t.dataset.v, skip = new Set(S.home.fcSkip||[]); skip.has(n) ? skip.delete(n) : skip.add(n); saveHome({ fcSkip:[...skip] }); }, mnext:()=>{ mOff = Math.min(0,mOff+1); render(); },
     budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), stmt:()=>$('stmtFile').click(), bank:()=>connectBank(), banksync:()=>bankSync(true), relink:()=>connectBank(id), unbank:()=>removeBank(id), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
+    family:()=>openFamily(), baby:()=>openBaby(),
+    babydo:()=>{ const f = fam(); f.done = { ...f.done, [t.dataset.k]:!f.done[t.dataset.k] }; saveFam(f); openBaby(); },
+    babyhere:()=>{ const f = fam(); f.kids = [...f.kids, { name:f.babyName || '', born:today() }]; f.due = today(); saveFam(f); closeSheet(); toast('Congratulations! 🎉 Check the “after she’s born” list'); },
+    kidrm:()=>{ const f = fam(); f.kids.splice(+t.dataset.i, 1); saveFam(f); openFamily(); },
     free:()=>openFree(), fmset:()=>{ const h = fmHome(); h[t.dataset.k] = h[t.dataset.k]===t.dataset.v ? '' : t.dataset.v; saveHome({ 'fm.home':h }); S.home.fm = { ...(S.home.fm||{}), home:h }; openFree(); },
     stubs:()=>openStubs(), stubscan:()=>$('stubFile').click(),
     binder:()=>openBinder(), safe:()=>{ const sf = { ...(S.home.safety||{}) }; sf[t.dataset.k] = !safetyDone().includes(t.dataset.k); saveHome({ safety:sf }); S.home.safety = sf; openBinder(); },
@@ -971,11 +1032,15 @@ document.addEventListener('submit', async e => {
     const base = id ? S[c].find(x => x.id===id) : {};
     if (c==='paystubs') setTimeout(openStubs, 50);
     put(c, id||newId(), { ...clean(c, fd, base), ...(base?.source==='bank' ? { edited:true, generic:false } : {}), ...(c==='debts' && !id && debtBill ? { billName:debtBill } : {}) }); debtBill = null; closeSheet();
+  } else if (k==='kid'){
+    const e = f.elements; if (!/^\d{4}-\d\d-\d\d$/.test(e.born.value)) return; const fm2 = fam(); fm2.kids = [...fm2.kids, { name:e.name.value.trim().slice(0,40), born:e.born.value }].sort((a,b) => a.born.localeCompare(b.born)); saveFam(fm2); openFamily(); toast('Added');
+  } else if (k==='due'){
+    const e = f.elements, fm2 = fam(); fm2.due = /^\d{4}-\d\d-\d\d$/.test(e.due.value) ? e.due.value : ''; fm2.babyName = e.bname.value.trim().slice(0,40); saveFam(fm2); fm2.due ? openBaby() : openFamily();
   } else if (k==='fm'){
     const e = f.elements, num = n => Math.max(0, Math.round(parseFloat(String(e[n]?.value||'').replace(/[$,]/g,''))||0)), patch = {};
     for (const uid of members()){ const u = uid.slice(0,8);
       patch[`fm.${uid}`] = { income:num('income_'+u), fhsaOpen:!!e['fhsaOpen_'+u]?.checked, fhsa:num('fhsa_'+u), fhsaRoom:num('fhsaRoom_'+u) || 8000, rrsp:num('rrsp_'+u), rrspRoom:num('rrspRoom_'+u), tfsa:num('tfsa_'+u), tfsaRoom:num('tfsaRoom_'+u) }; }
-    patch['fm.home'] = { ...fmHome(), kids:e.kids.value.replace(/\D/g,'').slice(0,2), matchNote:e.matchNote.value.trim().slice(0,80) };
+    patch['fm.home'] = { ...fmHome(), respOpen:!!e.respOpen.checked, matchNote:e.matchNote.value.trim().slice(0,80) };
     await saveHome(patch); const fm = { ...(S.home.fm||{}) }; for (const [k,v] of Object.entries(patch)) fm[k.slice(3)] = v; S.home.fm = fm; openFree(); toast('Saved');
   } else if (k==='giftadd'){
     const e = f.elements, price = Math.round((parseFloat(String(e.price.value).replace(/[$,]/g,''))||0)*100)/100;
@@ -1046,7 +1111,7 @@ function ctx(){
     bills:openBills().map(({id,name,type,amount,due,repeat,category,autopay}) => ({id,name,type:type||'bill',amount,due,repeat,category,autopay,perMonth:Math.round(perMonth({amount,repeat})*100)/100})),
     recentTxns:S.txns.slice().sort((a,b) => String(b.date).localeCompare(a.date)).slice(0,50).map(txnBrief), totalTxns:S.txns.length,
     debts:debtsNow().map(d => ({ id:d.id, name:d.name, owing:d.now, apr:d.apr, payment:d.payment, repeat:d.repeat, next:d.next })), goals:S.goals.map(g => ({ id:g.id, name:g.name, target:g.target, have:goalHave(g) })),
-    pay:pays(), memory:(S.home.memory||[]).map((m,i) => `${i+1}. ${m}`), learnedRules:Object.keys(S.home.rules||{}).length,
+    family:{ kids:kidsNow().map(k => ({ name:k.name, born:k.born, age:ageOf(k.born) })), babyDue:fam().due || null, babyName:fam().babyName || null }, pay:pays(), memory:(S.home.memory||[]).map((m,i) => `${i+1}. ${m}`), learnedRules:Object.keys(S.home.rules||{}).length,
     pantry:S.items.map(({id,name,qty,unit,low,location,expires,onList}) => ({id,name,qty,unit,low,location,expires,onList})),
     events:Object.entries(agenda(today(),30)).flatMap(([dd,xs]) => xs.filter(x => x.k==='event').map(x => ({ id:x.r.id, date:dd, time:x.r.time, title:x.r.title, who:x.r.who, repeat:x.r.repeat }))),
     openTasks:S.tasks.filter(t => !t.done).map(({id,title,who,due,repeat}) => ({id,title,who,due,repeat})) });
@@ -1068,6 +1133,7 @@ Collections and fields:
 - gifts: person, idea, price, bought (bool), occasion (e.g. "Christmas 2026", "Natalie's birthday"), when (date needed by, optional)
 Spending categories: ${CATS.join(', ')}. Money-in categories: ${INC_CATS.join(', ')} (Paycheque for job pay).
 If a pantry item already exists, update it instead of adding a duplicate ("out of milk" means qty 0 and onList true). Use pay_bill when a bill has been paid. For gift planning, add each gift idea to gifts (one per person and idea); when they mention buying one, set bought true. For tax receipts, set tax on the transaction. For "how are we doing" money questions, use monthOutlook and don't do your own arithmetic: state monthOutlook.comparison and monthOutlook.verdict in plain words with their numbers exactly as given (never call a shortfall "tight" or "on track"). If last month by this day was much higher, name the categories that made it higher (lastMonthBySameDay.byCategory). Mention big once-a-month items (like rent) that make early-month numbers look worse. Lead with the plain answer in your own words (like: at this pace you'd be about $X short by the end of the month), then a short breakdown. Give one concrete next step, e.g. which bill or category to cut if they are short. When the everyday spending estimate is a big part of a shortfall, say what drives it (restOfMonth.everydayBasedOn byCategory and biggest); if a few large one-off purchases or unexplained Other payments inflate it, say so plainly, because the real month may turn out better than the estimate. If a lot sits in Other, say it's unexplained and suggest answering the quick questions on the Today screen. If there's no budget, you can offer to suggest one from their last few months (money_view months) and set it with update_settings once they agree.
+When family.babyDue is set, keep the new baby in mind (leave, Canada Child Benefit, baby costs, RESP).
 Offer general guidance, not professional financial advice.`;
 const COLL_ENUM = ['txns','bills','items','events','tasks','debts','goals','gifts'];
 const TOOL_DEFS = [
