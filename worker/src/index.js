@@ -81,23 +81,34 @@ function plaidCategory(t, kind){
     ENTERTAINMENT:'Entertainment', GENERAL_MERCHANDISE:'Shopping', HOME_IMPROVEMENT:'Shopping' })[p] || 'Other';
 }
 const OWN_TRANSFER = /^TRANSFER_(IN|OUT)_(ACCOUNT_TRANSFER|SAVINGS|INVESTMENT_AND_RETIREMENT_FUNDS)$/;
+// Card purchases sometimes come through with only a generic label; then the store name is in the original description.
+const GENERIC = /^(prepaid card|prepaid card purchase|visa debit|debit card|card purchase|purchase|pos purchase|point of sale|interac purchase|mastercard|wealthsimple card)$/i;
+const cleanOrig = s => String(s||'').replace(/^(prepaid card|card purchase|pos|purchase)\s*[-:*]?\s*/i, '').replace(/\s+#?\d{3,}.*$/, '').replace(/\s+(ON|QC|BC|AB|MB|SK|NS|NB|NL|PE)(\s+CA[N]?)?$/i, '').replace(/\s{2,}/g, ' ').trim();
+function payeeOf(t){
+  const cp = (t.counterparties||[]).find(c => c.name && c.type !== 'financial_institution' && !GENERIC.test(c.name.trim()));
+  for (const c of [t.merchant_name, cp?.name, cleanOrig(t.original_description), t.name]) if (c && !GENERIC.test(String(c).trim())) return String(c).trim();
+  return '';
+}
 function toTxn(t, accounts){
   const kind = t.amount > 0 ? 'expense' : 'income';
-  const raw = t.merchant_name || t.name || 'Bank transaction', low = `${t.name||''} ${t.merchant_name||''}`.toLowerCase();
+  const payee = payeeOf(t), generic = !payee, raw = payee || 'Card purchase';
+  const low = `${payee} ${t.original_description||''}`.toLowerCase();
   let category = kind === 'expense' ? ruleCategory(low).category : null;
-  if (!category || category === 'Other') category = plaidCategory(t, kind);
+  // Plaid's guess is unreliable when it only saw a generic label, so leave those as Other for you (or a statement import) to fix.
+  if ((!category || category === 'Other') && !generic) category = plaidCategory(t, kind);
+  if (!category) category = kind === 'income' ? 'Gifts & other income' : 'Other';
   if (!ALL_CATS.includes(category)) category = kind === 'income' ? 'Gifts & other income' : 'Other';
   return { date:t.authorized_date || t.date, amount:Math.round(Math.abs(t.amount)*100)/100, kind, category,
-    note:String(canonName(low) || (/[a-z]/.test(raw) ? raw : titleCase(String(raw).toLowerCase()))).slice(0,80), source:'bank', bank:t.transaction_id,
+    note:String(canonName(low) || (/[a-z]/.test(raw) ? raw : titleCase(String(raw).toLowerCase()))).slice(0,80), source:'bank', bank:t.transaction_id, ...(generic ? { generic:true } : {}), desc:String(t.original_description || t.name || '').slice(0,80),
     pending:!!t.pending, account:accounts[t.account_id] || '', by:'bank', updated:Date.now() };
 }
 
 // Pull everything new for one connected bank and write it into the hub.
 async function syncItem(env, item){
-  const { hid } = item, start = item.v === 2 ? (item.cursor || '') : ''; let cursor = start, added = [], modified = [], removed = [], accounts = {};
+  const { hid } = item, start = item.v === 3 ? (item.cursor || '') : ''; let cursor = start, added = [], modified = [], removed = [], accounts = {};
   for (let n = 0; n < 50; n++){
     let j;
-    try { j = await plaid(env, '/transactions/sync', { access_token:item.access_token, cursor:cursor || undefined, count:500, options:{ include_personal_finance_category:true } }); }
+    try { j = await plaid(env, '/transactions/sync', { access_token:item.access_token, cursor:cursor || undefined, count:500, options:{ include_personal_finance_category:true, include_original_description:true } }); }
     catch (e){
       if (e.code === 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION'){ cursor = start; added = []; modified = []; removed = []; continue; }
       if (/ITEM_LOGIN_REQUIRED|PENDING_EXPIRATION|ACCESS_NOT_GRANTED|ITEM_NOT_FOUND/.test(e.code||'')) await commit(env, [mergeW(env, `households/${hid}/banks/${item.id}`, { status:'relink', error:e.message })]);
@@ -144,7 +155,7 @@ async function syncItem(env, item){
   }
   for (const r of removed) writes.push(delW(env, tpath(r.transaction_id)));
   writes.push(...billWrites.values());
-  writes.push(mergeW(env, `plaidItems/${item.id}`, { cursor, v:2 }));
+  writes.push(mergeW(env, `plaidItems/${item.id}`, { cursor, v:3 }));
   writes.push(mergeW(env, `households/${hid}/banks/${item.id}`, { status:'ok', error:'', lastSync:Date.now(), accounts:Object.values(accounts) }));
   await commit(env, writes);
   return { added:count, removed:removed.length, billsPaid:billWrites.size };
