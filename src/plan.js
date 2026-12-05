@@ -56,8 +56,11 @@ export function forecast({ start, bills, txns, today, days = 30, pays = [], caps
   // Everyday spending (not bills, loans or subscriptions), averaged per day.
   const from = addDays(today, -60), first = txns.reduce((m, t) => t.date && t.date < m ? t.date : m, today);
   const span = Math.max(14, Math.min(60, dayDiff(first > from ? first : from, today)));
-  const daily = r2(txns.filter(t => t.kind !== 'income' && t.date > addDays(today, -span) && t.date <= today && !BILL_CATS.includes(t.category) && t.category !== 'Subscriptions' && t.category !== 'Savings' && !isTransferish(t))
-    .reduce((a, t) => a + (+t.amount || 0), 0) / span);
+  const evd = txns.filter(t => t.kind !== 'income' && t.date > addDays(today, -span) && t.date <= today && !BILL_CATS.includes(t.category) && t.category !== 'Subscriptions' && t.category !== 'Savings' && !isTransferish(t));
+  const daily = r2(evd.reduce((a, t) => a + (+t.amount || 0), 0) / span);
+  const evBy = {}; evd.forEach(t => evBy[t.category || 'Other'] = r2((evBy[t.category || 'Other'] || 0) + (+t.amount || 0)));
+  const everyday = { days: span, total: r2(daily * span), byCategory: evBy,
+    biggest: evd.slice().sort((a, b) => b.amount - a.amount).slice(0, 8).map(t => ({ date: t.date, amount: +t.amount, note: t.note || '', category: t.category || 'Other' })) };
   const series = []; let bal = +start || 0, low = { bal: Infinity };
   for (let i = 0; i <= days; i++) {
     const date = addDays(today, i), ev = events.filter(e => e.date === date);
@@ -66,7 +69,7 @@ export function forecast({ start, bills, txns, today, days = 30, pays = [], caps
     if (bal < low.bal) low = { date, bal };
   }
   const short = series.find(p => p.bal < 0);
-  return { series, low, short: short ? short.date : null, end: series.at(-1).bal, daily, incomes,
+  return { series, low, short: short ? short.date : null, end: series.at(-1).bal, daily, everyday, incomes,
     events: events.sort((a, b) => a.date.localeCompare(b.date)),
     billsTotal: r2(-events.filter(e => e.kind === 'bill').reduce((a, e) => a + e.amount, 0)),
     incomeTotal: r2(events.filter(e => e.kind === 'income').reduce((a, e) => a + e.amount, 0)) };
