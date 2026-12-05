@@ -13,6 +13,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Only build a new app (and ask phones to update) when something other than the bank server changed.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      app: ${{ steps.diff.outputs.app }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "${{ github.event_name }}" != "push" ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then echo "app=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if git diff --name-only "$BEFORE" HEAD | grep -qvE '^(worker/|README|\.github/)'; then echo "app=true" >> "$GITHUB_OUTPUT"; else echo "app=false" >> "$GITHUB_OUTPUT"; fi
+
   # The bank-sync server (Cloudflare Worker). Its address is built into the app.
   worker:
     runs-on: ubuntu-latest
@@ -53,8 +69,8 @@ jobs:
           for i in 1 2 3 4 5 6; do curl -sf "$URL/" && break; sleep 10; done || echo "::warning::Worker not answering yet (new workers.dev addresses can take a few minutes)."
 
   build:
-    needs: worker
-    if: ${{ !cancelled() }}
+    needs: [worker, changes]
+    if: ${{ !cancelled() && needs.changes.outputs.app == 'true' }}
     runs-on: ubuntu-latest
     env:
       VERSION_CODE: ${{ github.run_number }}
