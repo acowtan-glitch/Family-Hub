@@ -108,7 +108,16 @@ async function syncItem(env, item){
     if (!j.has_more) break;
   }
   const writes = [], tpath = id => `households/${hid}/txns/bank_${id}`;
-  const fresh = [...added, ...modified].filter(t => !OWN_TRANSFER.test(t.personal_finance_category?.detailed || ''));
+  // Leave out money moving between your own accounts: Plaid's transfer label, Wealthsimple's own wording,
+  // or a matching out/in pair (same amount, within 2 days) across two connected accounts.
+  const all = [...added, ...modified], wsOwn = /^(transfer (in|out)( from| to)?\b|transfer\b(?!.*e-?transfer))/i, pair = new Set();
+  for (const t of all) if (t.amount > 0 && !pair.has(t.transaction_id)){
+    const o = all.find(u => u.amount === -t.amount && u.account_id !== t.account_id && !pair.has(u.transaction_id) && Math.abs(dayDiff(u.date, t.date)) <= 2 && /transfer/i.test(`${u.name} ${t.name} ${u.personal_finance_category?.primary} ${t.personal_finance_category?.primary}`));
+    if (o){ pair.add(t.transaction_id); pair.add(o.transaction_id); }
+  }
+  const fresh = all.filter(t => !OWN_TRANSFER.test(t.personal_finance_category?.detailed || '') && !wsOwn.test(String(t.name||'').trim()) && !pair.has(t.transaction_id));
+  // Transfers saved before this check was added get cleaned up too.
+  for (const t of all) if (!fresh.includes(t)) writes.push(delW(env, tpath(t.transaction_id)));
   // Skip anything already in the hub from a statement import or typed in by hand (same amount within 3 days).
   let existing = [];
   if (fresh.length){
