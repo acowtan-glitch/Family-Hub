@@ -48,7 +48,8 @@ jobs:
             echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
             echo "PUBLISH=1" >> "$GITHUB_ENV"
           else
-            echo "::warning::Add the ANDROID_KEYSTORE_B64 and ANDROID_KEYSTORE_PASSWORD secrets to publish installable releases. This run only checks that the app builds."
+            echo "::warning::No ANDROID_KEYSTORE_B64 secret yet: signed with a temporary key, so installing this update means uninstalling the previous version first."
+            echo "PUBLISH=1" >> "$GITHUB_ENV"
           fi
 
       - name: Build APK
