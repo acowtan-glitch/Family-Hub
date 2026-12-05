@@ -90,6 +90,17 @@ async function putMany(list){
   render();
   for (let k = 0; k < items.length; k += 400){ const wb = writeBatch(fs); items.slice(k, k+400).forEach(([coll,id,b]) => wb.set(ref(coll,id), b)); await wb.commit(); }
 }
+// Earlier imports could add the same subscription twice under slightly different spellings: keep one.
+function dedupeBills(){
+  const seen = new Map(), extra = [];
+  for (const b of S.bills.slice().sort((a,b) => String(a.due).localeCompare(b.due))){
+    const k = `${b.type||'bill'}|${payeeKey(b.name)}`, o = seen.get(k);
+    if (o && Math.abs((+o.amount||0)-(+b.amount||0)) <= Math.max(0.5, (+o.amount||0)*0.02)) extra.push(b.id); else if (!o) seen.set(k, b);
+  }
+  if (!extra.length) return;
+  S.bills = S.bills.filter(b => !extra.includes(b.id)); extra.forEach(id => w('bills', id, null));
+  for (const b of seen.values()){ const n = canonName(b.name); if (n && n!==b.name && !extra.includes(b.id)) { const { id, ...body } = b; put('bills', id, { ...body, name:n }); } }
+}
 function del(coll,id){ const r = S[coll].find(x => x.id===id); if(!r) return; lastDel = { coll, r }; S[coll] = S[coll].filter(x => x.id!==id); render(); w(coll,id,null); toast('Deleted',true); }
 function saveHome(patch){ S.home = { ...S.home, ...patch }; render(); return updateDoc(doc(fs,'households',hid), patch).catch(() => toast('Could not save settings.')); }
 
@@ -529,7 +540,7 @@ const RULES_TABLE = [
   ['Subscriptions', /netflix|spotify|youtube|disney|crave|prime video|amazon prime|onedrive|google one|icloud|apple\.com\/bill|snapchat|xbox game pa|game ?pass|playstation plus|nintendo|patreon|audible|chatgpt|openai|claude|anthropic|grok|adobe|dropbox|paramount|apple music|google \*services|cloudflare|massive\.com|ovulation|pgsharp/, 'subscription'],
   ['Debt & loans', /\bfcu\b|easyfinancial|mdg finance|icash|borrowell|american express|amex|visa|mastercard card|capital one|fairstone|money ?mart|cash money|flexiti|affirm|paybright|klarna|\bloan\b|line of credit|lendful|spring financial/, 'bill'],
   ['Insurance', /insurance|economical ins|\bins\.|intact|aviva|desjardins|belair|sonnet|square one|assurance/, 'bill'],
-  ['Utilities', /bell mobility|\bbell\b|rogers(?! ce)|telus|fido|koodo|virgin plus|virgin mobile|freedom mobile|public mobile|chatr|lucky mobile|hydro|enova|enbridge|alectra|westario|kitchener utilities|\(city\) util|reliance|water heater|power corp|paymentus/, 'bill'],
+  ['Utilities', /bell mobility|bell canada|rogers(?! ce)|telus|fido|koodo|virgin plus|virgin mobile|freedom mobile|public mobile|chatr|lucky mobile|hydro|enova|enbridge|alectra|westario|kitchener utilities|\(city\) util|reliance|water heater|power corp|power colle/, 'bill'],
   ['Housing', /landlord|\brent\b|mortgage|property tax|condo fee/, 'bill'],
   ['Groceries', /walmart|wal-mart|no ?frills|food basics|freshco|loblaw|sobeys|\bmetro\b|zehrs|fortinos|costco|superstore|farm boy|giant tiger|foodland|longo|t&t|national pasta|bulk barn|m&m food|valu-?mart|independent grocer|dollar tree/],
   ['Dining', /tim hortons|mcdonald|starbucks|subway|a&w|wendy|burger king|pizza|kfc|taco bell|popeyes|harvey|swiss chalet|kelseys|chuck's roadhouse|skipthedishes|skip the dishes|uber ?eats|doordash|dairy queen|booster juice|krispy kreme|chick-fil-a|firehouse subs|baskin|creamer|\bcone\b|ice cream|take-out|halibut house|simply south|restaurant|cafe|coffee|kitchen\b|tbj concessions|shawarma|sushi|bakery|donut/],
@@ -554,11 +565,29 @@ function ruleClassify(groups){
     } else {
       for (const [c, re, rec] of RULES_TABLE) if (re.test(s)){ category = c; recurring = rec || 'none'; break; }
       if (t==='E_TRFOUT' && /out to (tangerine|td bank|rbc|scotia|cibc|bmo)$/.test(cleanDesc(s))) transfer = true;
-      if (recurring==='bill' && g.months.size < 2) recurring = 'none';
     }
     map[g.key] = { key:g.key, name, category, transfer, recurring, repeat:'monthly' };
   }
   return map;
+}
+// One clear name per payee, so "Openai *Chatgpt" and "Openai* Chatgpt" (or four spellings of rent) become one bill.
+const CANON = [
+  [/chatgpt|openai/, 'ChatGPT'], [/claude/, 'Claude'], [/^anthropic$/, 'Anthropic API'], [/grok/, 'Grok'],
+  [/landlord|rent pay|e-transfer.*\brent\b/, 'Rent'], [/borrowell/, 'Borrowell rent advance'],
+  [/\bfcu\b/, 'FCU loan'], [/mdg finance/, 'MDG Finance loan'], [/easyfinancial/, 'easyfinancial loan'], [/icash/, 'iCash loan'],
+  [/american express|\bamex\b/, 'Amex card payment'], [/visa - toronto|td visa/, 'TD Visa payment'],
+  [/economical/, 'Economical Insurance'], [/bell mobility/, 'Bell Mobility'], [/virgin plus/, 'Virgin Plus'], [/enova/, 'Enova Power (hydro)'], [/kitchener.*util/, 'Kitchener Utilities'],
+  [/youtube/, 'YouTube Premium'], [/google one/, 'Google One'], [/xbox game pa|game pass/, 'Xbox Game Pass'], [/prime video/, 'Prime Video'], [/onedrive/, 'Microsoft OneDrive'],
+  [/snapchat/, 'Snapchat+'], [/netflix/, 'Netflix'], [/spotify/, 'Spotify'], [/disney/, 'Disney+'], [/crave/, 'Crave'], [/pgsharp/, 'PGSharp'], [/massive\.com/, 'Massive.com data API'], [/cloudflare/, 'Cloudflare'],
+];
+const canonName = s => { const d = String(s||'').toLowerCase(); for (const [re, n] of CANON) if (re.test(d)) return n; return null; };
+const payeeKey = s => (canonName(s) || String(s||'')).toLowerCase().replace(/[^a-z]+/g, '');
+const BILL_CATS = ['Housing','Insurance','Debt & loans','Utilities'];
+function guessRepeat(dates){
+  const d = [...new Set(dates)].sort(); if (d.length < 2) return null;
+  const g = []; for (let i = 1; i < d.length; i++) g.push(dayDiff(d[i-1], d[i]));
+  g.sort((a,b)=>a-b); const m = g[Math.floor(g.length/2)];
+  return m <= 9 ? 'weekly' : m <= 20 ? 'biweekly' : m <= 45 ? 'monthly' : m >= 300 ? 'yearly' : 'monthly';
 }
 const fpOf = (date, amount, kind, raw) => `${date}|${amount.toFixed(2)}|${kind}|${String(raw).toLowerCase().slice(0,60)}`;
 async function onStatement(e){
@@ -587,7 +616,7 @@ async function onStatement(e){
         for (const t of p.tx){
           const kind = t.value > 0 ? 'income' : 'expense', key = `${t.type}|${cleanDesc(t.raw)}|${kind}`, c = map[key] || {};
           const amount = Math.round(Math.abs(t.value)*100)/100; src.dates.push(t.date);
-          rows.push({ i:i++, src, date:t.date, note:String(c.name || t.raw).slice(0,80), raw:t.raw, amount, kind, key,
+          rows.push({ i:i++, src, date:t.date, note:String(canonName(t.raw) || canonName(c.name) || c.name || t.raw).slice(0,80), raw:t.raw, amount, kind, key,
             category:ALL_CATS.includes(c.category) ? c.category : (kind==='income' ? 'Gifts & other income' : 'Other'),
             transfer:WS_TRANSFER.test(t.type) || !!c.transfer, fp:fpOf(t.date, amount, kind, t.raw), recurring:c.recurring||'none', repeat:c.repeat||'monthly' });
         }
@@ -609,21 +638,27 @@ async function onStatement(e){
       let dup = fps.has(r.fp);
       if (!dup){ const m = S.txns.find(x => !used.has(x.id) && x.source!=='statement' && x.kind===r.kind && Math.abs((+x.amount||0)-r.amount) < 0.01 && Math.abs(dayDiff(x.date, r.date)) <= 3); if (m){ used.add(m.id); dup = true; } }
       r.dup = dup;
-      r.bill = r.kind==='expense' ? (openBills().find(b => Math.abs((+b.amount||0)-r.amount) <= Math.max(1, r.amount*0.03) && String(b.name).toLowerCase().split(/\s+/).some(w => w.length > 2 && String(r.raw).toLowerCase().includes(w)) && Math.abs(dayDiff(r.date, b.due)) <= 12)?.id || null) : null;
+      r.bill = r.kind==='expense' ? (openBills().find(b => Math.abs((+b.amount||0)-r.amount) <= Math.max(1, r.amount*0.03) && (payeeKey(b.name)===payeeKey(r.note) || String(b.name).toLowerCase().split(/\s+/).some(w => w.length > 2 && String(r.raw).toLowerCase().includes(w))) && Math.abs(dayDiff(r.date, b.due)) <= 12)?.id || null) : null;
       r.on = !dup && !r.transfer;
     }
     // Recurring bills and subscriptions not already in the hub.
-    const known = S.bills.map(b => String(b.name).toLowerCase());
-    const isKnown = n => { const w = String(n).toLowerCase().split(/\s+/)[0]; return w.length > 2 && known.some(k => k.includes(w)); };
+    const known = new Set(S.bills.map(b => payeeKey(b.name)));
+    const hist = {}; for (const t of S.txns) if (t.source==='statement' && t.kind==='expense') (hist[payeeKey(t.note)] ||= []).push(t.date);
     const rec = {};
     for (const r of rows){ if (r.skip || r.kind!=='expense' || r.transfer || r.recurring==='none' || !r.key) continue;
-      const x = rec[r.key] ||= { name:r.note, type:r.recurring, repeat:r.repeat==='none'?'monthly':r.repeat, category:r.category, dates:[], last:null };
-      x.dates.push(r.date); if (!x.last || r.date >= x.last.date) x.last = r; }
-    const recs = Object.values(rec).filter(x => new Set(x.dates.map(d => d.slice(0,7))).size >= 2 || x.type==='subscription')
-      .map(x => ({ name:x.name, type:x.type, repeat:x.repeat, category:x.category, amount:x.last.amount, last_date:x.last.date }));
+      const k = payeeKey(r.note);
+      const x = rec[k] ||= { k, name:r.note, type:r.recurring, repeat:r.repeat, category:r.category, dates:[], amts:[] };
+      if (r.recurring==='subscription') x.type = 'subscription';
+      x.dates.push(r.date); x.amts.push([r.date, r.amount]); }
+    const recs = Object.values(rec).map(x => {
+      const all = [...x.dates, ...(hist[x.k]||[])], months = new Set(all.map(d => d.slice(0,7))).size;
+      const last = x.amts.sort((a,b) => a[0].localeCompare(b[0])).slice(-4).map(a => a[1]).sort((a,b)=>a-b);
+      return { name:x.name, type:x.type, months, repeat:(r => x.type==='subscription' && r!=='yearly' ? 'monthly' : r)(guessRepeat(all) || (x.repeat && x.repeat!=='none' ? x.repeat : 'monthly')), category:x.category,
+        amount:last[Math.floor((last.length-1)/2)], last_date:x.dates.sort().at(-1) };
+    }).filter(x => x.type==='subscription' || x.months >= 2 || BILL_CATS.includes(x.category));
     rows.filter(r => r.skip).forEach(r => recs.push({ name:r.sub.name, type:'subscription', repeat:r.sub.repeat, category:'Subscriptions', amount:+r.sub.amount, last_date:r.sub.last_date }));
     const seen = new Set();
-    imp = { rows:rows.filter(r => !r.skip), sources, recs:recs.filter(x => x.name && x.amount > 0 && !isKnown(x.name) && !seen.has(x.name.toLowerCase()) && seen.add(x.name.toLowerCase())).map(x => ({ ...x, on:true })), open:new Set(), via };
+    imp = { rows:rows.filter(r => !r.skip), sources, recs:recs.filter(x => x.name && x.amount > 0 && !known.has(payeeKey(x.name)) && !seen.has(payeeKey(x.name)) && seen.add(payeeKey(x.name))).map(x => ({ ...x, on:true })), open:new Set(), via };
     reviewImport();
   } catch (err){
     openSheet(`<h3>Couldn’t import that</h3><p class="muted">${esc(err instanceof Anthropic.APIError || err instanceof Anthropic.APIConnectionError ? aiErr(err) : (err?.message || 'Try downloading the statement again as a PDF or CSV.'))}</p><div class="acts" style="justify-content:flex-end"><button class="btn" data-act="close">OK</button></div>`);
@@ -752,7 +787,7 @@ function openHub(id){
   unsubs.push(onSnapshot(doc(fs,'households',hid), { includeMetadataChanges:true }, s => { S.home = s.exists() ? s.data() : {}; if (!s.metadata.fromCache){ clearTimeout(timer); sync('live'); } render(); }, () => sync('off')));
   for (const c of COLLS){
     const q = c==='txns' ? query(collection(fs,'households',hid,c), orderBy('date','desc'), limit(8000)) : collection(fs,'households',hid,c);
-    unsubs.push(onSnapshot(q, { includeMetadataChanges:false }, s => { S[c] = s.docs.map(d => ({ id:d.id, ...d.data() })); render(); }, () => sync('off')));
+    unsubs.push(onSnapshot(q, { includeMetadataChanges:false }, s => { S[c] = s.docs.map(d => ({ id:d.id, ...d.data() })); if (c==='bills' && !s.metadata.fromCache) dedupeBills(); render(); }, () => sync('off')));
   }
   unsubs.push(onSnapshot(doc(fs,'households',hid,'private','ai'), s => { aiKey = s.exists() ? String(s.data().key||'') : ''; ai = aiKey ? new Anthropic({ apiKey:aiKey, dangerouslyAllowBrowser:true }) : null; render(); }, () => {}));
   if (ls.get('fh-notif', true)) askNotif();
