@@ -1074,7 +1074,7 @@ document.addEventListener('submit', async e => {
     if (mn && mn !== (S.home.names||{})[me.uid]) patch[`names.${me.uid}`] = mn;
     if (Object.keys(patch).length) await saveHome(patch);
     const key = f.elements.aikey.value.trim();
-    if (key){ await setDoc(doc(fs,'households',hid,'private','ai'), { key }).catch(() => toast('Could not save the AI key.')); }
+    if (key){ await setDoc(doc(fs,'households',hid,'private','ai'), { key }).catch(() => toast('Could not save the AI key.')); await checkClaude(); }
     ls.set('fh-notif', f.elements.notif.checked); if (f.elements.notif.checked) await askNotif(); else cancelReminders();
     if (f.elements.p_chat){ const pr = { payday:f.elements.p_payday.checked, chat:f.elements.p_chat.checked, bank:f.elements.p_bank.checked, ideas:f.elements.p_ideas.checked, alerts:f.elements.p_alerts.checked, bankMin:Math.max(0, +f.elements.p_min.value || 0) };
       if (JSON.stringify(pr) !== JSON.stringify(myPush())) await saveHome({ [`push.${me.uid}`]:pr }); }
@@ -1402,6 +1402,24 @@ function bankCard(){
     + '<p class="muted" style="margin:8px 0 0">Transfers between your own accounts are left out. Anything already imported from a statement or added by hand isn’t added twice.</p>';
 }
 const ago = t => { const m = Math.round((Date.now()-t)/60e3); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m/60)} h ago` : short(ymd(new Date(t))); };
+// Claude runs through the bank Worker, which adds the household's key on the server: the key never reaches this phone.
+function claudeClient(){
+  return new Anthropic({ apiKey:'kept-on-the-worker', baseURL:BANK_URL + '/claude', dangerouslyAllowBrowser:true,
+    fetch: async (url, init = {}) => {
+      const h = new Headers(init.headers); h.delete('x-api-key');
+      h.set('authorization', `Bearer ${await auth.currentUser.getIdToken()}`); h.set('x-hub-household', hid);
+      return fetch(url, { ...init, headers:h });
+    } });
+}
+async function checkClaude(){
+  if (!BANK_URL || !auth?.currentUser || !hid){ aiKey = ''; ai = null; return; }
+  try {
+    const r = await fetch(BANK_URL + '/claude-status', { headers:{ authorization:`Bearer ${await auth.currentUser.getIdToken()}`, 'x-hub-household':hid } });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok){ aiKey = j.on ? 'saved' : ''; ai = j.on ? claudeClient() : null; }
+  } catch { /* offline: keep the current mode */ }
+  render();
+}
 async function bankCall(path, body = {}){
   const token = await auth.currentUser.getIdToken();
   const r = await fetch(BANK_URL + path, { method:'POST', headers:{ 'content-type':'application/json', authorization:`Bearer ${token}` }, body:JSON.stringify({ hid, ...body }) });
@@ -1770,7 +1788,7 @@ function openHub(id){
       LocalNotifications.schedule({ notifications:[{ id:900000 + Math.floor(Math.random()*90000), title:m.role==='user' ? `${nm(m.by)} in Ask AI` : 'Your assistant replied', body:String(m.text).slice(0,180) }] }).catch(() => {});
     chatFirst = false; render();
   }, () => {}));
-  unsubs.push(onSnapshot(doc(fs,'households',hid,'private','ai'), s => { aiKey = s.exists() ? String(s.data().key||'') : ''; ai = aiKey ? new Anthropic({ apiKey:aiKey, dangerouslyAllowBrowser:true }) : null; render(); }, () => {}));
+  checkClaude();
   if (ls.get('fh-notif', true)) askNotif();
   setupPush();
   // Webhooks keep the hub current; this is a light backup pull when the app is opened.

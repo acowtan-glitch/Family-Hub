@@ -6,6 +6,8 @@ import { paydayPlan, debtNow } from '../../src/plan.js';
 import { ALL_CATS, ruleCategory, canonName, titleCase, payeeKey, PAY_RE, nextDue, dayDiff, ymd } from '../../src/shared.js';
 
 const J = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' } });
+const CLAUDE_CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, OPTIONS',
+  'access-control-allow-headers': 'authorization, *', 'access-control-max-age': '86400' };
 class Fail extends Error { constructor(msg, status = 400){ super(msg); this.status = status; } }
 
 // ---------- Google service account → Firestore ----------
@@ -239,6 +241,24 @@ async function reviewAndTell(env, hid, only){
 // ---------- routes ----------
 async function handle(req, env, ctx){
   const url = new URL(req.url), path = url.pathname;
+  // Claude through this Worker: the household's key stays in Firestore (read here with the service account) and is
+  // added on the way out, so it never reaches a phone. The app's Anthropic SDK points its baseURL at /claude.
+  if (path === '/claude-status' || path.startsWith('/claude/')){
+    if (req.method === 'OPTIONS') return new Response(null, { headers: CLAUDE_CORS });
+    const hid = req.headers.get('x-hub-household') || '';
+    await member(env, req, hid);
+    const key = String((await getDoc(env, `households/${hid}/private/ai`))?.key || '');
+    const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { ...CLAUDE_CORS, 'content-type': 'application/json' } });
+    if (path === '/claude-status') return json({ ok:true, on:!!key });
+    if (!key) return json({ error:'No Claude key is saved for this hub.' }, 400);
+    const up = new Headers({ 'x-api-key': key });
+    for (const h of ['content-type', 'accept', 'anthropic-version', 'anthropic-beta']){ const v = req.headers.get(h); if (v) up.set(h, v); }
+    const r = await fetch('https://api.anthropic.com' + path.slice('/claude'.length) + url.search,
+      { method: req.method, headers: up, body: req.method === 'GET' ? undefined : req.body });
+    const out = new Headers(r.headers);
+    for (const [k, v] of Object.entries(CLAUDE_CORS)) out.set(k, v);
+    return new Response(r.body, { status: r.status, headers: out });
+  }
   if (req.method === 'OPTIONS') return J({});
   if (req.method === 'GET' && path === '/') return J({ ok:true, service:'family-hub-bank' });
   if (req.method !== 'POST') throw new Fail('Not found', 404);

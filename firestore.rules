@@ -20,9 +20,10 @@ service cloud.firestore {
             && request.resource.data.members == resource.data.members.concat([request.auth.uid])
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members', 'names']));
       allow delete: if false;
-      // Bills, transactions, pantry, events, to-dos and the shared AI key: members only.
+      // Bills, transactions, pantry, events, to-dos (members only); private/ai holds the Claude key, which phones can save but not read.
       match /{coll}/{docId} {
-        allow read, write: if isMember();
+        allow read: if isMember() && coll != 'private';  // the Claude key is write-only: the Worker reads it
+        allow write: if isMember();
       }
     }
   }
