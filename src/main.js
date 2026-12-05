@@ -13,7 +13,9 @@ const VERSION = Number(__APP_VERSION__) || 0;
 const MODEL = 'claude-opus-5-5';
 
 // ---------- helpers ----------
-const CATS = ['Groceries','Housing','Utilities','Transport','Dining','Kids','Health','Entertainment','Shopping','Insurance','Savings','Income','Other'];
+const CATS = ['Groceries','Housing','Utilities','Transport','Dining','Kids','Health','Entertainment','Shopping','Subscriptions','Insurance','Savings','Income','Other'];
+const INC_CATS = ['Paycheque','Side income','Gifts & other income','Refunds','Interest'];
+const ALL_CATS = [...CATS, ...INC_CATS];
 const LOCS = ['Fridge','Freezer','Pantry','Household','Other'];
 const pad = n => String(n).padStart(2,'0');
 const ymd = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
@@ -34,8 +36,8 @@ const newId = () => Date.now().toString(36)+Math.random().toString(36).slice(2,7
 const ls = { get(k,d){ try{ const v = localStorage.getItem(k); return v===null?d:JSON.parse(v); }catch(e){ return d; } }, set(k,v){ try{ localStorage.setItem(k,JSON.stringify(v)); }catch(e){} } };
 
 // ---------- state ----------
-const S = { bills:[], txns:[], items:[], events:[], tasks:[], home:{} };
-const COLLS = ['bills','txns','items','events','tasks'];
+const S = { bills:[], txns:[], items:[], events:[], tasks:[], statements:[], home:{} };
+const COLLS = ['bills','txns','items','events','tasks','statements'];
 let fb = null, auth = null, fs = null, me = null, hid = null, unsubs = [], aiKey = '', ai = null;
 let tab = 'today', pSeg = 'list', mOff = 0, busy = false, lastDel = null, brief = (ls.get('fh-brief',{})[today()] || '');
 let chat = { system:null, messages:[], view:[] }, update = null;
@@ -44,8 +46,8 @@ const nm = id => id==='both' ? 'Both' : ((S.home.names||{})[id] || 'Someone').sp
 const members = () => S.home.members || [];
 const whoOpts = () => [['both','Both of us'], ...members().map(id => [id, nm(id)])];
 const SPEC = {
-  bills:{label:'Bill',f:[['name','Name','text'],['amount','Amount ($)','number'],['due','Next due date','date'],['repeat','Repeats','select',()=>['monthly','biweekly','weekly','yearly','none']],['category','Category','select',()=>CATS],['autopay','Paid automatically (autopay)','check']],def:()=>({due:today(),repeat:'monthly',category:'Utilities'})},
-  txns:{label:'Transaction',f:[['kind','Type','select',()=>[['expense','Money out'],['income','Money in']]],['amount','Amount ($)','number'],['category','Category','select',()=>CATS],['note','Note','text'],['date','Date','date']],def:()=>({kind:'expense',date:today(),category:'Groceries'})},
+  bills:{label:'Bill',f:[['name','Name','text'],['type','Kind','select',()=>[['bill','Bill'],['subscription','Subscription']]],['amount','Amount ($)','number'],['due','Next due date','date'],['repeat','Repeats','select',()=>['monthly','biweekly','weekly','yearly','none']],['category','Category','select',()=>CATS],['autopay','Paid automatically (autopay)','check']],def:()=>({type:'bill',due:today(),repeat:'monthly',category:'Utilities'})},
+  txns:{label:'Transaction',f:[['kind','Type','select',()=>[['expense','Money out'],['income','Money in']]],['amount','Amount ($)','number'],['category','Category','select',()=>ALL_CATS],['note','Note','text'],['date','Date','date']],def:()=>({kind:'expense',date:today(),category:'Groceries'})},
   items:{label:'Pantry item',f:[['name','Item','text'],['qty','How many we have','number'],['unit','Unit (optional)','text'],['low','Restock when at or below','number'],['location','Where','select',()=>LOCS],['expires','Best before (optional)','date'],['onList','On the shopping list','check']],def:()=>({qty:1,low:0,location:'Pantry'})},
   events:{label:'Event',f:[['title','What','text'],['date','Date','date'],['time','Time (blank = all day)','time'],['who','Who','select',whoOpts],['repeat','Repeats','select',()=>['none','weekly']],['notes','Notes','text']],def:()=>({date:today(),who:'both',repeat:'none'})},
   tasks:{label:'To-do',f:[['title','What needs doing','text'],['who','Who','select',whoOpts],['due','Due (optional)','date'],['repeat','Repeats','select',()=>['none','daily','weekly','monthly']]],def:()=>({who:'both',repeat:'none'})}
@@ -89,6 +91,9 @@ const ym0 = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.get
 const ym = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth()+mOff); return `${d.getFullYear()}-${pad(d.getMonth()+1)}`; };
 function month(key){ const tx = S.txns.filter(t => String(t.date).startsWith(key)); const inc = tx.filter(t => t.kind==='income').reduce((a,t)=>a+(+t.amount||0),0); const out = tx.filter(t => t.kind!=='income').reduce((a,t)=>a+(+t.amount||0),0); const by = {}; tx.filter(t => t.kind!=='income').forEach(t => by[t.category||'Other'] = (by[t.category||'Other']||0)+(+t.amount||0)); return { tx, inc, out, by }; }
 const openBills = () => S.bills.filter(b => !b.paidOn).sort((a,b) => String(a.due).localeCompare(b.due));
+const isSub = b => b.type==='subscription';
+const perMonth = b => (+b.amount||0) * ({ weekly:52/12, biweekly:26/12, monthly:1, yearly:1/12 }[b.repeat] ?? 0);
+const lastMonthKey = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth()-1); return `${d.getFullYear()}-${pad(d.getMonth()+1)}`; };
 const lowItems = () => S.items.filter(i => +i.low>0 && (+i.qty||0) <= +i.low);
 const listItems = () => S.items.filter(i => i.onList).sort((a,b) => String(a.name).localeCompare(b.name));
 const expiring = () => S.items.filter(i => i.expires && +i.qty>0 && dayDiff(today(),i.expires)<=3).sort((a,b) => a.expires.localeCompare(b.expires));
@@ -110,10 +115,12 @@ function mountShell(){
   <main id="view"></main><nav class="tabs" id="tabs">${TABS.map(([id,l,ic]) => `<button class="tab" data-tab="${id}" aria-label="${l}"><svg viewBox="0 0 24 24">${ic}</svg>${l}</button>`).join('')}</nav>
   <div class="sheet-bg" id="sheetBg"><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div></div>
   <div class="toast" id="toast"><span id="toastT"></span><button id="toastU" hidden>Undo</button></div>
-  <input type="file" id="receipt" accept="image/*" hidden>`;
+  <input type="file" id="receipt" accept="image/*" hidden>
+  <input type="file" id="stmtFile" accept="application/pdf,.pdf,text/csv,.csv,text/plain" hidden>`;
   $('sheetBg').addEventListener('click', e => { if (e.target.id==='sheetBg') closeSheet(); });
   $('toastU').onclick = () => { if (lastDel){ const { coll, r } = lastDel; put(coll, r.id, r); lastDel = null; } $('toast').classList.remove('on'); };
   $('receipt').addEventListener('change', onReceipt);
+  $('stmtFile').addEventListener('change', onStatement);
 }
 function sync(state){ const d = $('dot'), t = $('syncT'); if(!d) return; d.className = 'dot'+(state==='live'?' live':state==='off'?' off':''); t.textContent = state==='live'?'Live':state==='off'?'Offline':'Syncing'; }
 window.addEventListener('online', () => sync('live')); window.addEventListener('offline', () => sync('off'));
@@ -154,6 +161,7 @@ function vMoney(){
   const key = ym(), m = month(key), bud = S.home.budget||{}; const label = pd(key+'-01').toLocaleDateString('en-CA',{month:'long',year:'numeric'});
   const cats = [...new Set([...Object.keys(bud).filter(k => +bud[k]>0), ...Object.keys(m.by)])];
   const budTotal = Object.values(bud).reduce((a,b)=>a+(+b||0),0);
+  const subs = openBills().filter(isSub);
   const first = pd(key+'-01'), dim = new Date(first.getFullYear(), first.getMonth()+1, 0).getDate(), dn = mOff===0 ? new Date().getDate() : dim, pace = mOff===0 && dn>0 ? m.out/dn*dim : m.out;
   return `<h2 style="margin-top:4px"><span>${esc(label)}</span><span class="acts" style="margin:0"><button class="btn sm ghost" data-act="mprev" aria-label="Previous month">‹</button><button class="btn sm ghost" data-act="mnext" aria-label="Next month" ${mOff>=0?'disabled':''}>›</button></span></h2>
   <div class="grid">
@@ -165,9 +173,14 @@ function vMoney(){
   <h2>Budget by category <button class="btn sm ghost" data-act="budget">Edit budget</button></h2>
   <div class="card">${cats.length ? cats.map(c => { const s = m.by[c]||0, b = +bud[c]||0, p = b ? Math.min(100, s/b*100) : 100; return `<div class="cat"><div class="l"><span>${esc(c)}</span><span>${fmt0(s)}${b?' / '+fmt0(b):''}</span></div><div class="bar"><i class="${b&&s>b?'over':''}" style="width:${p}%"></i></div></div>`; }).join('') : '<div class="empty">Set a monthly budget, then log spending to see where it goes.</div>'}</div>
   <h2>Bills <button class="btn sm" data-act="new" data-c="bills">+ Bill</button></h2>
-  <div class="list">${openBills().map(billRow).join('') || '<div class="empty">Add your recurring bills (rent, hydro, phone, insurance) and the hub tracks due dates and reminds you.</div>'}</div>
+  <div class="list">${openBills().filter(b => !isSub(b)).map(billRow).join('') || '<div class="empty">Add your recurring bills (rent, hydro, phone, insurance) and the hub tracks due dates and reminds you.</div>'}</div>
+  <h2>Subscriptions <small>${fmt(subs.reduce((a,b)=>a+perMonth(b),0))}/mo · ${fmt0(subs.reduce((a,b)=>a+perMonth(b),0)*12)}/yr</small></h2>
+  <div class="list">${subs.map(billRow).join('') || '<div class="empty">Streaming, apps, memberships, gym… Add them here, or import a statement and the hub finds them for you.</div>'}</div>
+  <div class="acts"><button class="btn sm ghost" data-act="newsub">+ Subscription</button></div>
+  <h2>Bank statements <button class="btn sm" data-act="stmt" ${noAI()?'disabled':''}>Import statement</button></h2>
+  <div class="card">${stmtCard()}</div>
   <h2>Transactions <span class="acts" style="margin:0"><button class="btn sm ghost" data-act="scan" ${noAI()?'disabled':''}>Scan receipt</button><button class="btn sm" data-act="new" data-c="txns">+ Add</button></span></h2>
-  <div class="list">${m.tx.slice().sort((a,b) => String(b.date).localeCompare(a.date)).map(t => row(`<span class="main"><span class="t">${esc(t.note||t.category)}</span><span class="m">${esc(short(t.date))} · ${esc(t.category)}${t.by?' · '+esc(nm(t.by)):''}</span></span><span class="amt" style="${t.kind==='income'?'color:var(--ok)':''}">${t.kind==='income'?'+':''}${fmt(t.amount)}</span>`, `data-act="edit" data-c="txns" data-id="${esc(t.id)}"`)).join('') || '<div class="empty">No transactions this month yet.</div>'}</div>
+  <div class="list">${m.tx.slice().sort((a,b) => String(b.date).localeCompare(a.date)).map(t => row(`<span class="main"><span class="t">${esc(t.note||t.category)}</span><span class="m">${esc(short(t.date))} · ${esc(t.category)}${t.source==='statement'?' · from statement':t.by?' · '+esc(nm(t.by)):''}</span></span><span class="amt" style="${t.kind==='income'?'color:var(--ok)':''}">${t.kind==='income'?'+':''}${fmt(t.amount)}</span>`, `data-act="edit" data-c="txns" data-id="${esc(t.id)}"`)).join('') || '<div class="empty">No transactions this month yet.</div>'}</div>
   <p class="muted">Amounts in CAD. Don’t store bank passwords or full card numbers here.</p>`;
 }
 function vPantry(){
@@ -258,7 +271,7 @@ document.addEventListener('click', e => {
     seg:()=>{ pSeg = t.dataset.v; render(); },
     addLow:()=>{ lowItems().filter(i => !i.onList).forEach(i => put('items', i.id, { ...i, onList:true })); toast('Running-low items added'); },
     mprev:()=>{ mOff--; render(); }, mnext:()=>{ mOff = Math.min(0,mOff+1); render(); },
-    budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(),
+    budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), stmt:()=>$('stmtFile').click(), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
     chip:()=>askAI(t.textContent), newchat:()=>{ chat = { system:null, messages:[], view:[] }; render(); },
     copy:()=>copy(hid), copyapk:()=>copy(APK_URL), signout:()=>{ closeSheet(); signOut(auth); }
   }[a];
@@ -297,8 +310,8 @@ function ctx(){
   return JSON.stringify({ today:today(), weekday:new Date().toLocaleDateString('en-CA',{weekday:'long'}), time:new Date().toTimeString().slice(0,5),
     members:members().map(id => ({ id, name:(S.home.names||{})[id]||'Someone', isMe:id===me.uid })), budget:S.home.budget||{},
     thisMonth:{ income:m.inc, spent:m.out, byCategory:m.by }, lastMonth:{ income:p.inc, spent:p.out, byCategory:p.by },
-    bills:openBills().map(({id,name,amount,due,repeat,category,autopay}) => ({id,name,amount,due,repeat,category,autopay})),
-    recentTxns:S.txns.slice().sort((a,b) => String(b.date).localeCompare(a.date)).slice(0,80).map(({id,date,amount,kind,category,note}) => ({id,date,amount,kind,category,note})),
+    bills:openBills().map(({id,name,type,amount,due,repeat,category,autopay}) => ({id,name,type:type||'bill',amount,due,repeat,category,autopay,perMonth:Math.round(perMonth({amount,repeat})*100)/100})),
+    recentTxns:S.txns.slice().sort((a,b) => String(b.date).localeCompare(a.date)).slice(0,150).map(({id,date,amount,kind,category,note,source}) => ({id,date,amount,kind,category,note,source:source||'manual'})),
     pantry:S.items.map(({id,name,qty,unit,low,location,expires,onList}) => ({id,name,qty,unit,low,location,expires,onList})),
     events:Object.entries(agenda(today(),30)).flatMap(([dd,xs]) => xs.filter(x => x.k==='event').map(x => ({ id:x.r.id, date:dd, time:x.r.time, title:x.r.title, who:x.r.who, repeat:x.r.repeat }))),
     openTasks:S.tasks.filter(t => !t.done).map(({id,title,who,due,repeat}) => ({id,title,who,due,repeat})) });
@@ -306,12 +319,12 @@ function ctx(){
 const RULES = () => `You are the assistant inside a couple's shared Family Hub phone app (Ontario, Canada; money in CAD). Today is ${today()} (${new Date().toLocaleDateString('en-CA',{weekday:'long'})}).
 Be warm, brief and practical: short paragraphs or tight lines, plain text only (no markdown symbols like # or *). When the user states a fact or asks for a change, use the tools to add or update records, then confirm in one short line what you did. Never invent data; the household data arrives with each message. Dates are YYYY-MM-DD and times HH:MM 24h; resolve words like "Thursday" relative to today.
 Collections and fields:
-- bills: name, amount, due, repeat (monthly|biweekly|weekly|yearly|none), category, autopay (bool)
+- bills: name, type (bill|subscription), amount, due, repeat (monthly|biweekly|weekly|yearly|none), category, autopay (bool). Streaming, apps, memberships and similar go in as type subscription with category Subscriptions.
 - txns: kind (expense|income), amount, category, note, date
 - items (pantry and shopping list in one): name, qty, unit, low (restock level), location (Fridge|Freezer|Pantry|Household|Other), expires, onList (bool)
 - events: title, date, time, who (member id or "both"), repeat (none|weekly), notes
 - tasks: title, who, due, repeat (none|daily|weekly|monthly), done (bool)
-Categories: ${CATS.join(', ')}.
+Spending categories: ${CATS.join(', ')}. Money-in categories: ${INC_CATS.join(', ')} (use Paycheque for job pay, Side income or Gifts & other income for money received outside of jobs).
 If a pantry item already exists, update it rather than adding a duplicate ("out of milk" means qty 0 and onList true). Use pay_bill when a bill has been paid. Offer general guidance only, not professional financial advice.`;
 const COLL_ENUM = ['bills','txns','items','events','tasks'];
 const TOOLS = [
@@ -419,6 +432,86 @@ async function onReceipt(e){
   } catch (err){ openSheet(`<h3>Couldn’t read that receipt</h3><p class="muted">${esc(err instanceof Anthropic.APIError || err instanceof Anthropic.APIConnectionError ? aiErr(err) : 'Try a clearer, well-lit photo of the whole receipt.')}</p><div class="acts" style="justify-content:flex-end"><button class="btn" data-act="close">OK</button></div>`); }
 }
 
+// ---------- bank statement import ----------
+function stmtCard(){
+  const st = S.statements.slice().sort((a,b) => String(b.periodEnd).localeCompare(a.periodEnd));
+  const due = !st.some(x => String(x.periodEnd||'') >= lastMonthKey()+'-27');
+  return `${due?`<p style="margin:0 0 10px"><b>${esc(pd(lastMonthKey()+'-01').toLocaleDateString('en-CA',{month:'long'}))} statement not imported yet.</b></p>`:''}
+  <p class="muted" style="margin:0 0 8px">Download your monthly statement (PDF or CSV) from your bank’s app, then tap Import. The AI sorts every transaction; you review before anything is saved. Items you already added by hand are skipped.</p>
+  ${st.slice(0,4).map(x => `<div class="cat"><div class="l"><span>${esc(x.account||'Statement')} · ${esc(short(x.periodStart||x.periodEnd))}–${esc(short(x.periodEnd))}</span><span>${esc(x.count)} added</span></div></div>`).join('')}`;
+}
+const STMT_SCHEMA = { type:'object', additionalProperties:false, required:['account','period_start','period_end','transactions','subscriptions'], properties:{
+  account:{ type:'string', description:'Bank and account type only, e.g. "Wealthsimple Chequing". Never include account numbers.' },
+  period_start:{ type:'string', description:'YYYY-MM-DD' }, period_end:{ type:'string', description:'YYYY-MM-DD' },
+  transactions:{ type:'array', items:{ type:'object', additionalProperties:false, required:['date','description','amount','direction','category','transfer'], properties:{
+    date:{ type:'string', description:'YYYY-MM-DD' }, description:{ type:'string', description:'Short, readable merchant or payer name' },
+    amount:{ type:'number', description:'Positive amount' }, direction:{ type:'string', enum:['in','out'] },
+    category:{ type:'string', enum:ALL_CATS }, transfer:{ type:'boolean', description:'True for moves between the household’s own accounts or credit card payments' } } } },
+  subscriptions:{ type:'array', items:{ type:'object', additionalProperties:false, required:['name','amount','repeat','last_date'], properties:{
+    name:{ type:'string' }, amount:{ type:'number' }, repeat:{ type:'string', enum:['monthly','yearly','weekly'] }, last_date:{ type:'string', description:'YYYY-MM-DD of the latest charge' } } } } } };
+const toB64 = buf => { let b = '', u = new Uint8Array(buf); for (let i = 0; i < u.length; i += 0x8000) b += String.fromCharCode.apply(null, u.subarray(i, i+0x8000)); return btoa(b); };
+async function readStatement(file){
+  const isPdf = /pdf$/i.test(file.type) || /\.pdf$/i.test(file.name);
+  if (file.size > 20e6) throw new Error('That file is too large (over 20 MB).');
+  const source = isPdf ? { type:'document', source:{ type:'base64', media_type:'application/pdf', data:toB64(await file.arrayBuffer()) } }
+                       : { type:'text', text:`Statement file "${file.name}":\n\n${(await file.text()).slice(0, 400000)}` };
+  const stream = ai.beta.messages.stream({
+    model: MODEL, max_tokens: 64000,
+    output_config: { effort:'medium', format:{ type:'json_schema', schema:STMT_SCHEMA } },
+    betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
+    messages: [{ role:'user', content:[ source, { type:'text', text:`This is a household bank or credit card statement (Ontario, Canada; CAD). Extract every transaction exactly as listed, one entry per line item, with the posted date. Clean up descriptions into a short readable name. Categorize each one. Money in: use Paycheque for employer payroll deposits, Side income or Gifts & other income for other money received, Refunds for returns, Interest for interest. Mark transfer true for moves between the person's own accounts, e-transfers to their own other accounts, and credit card payments. Also list charges that look like recurring subscriptions (streaming, apps, software, memberships, gym, phone add-ons). Never include account or card numbers anywhere. Today is ${today()}.` } ] }]
+  });
+  const msg = await stream.finalMessage();
+  if (msg.stop_reason === 'refusal') throw new Error('The assistant could not read this statement.');
+  if (msg.stop_reason === 'max_tokens') throw new Error('That statement is too long to read in one go. Try one month at a time.');
+  return JSON.parse(msg.content.filter(b => b.type==='text').map(b => b.text).join(''));
+}
+let imp = null;
+async function onStatement(e){
+  const file = e.target.files[0]; e.target.value = ''; if (!file || !ai) return;
+  openSheet('<h3>Reading your statement…</h3><p class="muted">The AI is sorting every transaction. This can take up to a minute for a busy month.</p>');
+  try {
+    const j = await readStatement(file);
+    const used = new Set();
+    const rows = (j.transactions||[]).filter(t => /^\d{4}-\d{2}-\d{2}$/.test(t.date) && +t.amount > 0).map((t, i) => {
+      const kind = t.direction==='in' ? 'income' : 'expense', amount = Math.round(+t.amount*100)/100;
+      const dup = S.txns.find(x => !used.has(x.id) && x.kind===kind && Math.abs((+x.amount||0) - amount) < 0.01 && Math.abs(dayDiff(x.date, t.date)) <= 3);
+      if (dup) used.add(dup.id);
+      const bill = kind==='expense' ? openBills().find(b => Math.abs((+b.amount||0) - amount) <= Math.max(1, amount*0.03) && String(b.name).toLowerCase().split(/\s+/).some(w => w.length > 2 && t.description.toLowerCase().includes(w)) && dayDiff(t.date, b.due) <= 12) : null;
+      return { i, date:t.date, note:String(t.description||'').slice(0,80), amount, kind, category:ALL_CATS.includes(t.category) ? t.category : 'Other', transfer:!!t.transfer, dup:!!dup, bill:bill?.id || null, on:!dup && !t.transfer };
+    });
+    const known = S.bills.map(b => String(b.name).toLowerCase());
+    const subs = (j.subscriptions||[]).filter(x => x.name && +x.amount > 0 && !known.some(k => k.includes(String(x.name).toLowerCase().split(' ')[0]))).map(x => ({ ...x, on:true }));
+    imp = { account:String(j.account||'Statement').slice(0,60), periodStart:j.period_start, periodEnd:j.period_end || (rows.map(r => r.date).sort().pop() || today()), rows, subs, file:file.name.slice(0,80) };
+    reviewImport();
+  } catch (err){
+    openSheet(`<h3>Couldn’t import that statement</h3><p class="muted">${esc(err instanceof Anthropic.APIError || err instanceof Anthropic.APIConnectionError ? aiErr(err) : (err?.message || 'Try downloading the statement again as a PDF or CSV.'))}</p><div class="acts" style="justify-content:flex-end"><button class="btn" data-act="close">OK</button></div>`);
+  }
+}
+function reviewImport(){
+  const r = imp.rows, on = r.filter(x => x.on), out = on.filter(x => x.kind==='expense').reduce((a,x)=>a+x.amount,0), inc = on.filter(x => x.kind==='income').reduce((a,x)=>a+x.amount,0);
+  openSheet(`<h3>${esc(imp.account)}</h3><p class="muted" style="margin-top:-6px">${esc(short(imp.periodStart||imp.periodEnd))} to ${esc(short(imp.periodEnd))} · ${r.length} transactions found</p>
+  <div class="grid" style="margin-bottom:12px"><div class="stat"><span>Adding</span><b>${on.length}</b></div><div class="stat"><span>In / out</span><b style="font-size:17px">${fmt0(inc)} / ${fmt0(out)}</b></div></div>
+  <p class="muted">Unticked: ${r.filter(x => x.dup).length} already in the hub, ${r.filter(x => x.transfer).length} transfers between your accounts. Tap a category to change it.</p>
+  <div class="list">${r.map(x => `<div class="row" style="gap:10px"><input type="checkbox" data-imp="${x.i}" ${x.on?'checked':''} style="width:22px;height:22px;flex:none" aria-label="Include ${esc(x.note)}"><span class="main"><span class="t">${esc(x.note)}</span><span class="m">${esc(short(x.date))}${x.dup?' · already added':''}${x.transfer?' · transfer':''}${x.bill?' · pays '+esc(S.bills.find(b => b.id===x.bill)?.name||'bill'):''}</span>
+    <select data-impc="${x.i}" style="margin-top:4px;min-height:34px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:14px;max-width:100%">${(x.kind==='income' ? [...INC_CATS,'Income','Other'] : CATS).map(c => `<option ${c===x.category?'selected':''}>${esc(c)}</option>`).join('')}</select></span><span class="amt" style="${x.kind==='income'?'color:var(--ok)':''}">${x.kind==='income'?'+':''}${fmt(x.amount)}</span></div>`).join('')}</div>
+  ${imp.subs.length?`<h3 style="margin-top:16px">Subscriptions found</h3><p class="muted">Add them to your Subscriptions list so you can see what they cost per year.</p>${imp.subs.map((x,k) => `<label class="f c"><input type="checkbox" data-imps="${k}" ${x.on?'checked':''}><span>${esc(x.name)} · ${esc(fmt(x.amount))} ${esc(x.repeat)}</span></label>`).join('')}`:''}
+  <div class="acts" style="justify-content:flex-end;position:sticky;bottom:0;background:var(--card);padding-top:10px"><button type="button" class="btn ghost" data-act="close">Cancel</button><button type="button" class="btn" id="impGo">Add ${on.length} transactions</button></div>`);
+  $('sheet').querySelectorAll('[data-imp]').forEach(c => c.onchange = () => { imp.rows[+c.dataset.imp].on = c.checked; const n = imp.rows.filter(x => x.on).length; $('impGo').textContent = `Add ${n} transactions`; });
+  $('sheet').querySelectorAll('[data-impc]').forEach(c => c.onchange = () => { imp.rows[+c.dataset.impc].category = c.value; });
+  $('sheet').querySelectorAll('[data-imps]').forEach(c => c.onchange = () => { imp.subs[+c.dataset.imps].on = c.checked; });
+  $('impGo').onclick = saveImport;
+}
+function saveImport(){
+  const sid = newId(), rows = imp.rows.filter(x => x.on);
+  rows.forEach(x => put('txns', newId(), { date:x.date, amount:x.amount, kind:x.kind, category:x.category, note:x.note, source:'statement', statement:sid }));
+  const paid = new Set();
+  rows.filter(x => x.bill && !paid.has(x.bill)).forEach(x => { const b = S.bills.find(y => y.id===x.bill); if (!b) return; paid.add(b.id); put('bills', b.id, b.repeat && b.repeat!=='none' ? { ...b, due:nextDue(b.due, b.repeat), lastPaid:x.date } : { ...b, paidOn:x.date }); });
+  imp.subs.filter(x => x.on).forEach(x => { let due = /^\d{4}-\d{2}-\d{2}$/.test(x.last_date) ? x.last_date : today(); while (due < today()) due = nextDue(due, x.repeat); put('bills', newId(), { name:String(x.name).slice(0,60), type:'subscription', amount:Math.round(+x.amount*100)/100, due, repeat:x.repeat, category:'Subscriptions', autopay:true }); });
+  put('statements', sid, { account:imp.account, periodStart:imp.periodStart||'', periodEnd:imp.periodEnd, count:rows.length, file:imp.file, at:Date.now() });
+  closeSheet(); toast(`Added ${rows.length} transactions${paid.size?`, ${paid.size} bill${paid.size>1?'s':''} marked paid`:''}`); imp = null;
+}
+
 // ---------- phone reminders ----------
 const native = Capacitor.isNativePlatform();
 let remT = null, remSig = '';
@@ -429,6 +522,10 @@ function scheduleReminders(){
   clearTimeout(remT); remT = setTimeout(async () => {
     const now = Date.now(), list = [];
     const at = (d, hh, mm) => { const x = pd(d); x.setHours(hh, mm, 0, 0); return x; };
+    if (!S.statements.some(st => String(st.periodEnd||'').startsWith(lastMonthKey()) || String(st.periodEnd||'') > lastMonthKey()+'-27')){
+      const d = new Date(); const first = d.getDate() <= 3 ? today() : ymd(new Date(d.getFullYear(), d.getMonth()+1, 3));
+      list.push({ title:'Time to import your statement', body:'Download last month’s bank statement and import it in Money → Bank statements.', at:at(first, 10, 0) });
+    }
     for (const b of openBills()){ const when = at(addDays(b.due,-1), 9, 0); list.push({ title:`${b.name} is due tomorrow`, body:`${fmt(b.amount)}${b.autopay?' (autopay)':' — remember to pay it'}`, at:when }); }
     for (const [d, xs] of Object.entries(agenda(today(), 14))) for (const x of xs){
       if (x.k==='event'){ const when = x.r.time ? new Date(at(d, ...x.r.time.split(':').map(Number)).getTime() - 30*60e3) : at(d, 8, 0); list.push({ title:x.r.title, body:x.r.time ? `At ${t12(x.r.time)} · ${nm(x.r.who||'both')}` : `Today · ${nm(x.r.who||'both')}`, at:when }); }
