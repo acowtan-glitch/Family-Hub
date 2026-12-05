@@ -56,7 +56,7 @@ h2 small{font-size:13px;font-weight:600;color:var(--mute)}
 .day{font-weight:800;font-size:14px;color:var(--mute);margin:16px 4px 6px}
 .empty{color:var(--mute);padding:16px;text-align:center;font-size:15px}
 .seg{display:flex;background:var(--soft);border-radius:12px;padding:4px;gap:4px;margin-bottom:12px}
-.seg button{flex:1;border:0;background:none;min-height:40px;border-radius:9px;font-weight:700;color:var(--mute)}
+.seg button{flex:1 1 auto;padding:0 8px;white-space:nowrap;border:0;background:none;min-height:40px;border-radius:9px;font-weight:700;color:var(--mute)}
 .seg button.on{background:var(--card);color:var(--ink);box-shadow:0 1px 3px rgba(0,0,0,.12)}
 .ai{white-space:pre-wrap;font-size:15px}
 .ai.load{color:var(--mute)}
