@@ -1420,6 +1420,8 @@ async function checkClaude(){
   } catch { /* offline: keep the current mode */ }
   render();
 }
+// another phone may have saved (or replaced) the key while this one was in the background
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && hid) checkClaude(); });
 async function bankCall(path, body = {}){
   const token = await auth.currentUser.getIdToken();
   const r = await fetch(BANK_URL + path, { method:'POST', headers:{ 'content-type':'application/json', authorization:`Bearer ${token}` }, body:JSON.stringify({ hid, ...body }) });

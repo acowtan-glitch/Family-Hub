@@ -245,10 +245,14 @@ async function handle(req, env, ctx){
   // added on the way out, so it never reaches a phone. The app's Anthropic SDK points its baseURL at /claude.
   if (path === '/claude-status' || path.startsWith('/claude/')){
     if (req.method === 'OPTIONS') return new Response(null, { headers: CLAUDE_CORS });
+    const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { ...CLAUDE_CORS, 'content-type': 'application/json' } });
+    // Only message calls, and not huge ones: a signed-in member cannot use the key for anything else.
+    if (path !== '/claude-status' && (path !== '/claude/v1/messages' || req.method !== 'POST')) return json({ error:'Not allowed.' }, 404);
+    const size = +(req.headers.get('content-length') || 0);
+    if (path !== '/claude-status' && (!size || size > 20 * 2**20)) return json({ error:'Request too large (20 MB at most).' }, 413);
     const hid = req.headers.get('x-hub-household') || '';
     await member(env, req, hid);
     const key = String((await getDoc(env, `households/${hid}/private/ai`))?.key || '');
-    const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { ...CLAUDE_CORS, 'content-type': 'application/json' } });
     if (path === '/claude-status') return json({ ok:true, on:!!key });
     if (!key) return json({ error:'No Claude key is saved for this hub.' }, 400);
     const up = new Headers({ 'x-api-key': key });
