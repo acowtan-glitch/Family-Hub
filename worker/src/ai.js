@@ -22,6 +22,7 @@ async function addUsage(env, fs, n){
 const neuronsOf = u => (u?.prompt_tokens || 0) * NEURONS_IN + (u?.completion_tokens || 0) * NEURONS_OUT;
 
 // One model call. messages/tools are OpenAI chat format. Throws a friendly error when the day's allowance is spent.
+export const PAYSTUB_SCHEMA = { type:'object', additionalProperties:false, required:['employer','payDate','regHours','regRate','otHours','otRate','gross','net','cpp','ei','tax','union','rrsp','other','ytdGross'], properties:{ employer:{ type:'string' }, payDate:{ type:'string' }, regHours:{ type:'number' }, regRate:{ type:'number' }, otHours:{ type:'number' }, otRate:{ type:'number' }, gross:{ type:'number' }, net:{ type:'number' }, cpp:{ type:'number' }, ei:{ type:'number' }, tax:{ type:'number' }, union:{ type:'number' }, rrsp:{ type:'number' }, other:{ type:'number' }, ytdGross:{ type:'number' } } };
 export const RECEIPT_SCHEMA = { type:'object', additionalProperties:false, required:['store','date','total','category','items'], properties:{
   store:{ type:'string' }, date:{ type:'string', description:'YYYY-MM-DD or empty' }, total:{ type:'number' }, category:{ type:'string' },
   items:{ type:'array', items:{ type:'object', additionalProperties:false, required:['name','qty'], properties:{ name:{ type:'string' }, qty:{ type:'number' } } } } } };

@@ -292,7 +292,7 @@ async function handle(req, env, ctx){
   // Free receipt reading: Gemma 4 on Workers AI can read photos.
   if (path === '/receipt'){
     const img = String(body.image || ''); if (!/^[A-Za-z0-9+/=]{100,}$/.test(img) || img.length > 2_500_000) throw new Fail('That photo is too big or not an image.');
-    const r = await AI.run(env, FS, { messages:[{ role:'user', content:[{ type:'text', text:String(body.prompt || 'Read this store receipt.').slice(0, 2000) }, { type:'image_url', image_url:{ url:`data:image/jpeg;base64,${img}` } }] }], json:AI.RECEIPT_SCHEMA, max:2000 });
+    const r = await AI.run(env, FS, { messages:[{ role:'user', content:[{ type:'text', text:String(body.prompt || 'Read this store receipt.').slice(0, 2000) }, { type:'image_url', image_url:{ url:`data:image/jpeg;base64,${img}` } }] }], json:body.kind === 'paystub' ? AI.PAYSTUB_SCHEMA : AI.RECEIPT_SCHEMA, max:2000 });
     let out = {}; try { out = JSON.parse(r.message.content || '{}'); } catch { throw new Fail('Couldn’t read that receipt. Try a clearer photo.'); }
     return J({ ok:true, receipt:out, left:r.left });
   }

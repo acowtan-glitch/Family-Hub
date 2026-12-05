@@ -30,8 +30,8 @@ const newId = () => Date.now().toString(36)+Math.random().toString(36).slice(2,7
 const ls = { get(k,d){ try{ const v = localStorage.getItem(k); return v===null?d:JSON.parse(v); }catch(e){ return d; } }, set(k,v){ try{ localStorage.setItem(k,JSON.stringify(v)); }catch(e){} } };
 
 // ---------- state ----------
-const S = { bills:[], txns:[], items:[], events:[], tasks:[], statements:[], banks:[], debts:[], goals:[], gifts:[], home:{} };
-const COLLS = ['bills','txns','items','events','tasks','statements','banks','debts','goals','gifts'];
+const S = { bills:[], txns:[], items:[], events:[], tasks:[], statements:[], banks:[], debts:[], goals:[], gifts:[], paystubs:[], binder:[], home:{} };
+const COLLS = ['bills','txns','items','events','tasks','statements','banks','debts','goals','gifts','paystubs','binder'];
 let fb = null, auth = null, fs = null, me = null, hid = null, unsubs = [], aiKey = '', ai = null;
 let tab = 'today', pSeg = 'list', mSeg = 'month', debtBill = null, payEdit = null, mOff = 0, busy = false, undoFn = null, brief = (ls.get('fh-brief',{})[today()] || '');
 let chatMsgs = [], chatUndo = {}, chatSeen = +(localStorage.getItem('fh-chatseen')||0), update = null;
@@ -47,6 +47,8 @@ const SPEC = {
   goals:{label:'Goal',f:[['name','Saving for','text'],['target','Goal amount ($)','number'],['account','Where the money is kept','select',()=>[['','Not in a connected account (I\'ll add it here)'], ...bankAccts().map(a => [a.name, a.name])]],['saved','Saved so far ($)','number'],['per','Put aside each payday ($)','number'],['by','Reach it by (optional)','date']],def:()=>({name:'Emergency fund',target:1000})},
   debts:{label:'Debt',f:[['name','Name','text'],['balance','Balance owing ($)','number'],['apr','Interest rate (% per year)','number'],['payment','Payment ($)','number'],['repeat','Payment every','select',()=>[['weekly','Week'],['biweekly','2 weeks'],['monthly','Month']]],['next','Next payment','date'],['asOf','Balance as of','date']],def:()=>({repeat:'monthly',asOf:today()})},
   gifts:{label:'Gift',f:[['person','For','text'],['idea','Gift idea','text'],['price','Price ($)','number'],['bought','Bought','check'],['occasion','Occasion','text'],['when','Needed by (optional)','date']],def:()=>({occasion:giftOcc()})},
+  paystubs:{label:'Paystub',f:[['payDate','Pay date','date'],['employer','Employer','text'],['regHours','Regular hours','number'],['regRate','Regular rate ($/h)','number'],['otHours','Overtime hours','number'],['otRate','Overtime rate ($/h)','number'],['gross','Gross pay ($)','number'],['cpp','CPP ($)','number'],['ei','EI ($)','number'],['tax','Income tax ($)','number'],['union','Union dues ($)','number'],['rrsp','RRSP / pension ($)','number'],['other','Other deductions ($)','number'],['net','Take-home ($)','number'],['ytdGross','Year-to-date gross ($, optional)','number']],def:()=>({payDate:today(),employer:(pays()[0]||{}).name||''})},
+  binder:{label:'Binder entry',f:[['section','Section','select',()=>BINDER_SECTIONS],['title','Title','text'],['details','Details','area']],def:()=>({section:'Emergency contacts'})},
   tasks:{label:'To-do',f:[['title','What needs doing','text'],['who','Who','select',whoOpts],['due','Due (optional)','date'],['repeat','Repeats','select',()=>['none','daily','weekly','monthly']]],def:()=>({who:'both',repeat:'none'})}
 };
 const optList = o => o().map(x => Array.isArray(x) ? x : [x,x]);
@@ -59,6 +61,7 @@ function clean(coll, data, base){
     else if (t==='date') v = /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : '';
     else if (t==='time') v = /^\d{2}:\d{2}$/.test(v) ? v : '';
     else if (t==='select'){ const ok = optList(o); const hit = ok.find(([id,l]) => String(id).toLowerCase()===String(v).toLowerCase() || (k==='who' && String(l).toLowerCase()===String(v).toLowerCase())); v = hit ? hit[0] : ok[0][0]; }
+    else if (t==='area') v = String(v ?? '').slice(0,2000);
     else v = String(v ?? '').slice(0,140);
     out[k] = v;
   }
@@ -135,11 +138,11 @@ function mountShell(){
   <main id="view"></main><nav class="tabs" id="tabs">${TABS.map(([id,l,ic]) => `<button class="tab" data-tab="${id}" aria-label="${l}"><svg viewBox="0 0 24 24">${ic}</svg>${l}</button>`).join('')}</nav>
   <div class="sheet-bg" id="sheetBg"><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div></div>
   <div class="toast" id="toast"><span id="toastT"></span><button id="toastU" hidden>Undo</button></div>
-  <input type="file" id="receipt" accept="image/*" hidden>
+  <input type="file" id="receipt" accept="image/*" hidden><input type="file" id="stubFile" accept="image/*" hidden>
   <input type="file" id="stmtFile" accept="application/pdf,.pdf,text/csv,.csv,text/plain" multiple hidden>`;
   $('sheetBg').addEventListener('click', e => { if (e.target.id==='sheetBg') closeSheet(); });
   $('toastU').onclick = () => { if (undoFn){ undoFn(); undoFn = null; } $('toast').classList.remove('on'); };
-  $('receipt').addEventListener('change', onReceipt);
+  $('receipt').addEventListener('change', onReceipt); $('stubFile').addEventListener('change', onStub);
   $('stmtFile').addEventListener('change', onStatement);
 }
 function sync(state){ const d = $('dot'), t = $('syncT'); if(!d) return; d.className = 'dot'+(state==='live'?' live':state==='off'?' off':''); t.textContent = state==='live'?'Live':state==='off'?'Offline':'Syncing'; }
@@ -172,7 +175,7 @@ function vToday(){
   <h2 style="margin-top:4px">${g}, ${esc(nm(me.uid))}</h2>
   <form class="ask" data-form="quick"><input id="quick" placeholder="Tell the hub anything: “dentist Thu 3pm”, “out of milk”" autocomplete="off" aria-label="Tell the hub">${micBtn('quick')}<button class="btn sm">Add</button></form>
   <div class="chips" style="margin-top:12px">${['spent $42 groceries','dentist Thu 3pm','milk and eggs','got paid $1500','rent $1800 due the 1st','todo call the bank'].map(q => `<button type="button" data-act="qchip">${esc(q)}</button>`).join('')}</div>${aiHint()}
-  ${todayForecast()}${todayPayday()}${todayQA()}${todayGifts()}${todayTax()}${todayGoal()}${todayCheckin()}
+  ${todayForecast()}${todayPayday()}${todayStub()}${todayQA()}${todayGifts()}${todayFree()}${todayTax()}${todayGoal()}${todaySafety()}${todayCheckin()}
   <div class="grid">
    <div class="stat"><span>Spent this month</span><b>${fmt0(m.out)}</b><span>${bud?`of ${fmt0(bud)} budget`:'No budget set'}</span></div>
    <div class="stat"><span>Bills next 7 days</span><b>${fmt0(wk.reduce((a,b)=>a+(+b.amount||0),0))}</b><span>${wk.length} bill${wk.length===1?'':'s'}</span></div>
@@ -241,7 +244,7 @@ function vMonth(){
   <div class="card">${bankCard()}</div>` : ''}
   <h2>Bank statements <button class="btn sm${BANK_URL&&S.banks.length?' ghost':''}" data-act="stmt">Import statement</button></h2>
   <div class="card">${stmtCard()}</div>
-  ${taxRow()}
+  ${taxRow()}${stubRow()}
   <h2>Transactions <span class="acts" style="margin:0"><button class="btn sm ghost" data-act="scan" ${noScan()?'disabled title="Needs the hub server (connect your bank) or a Claude key"':''}>Scan receipt</button><button class="btn sm" data-act="new" data-c="txns">+ Add</button></span></h2>
   <div class="list">${m.tx.slice().sort((a,b) => String(b.date).localeCompare(a.date)).map(t => row(`<span class="main"><span class="t">${esc(t.note||t.category)}</span><span class="m">${esc(short(t.date))} · ${esc(t.category)}${t.source==='statement'?' · from statement':t.source==='bank'?(t.pending?' · pending':' · from bank'):t.by?' · '+esc(nm(t.by)):''}</span></span><span class="amt" style="${t.kind==='income'?'color:var(--ok)':''}">${t.kind==='income'?'+':''}${fmt(t.amount)}</span>`, `data-act="edit" data-c="txns" data-id="${esc(t.id)}"`)).join('') || '<div class="empty">No transactions this month yet.</div>'}</div>
   <p class="muted">Amounts in CAD. Don’t store bank passwords or full card numbers here.</p>`;
@@ -259,7 +262,7 @@ function vPantry(){
 }
 function vPlan(){
   const ag = agenda(today(),14), open = S.tasks.filter(t => !t.done).sort((a,b) => String(a.due||'9').localeCompare(b.due||'9'));
-  return `<div class="acts" style="margin-top:0"><button class="btn sm" data-act="new" data-c="events">+ Event</button><button class="btn sm ghost" data-act="new" data-c="tasks">+ To-do</button></div>
+  return `<div class="acts" style="margin-top:0"><button class="btn sm" data-act="new" data-c="events">+ Event</button><button class="btn sm ghost" data-act="new" data-c="tasks">+ To-do</button><button class="btn sm ghost" data-act="binder">🛡️ Family binder</button></div>
   <h2>To-dos <small>${open.length} open</small></h2>
   <div class="list">${open.map(t => `<div class="row"><button class="chk" data-act="done" data-id="${esc(t.id)}" aria-label="Mark done"></button><span class="main" data-act="edit" data-c="tasks" data-id="${esc(t.id)}" role="button" tabindex="0"><span class="t">${esc(t.title)}</span><span class="m">${esc(nm(t.who||'both'))}${t.due?' · '+esc(dayLabel(t.due)):''}${t.repeat&&t.repeat!=='none'?' · '+esc(t.repeat):''}</span></span>${t.due&&t.due<today()?'<span class="tag warn">Late</span>':''}</div>`).join('') || '<div class="empty">No open to-dos.</div>'}</div>
   <h2>Next two weeks</h2>
@@ -306,6 +309,7 @@ function openForm(coll,id){
   openSheet(`<h3>${id?'Edit':'New'} ${sp.label.toLowerCase()}</h3><form data-form="rec" data-c="${coll}" data-id="${esc(id||'')}">${sp.f.map(([k,l,t,o]) => t==='check'
     ? `<label class="f c"><input type="checkbox" name="${k}" ${rec[k]?'checked':''}><span>${esc(l)}</span></label>`
     : t==='select' ? `<label class="f"><span>${esc(l)}</span><select name="${k}">${optList(o).map(([v,lb]) => `<option value="${esc(v)}" ${String(rec[k])===String(v)?'selected':''}>${esc(String(lb).replace(/^./, c => c.toUpperCase()))}</option>`).join('')}</select></label>`
+    : t==='area' ? `<label class="f"><span>${esc(l)}</span><textarea name="${k}" rows="4">${esc(rec[k]??'')}</textarea></label>`
     : `<label class="f"><span>${esc(l)}</span><input name="${k}" type="${t}" ${t==='number'?'step="any" inputmode="decimal"':''} value="${esc(rec[k]??'')}"></label>`).join('')}
   ${coll==='txns' && rec.source==='bank' ? bankInfo(rec) : ''}
   <div class="acts" style="justify-content:space-between;margin-top:16px"><span>${id?'<button type="button" class="btn ghost" data-act="del" style="color:var(--warn)">Delete</button>':''}</span><span class="acts" style="margin:0"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn">Save</button></span></div></form>`);
@@ -433,7 +437,7 @@ function vGoals(){
     : `<div class="card"><b>Nothing spare this month</b><p class="muted" style="margin:6px 0 0">Your lowest point in the next 30 days is ${esc(fmt0(ss.f.low.bal))}. Even $10 a payday adds up; check Leaks for something to trim.</p></div>`);
   for (const x of freed) if (next) out.push(`<div class="card"><b>${x.paidOn==='done' ? `${esc(x.name)} is paid off 🎉` : `${esc(x.name)} is paid off ${esc(dayLabel(x.paidOn))}`}</b><p class="muted" style="margin:6px 0 0">${x.paidOn==='done'?'Keep':'From then on, keep'} putting its ${esc(fmt0(x.payment))} ${esc({weekly:'a week',biweekly:'every 2 weeks',monthly:'a month'}[x.repeat]||'')} toward <b style="color:var(--ink)">${esc(next.name)}</b>. That's about ${esc(fmt0(x.perMonth))} a month you're already used to living without.</p></div>`);
   const starters = [['Emergency fund',1000],['TFSA',2000],['RESP',2500],['Something else',500]].filter(([n]) => !gs.some(g => g.name.toLowerCase().startsWith(n.toLowerCase().slice(0,4))));
-  return `${out.join('')}
+  return `<button class="row card" data-act="free" style="margin-bottom:12px"><span class="main"><span class="t">🌱 Free money finder</span><span class="m">Employer match, FHSA, RRSP, TFSA, RESP and your refund</span></span><span class="tag">Open</span></button>${out.join('')}
   ${gs.map(g => goalCard(g)).join('')}
   ${next && goalTip(next) ? `<p class="muted" style="margin:0 4px 12px">${esc(goalTip(next))}</p>` : ''}
   ${!gs.length ? `<div class="card"><p style="margin:0 0 6px"><b>Start with a $1,000 emergency fund</b></p><p class="muted" style="margin:0">It's the step that breaks the payday-loan cycle: when the car or the furnace needs fixing, the money is already there. Then a TFSA, and an RESP if you have kids.</p></div>` : ''}
@@ -485,6 +489,152 @@ function checkinHtml(){
 function todayCheckin(){
   const done = (S.home.checkins||{})[weekId()], dow = pd(today()).getDay(), hot = !done && (dow===0 || dow===1);
   return `<button class="row card" data-act="checkin" style="margin-bottom:12px;${hot?'border-color:var(--hi)':''}"><span class="main"><span class="t">${hot?'📋 Your weekly check-in is ready':'📋 Weekly check-in'}</span><span class="m">${done?`Gone over this week ✓`:'This week’s money, debts, goals and what’s coming'}</span></span><span class="amt">Open</span></button>`;
+}
+
+// ---------- free money finder ----------
+// Rough combined federal + Ontario marginal rate for a taxable income (2026 brackets, rounded). For estimates only.
+function margRate(inc){
+  if (!(inc > 0)) return 0.2965;
+  return inc <= 53891 ? 0.1905 : inc <= 58523 ? 0.2315 : inc <= 107785 ? 0.2965 : inc <= 117045 ? 0.3389 : 0.4341;
+}
+const FM_YEAR = () => new Date().getFullYear();
+const fmMe = uid => ({ income:0, rrspRoom:0, tfsaRoom:0, fhsaOpen:false, fhsaRoom:8000, rrsp:0, tfsa:0, fhsa:0, ...(((S.home.fm||{})[uid])||{}) });
+const fmHome = () => ({ match:'', benefits:'', kids:'', ...((S.home.fm||{}).home||{}) });
+// The list of moves, each { id, title, body, todo (still worth doing), value (rough $ per year) }.
+function freeMoney(){
+  const h = fmHome(), y = FM_YEAR(), out = [], pl = (() => { try { return planNow(); } catch { return null; } })();
+  const spare = pl && pl.left > 60 ? Math.floor((pl.left - 40) / 10) * 10 : 0;
+  out.push(h.match==='yes' ? { id:'match', title:'Get the full employer match', body:`Put in at least enough to get all of Egar’s match${h.matchNote?` (${h.matchNote})`:''}. It’s an instant 50–100% return, better than any investment.`, todo:false }
+    : h.match==='no' ? { id:'match', title:'No employer match', body:'Egar doesn’t match contributions, so the FHSA and RRSP below are your best tax breaks.', todo:false }
+    : { id:'match', title:'Ask Egar about a retirement match', body:'Ask HR or your union rep: “Do you match RRSP, DPSP or pension contributions? How much?” Many shops match 2–5% of pay, which is free money.', todo:true, ask:'match' });
+  out.push(h.benefits==='using' ? { id:'benefits', title:'Using your group benefits ✓', body:'Keep booking what’s covered each year: dental cleanings, eye exams and glasses, physio or massage. Unused coverage doesn’t roll over.', todo:false }
+    : { id:'benefits', title:'Use your group benefits', body:'If Egar or your union has a health and dental plan, find out what’s covered (dental, vision, physio, massage, drugs) and use it every year. Unused coverage is money left on the table.', todo:h.benefits!=='none', ask:'benefits' });
+  for (const uid of members()){
+    const p = fmMe(uid), rate = margRate(p.income), who = members().length>1 ? `${nm(uid)}: ` : '', dl = dayDiff(today(), `${y}-12-31`);
+    if (!p.fhsaOpen) out.push({ id:'fhsa-'+uid, title:`${who}Open an FHSA`, body:`If you might buy a first home some day, a First Home Savings Account is the best deal going: up to $8,000 a year (up to $40,000 in total) comes off your taxable income, and it comes out tax-free for a home. Room only starts the year you open it, so open one now (free at Wealthsimple), even with $0 in it.${new Date().getMonth()===11?` Open it by Dec 31 and ${y} counts.`:''}`, todo:true, value:Math.round(8000*rate) });
+    else { const left = Math.max(0, (+p.fhsaRoom||8000) - (+p.fhsa||0));
+      out.push({ id:'fhsa-'+uid, title:`${who}FHSA: ${fmt0(+p.fhsa||0)} in this year`, body:left ? `${fmt0(left)} of room left for ${y}${dl>=0 && dl<=31?` (deadline Dec 31, ${plural(dl,'day')} away)`:''}. Every $1,000 in is roughly ${fmt0(1000*rate)} back at tax time.${spare?` This week’s plan has ${fmt0(spare)} spare: that’s about ${fmt0(spare*rate)} back.`:''}` : `Full for ${y} 🎉 About ${fmt0((+p.fhsa||0)*rate)} back at tax time.`, todo:left>0, value:Math.round(left*rate) }); }
+    const rleft = Math.max(0, (+p.rrspRoom||0) - (+p.rrsp||0));
+    out.push({ id:'rrsp-'+uid, title:`${who}RRSP`, body:p.rrspRoom ? `${fmt0(rleft)} of room. Each $1,000 in is roughly ${fmt0(1000*rate)} back${p.income?'':' (add your yearly income for a better estimate)'}. Contributions until March 1 count for ${y}. Fill the FHSA first if a home is a goal.` : 'Your RRSP room is on your last Notice of Assessment, or in CRA My Account. Add it here and the hub estimates your refund.', todo:!p.rrspRoom || rleft>0, value:Math.round(Math.min(rleft, 5000)*rate) });
+    out.push({ id:'tfsa-'+uid, title:`${who}TFSA`, body:`Growth and interest are tax-free. Once your emergency fund passes $1,000, keep it in a TFSA savings account or high-interest ETF.${p.tfsaRoom?` ${fmt0(Math.max(0,p.tfsaRoom-(+p.tfsa||0)))} of room.`:' Your room is in CRA My Account.'}`, todo:false });
+  }
+  const kids = +h.kids || 0;
+  if (kids > 0) out.push({ id:'resp', title:'RESP for the kids', body:`The government adds 20% on the first $2,500 a year per child (up to $500 each, $7,200 in total), and lower-income families can also get the Canada Learning Bond with no contribution needed. ${kids>1?`For ${kids} kids that’s up to ${fmt0(500*kids)} a year free.`:''}`, todo:true, value:500*kids });
+  return out;
+}
+function todayFree(){
+  const xs = freeMoney().filter(x => x.todo); if (!xs.length) return '';
+  const dec = new Date().getMonth()===11 && xs.some(x => x.id.startsWith('fhsa'));
+  return `<button class="row card" data-act="free" style="margin-bottom:12px"><span class="main"><span class="t">🌱 Free money: ${esc(plural(xs.length,'thing'))} to check</span><span class="m">${dec?'FHSA deadline Dec 31 · ':''}${esc(xs[0].title)}</span></span><span class="tag">Open</span></button>`;
+}
+function openFree(){
+  const h = fmHome(), xs = freeMoney(), tot = xs.filter(x => x.todo).reduce((a,x) => a+(x.value||0), 0);
+  const q = (k, v, l) => `<button type="button" data-act="fmset" data-k="${k}" data-v="${v}" class="${h[k]===v?'on':''}">${l}</button>`;
+  openSheet(`<h3>Free money finder</h3>
+  <p class="muted" style="margin:0 0 10px">Money most families leave on the table: employer matches, tax refunds and government grants.${tot?` Rough value of what’s left to do: <b style="color:var(--ink)">${esc(fmt0(tot))} a year</b>.`:''}</p>
+  ${xs.map(x => `<div class="card" style="${x.todo?'border-color:var(--hi)':''}"><b>${x.todo?'':'✓ '}${esc(x.title)}</b><p class="muted" style="margin:6px 0 0">${esc(x.body)}</p>
+    ${x.ask==='match'?`<div class="chips" style="margin-top:8px">${q('match','yes','They match')}${q('match','no','No match')}</div>`:''}
+    ${x.ask==='benefits'?`<div class="chips" style="margin-top:8px">${q('benefits','using','We use them')}${q('benefits','none','No plan')}</div>`:''}</div>`).join('')}
+  <h3 style="margin-top:16px">Your numbers</h3>
+  <p class="muted" style="margin:0 0 8px">Room limits are on your Notice of Assessment or in CRA My Account. Contributions are what you’ve put in this year. Nothing here is sent anywhere.</p>
+  <form data-form="fm">${members().map(uid => { const p = fmMe(uid), u = uid.slice(0,8);
+    return `<p style="margin:10px 0 6px"><b>${esc(nm(uid))}</b></p>
+    <label class="f"><span>Yearly income before tax (from a T4 or paystub)</span><input name="income_${u}" inputmode="decimal" value="${p.income||''}" placeholder="e.g. 62000"></label>
+    <label class="f c"><input type="checkbox" name="fhsaOpen_${u}" ${p.fhsaOpen?'checked':''}><span>Has an FHSA open</span></label>
+    <div class="grid" style="margin-bottom:0"><label class="f"><span>FHSA put in this year</span><input name="fhsa_${u}" inputmode="decimal" value="${p.fhsa||''}"></label><label class="f"><span>FHSA room</span><input name="fhsaRoom_${u}" inputmode="decimal" value="${p.fhsaRoom||''}" placeholder="8000"></label>
+    <label class="f"><span>RRSP put in this year</span><input name="rrsp_${u}" inputmode="decimal" value="${p.rrsp||''}"></label><label class="f"><span>RRSP room</span><input name="rrspRoom_${u}" inputmode="decimal" value="${p.rrspRoom||''}"></label>
+    <label class="f"><span>TFSA put in this year</span><input name="tfsa_${u}" inputmode="decimal" value="${p.tfsa||''}"></label><label class="f"><span>TFSA room</span><input name="tfsaRoom_${u}" inputmode="decimal" value="${p.tfsaRoom||''}"></label></div>`; }).join('')}
+    <label class="f"><span>Kids under 18 (for RESP grants)</span><input name="kids" inputmode="numeric" value="${esc(h.kids)}" placeholder="0"></label>
+    <label class="f"><span>Employer match details (optional)</span><input name="matchNote" value="${esc(h.matchNote||'')}" placeholder="e.g. 50% of the first 6%"></label>
+    <div class="acts" style="justify-content:space-between"><button type="button" class="btn ghost" data-act="close">Close</button><button class="btn">Save</button></div></form>
+  <p class="muted" style="margin:8px 4px 0">Refund estimates use rough 2026 federal + Ontario tax rates. General information, not tax advice.</p>`);
+}
+
+// ---------- paycheque checker ----------
+const stubs = () => S.paystubs.slice().sort((a,b) => String(b.payDate).localeCompare(a.payDate));
+function stubChecks(s){
+  const out = [], r2 = x => Math.round(x*100)/100, g = +s.gross||0, rh = +s.regHours||0, rr = +s.regRate||0, oh = +s.otHours||0, orr = +s.otRate||0;
+  if (g && rh && rr){ const exp = r2(rh*rr + oh*orr), d = r2(g - exp);
+    if (d < -1) out.push({ bad:true, t:`Gross pay is ${fmt(-d)} less than your hours × rate (${fmt(exp)}). Worth asking payroll.` });
+    else if (d > 1) out.push({ t:`Gross includes ${fmt(d)} on top of hours × rate (vacation pay, shift premium or a bonus?).` });
+    else out.push({ ok:true, t:`Hours × rate add up to the gross (${fmt(g)}).` }); }
+  if (oh && rr && orr < rr*1.5 - 0.01) out.push({ bad:true, t:`Overtime was paid at ${fmt(orr)}/h, less than time-and-a-half (${fmt(rr*1.5)}).` });
+  if (rh > 44 && !oh) out.push({ bad:true, t:`${rh} regular hours and no overtime. In Ontario overtime starts after 44 hours a week unless your agreement says otherwise.` });
+  const ded = ['cpp','ei','tax','union','rrsp','other'].reduce((a,k) => a+(+s[k]||0), 0);
+  if (g && +s.net){ const d = r2(g - ded - (+s.net)); out.push(Math.abs(d) <= 1 ? { ok:true, t:'Deductions and take-home add up.' } : { bad:true, t:`Gross minus deductions is ${fmt(g-ded)}, but take-home says ${fmt(s.net)} (${fmt(Math.abs(d))} apart).` }); }
+  if (g && +s.cpp && s.cpp/g > 0.065) out.push({ bad:true, t:`CPP is ${(s.cpp/g*100).toFixed(1)}% of gross, higher than usual (about 6%).` });
+  if (g && +s.ei && s.ei/g > 0.02) out.push({ bad:true, t:`EI is ${(s.ei/g*100).toFixed(1)}% of gross, higher than usual (under 2%).` });
+  if (+s.net && s.payDate){ const dep = S.txns.filter(t => t.kind==='income' && Math.abs(dayDiff(t.date, s.payDate)) <= 4).sort((a,b) => Math.abs(a.amount - s.net) - Math.abs(b.amount - s.net))[0];
+    if (dep) out.push(Math.abs(dep.amount - s.net) < 1 ? { ok:true, t:`Matches the ${fmt(dep.amount)} deposit on ${short(dep.date)}.` } : { bad:true, t:`The bank deposit on ${short(dep.date)} was ${fmt(dep.amount)}, but the stub says ${fmt(s.net)}.` }); }
+  return out;
+}
+function todayStub(){
+  const s = stubs()[0]; if (!s) return '';
+  const bad = stubChecks(s).filter(c => c.bad); if (!bad.length || dayDiff(s.payDate, today()) > 14) return '';
+  return `<button class="row card" data-act="stubs" style="margin-bottom:12px;border-color:var(--warn)"><span class="main"><span class="t">⚠ Paycheque ${esc(short(s.payDate))}: ${esc(plural(bad.length,'thing'))} to check</span><span class="m">${esc(bad[0].t)}</span></span><span class="tag">Check</span></button>`;
+}
+function stubRow(){
+  const s = stubs()[0];
+  return `<button class="row card" data-act="stubs" style="margin:0 0 12px"><span class="main"><span class="t">💼 Paycheque checker</span><span class="m">${s ? `Last stub ${esc(short(s.payDate))}: ${esc(fmt0(s.gross))} gross${+s.otHours?` · ${esc(s.otHours)} h overtime`:''}` : 'Snap your paystub: it checks hours, overtime and deductions'}</span></span><span class="tag">Open</span></button>`;
+}
+function openStubs(){
+  const xs = stubs(), s = xs[0], y = String(FM_YEAR()), ty = xs.filter(x => String(x.payDate).startsWith(y));
+  const ot = ty.reduce((a,x) => a+(+x.otHours||0), 0), otPay = ty.reduce((a,x) => a+(+x.otHours||0)*(+x.otRate||0), 0), hrs = ty.reduce((a,x) => a+(+x.regHours||0)+(+x.otHours||0), 0), gross = ty.reduce((a,x) => a+(+x.gross||0), 0);
+  openSheet(`<h3>Paycheque checker</h3>
+  <p class="muted" style="margin:0 0 10px">Payroll mistakes happen more than people think. Snap each paystub and the hub checks it against your hours, Ontario overtime rules and your bank deposit.</p>
+  <div class="acts" style="margin-top:0"><button class="btn sm" data-act="stubscan" ${noScan()?'disabled':''}>📷 Snap a paystub</button><button class="btn sm ghost" data-act="new" data-c="paystubs">Enter by hand</button></div>
+  ${s ? `<p style="margin:14px 0 6px"><b>Latest: ${esc(short(s.payDate))}</b> <span class="muted">${esc(fmt(s.gross))} gross · ${esc(fmt(s.net))} take-home</span></p>
+  <div class="list">${stubChecks(s).map(c => `<div class="row"><span class="main"><span class="t" style="font-weight:500;${c.bad?'color:var(--warn)':''}">${c.bad?'⚠':c.ok?'✓':'ℹ'} ${esc(c.t)}</span></span></div>`).join('')}</div>
+  ${ty.length?`<div class="grid" style="margin-top:12px"><div class="stat"><span>Gross ${y} (${plural(ty.length,"stub")})</span><b>${fmt0(s.ytdGross||gross)}</b></div><div class="stat"><span>Overtime ${y}</span><b>${esc(Math.round(ot))} h</b><span>${fmt0(otPay)}</span></div><div class="stat"><span>Average per hour</span><b>${hrs?fmt(gross/hrs):'—'}</b><span>including overtime</span></div><div class="stat"><span>Overtime share</span><b>${gross?Math.round(otPay/gross*100):0}%</b><span>of gross</span></div></div>`:''}
+  <p style="margin:12px 0 6px"><b>Recent paystubs</b></p><div class="list">${xs.slice(0,12).map(x => { const bad = stubChecks(x).filter(c => c.bad).length; return `<button class="row" data-act="edit" data-c="paystubs" data-id="${esc(x.id)}"><span class="main"><span class="t">${esc(short(x.payDate))}${bad?` <span style="color:var(--warn)">⚠ ${bad}</span>`:''}</span><span class="m">${esc(x.regHours||0)} h${+x.otHours?` + ${esc(x.otHours)} h OT`:''} · ${esc(fmt(x.net))} take-home</span></span><span class="amt">${esc(fmt0(x.gross))}</span></button>`; }).join('')}</div>` : '<div class="empty" style="margin-top:12px">No paystubs yet.</div>'}
+  <div class="card" style="margin-top:14px"><b>Earn more</b><p class="muted" style="margin:6px 0 10px">The biggest money move is usually a raise. If you’re not Red Seal certified as a tool and die maker yet, certification (through Skilled Trades Ontario) usually means higher pay and more job options.</p>
+  <button class="btn sm" data-act="idea" data-ask="Using my paystubs (money_view paystubs), help me build a short, confident case for a raise at my job: my hours, overtime, reliability, and what tool and die makers typically earn in Ontario. Ask me anything you need to know first.">Build my case for a raise</button></div>
+  <div class="acts" style="justify-content:flex-end"><button class="btn ghost" data-act="close">Close</button></div>`);
+}
+async function onStub(e){
+  const file = e.target.files[0]; e.target.value = ''; if (!file || noScan()) return;
+  openSheet('<h3>Reading paystub…</h3><p class="muted">This takes a few seconds.</p>');
+  const prompt = `Read this Canadian paystub. Use numbers for this pay period only (not year-to-date) except ytdGross. payDate as YYYY-MM-DD. Hours and rates as numbers, 0 if not shown. Put any deductions other than CPP, EI, income tax, union dues and RRSP together in other. Today is ${today()}.`;
+  try {
+    const data = await shrink(file); let j;
+    if (ai){ const out = await converse(null, [{ role:'user', content:[{ type:'image', source:{ type:'base64', media_type:'image/jpeg', data } }, { type:'text', text:prompt + ' Reply with only JSON with keys employer, payDate, regHours, regRate, otHours, otRate, gross, net, cpp, ei, tax, union, rrsp, other, ytdGross.' }] }], { tools:false }); j = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}')+1)); }
+    else j = (await bankCall('/receipt', { image:data, prompt, kind:'paystub' })).receipt || {};
+    openForm('paystubs'); const f = $('sheet').querySelector('form');
+    for (const [k] of SPEC.paystubs.f) if (j[k] !== undefined && j[k] !== null && j[k] !== 0 && f.elements[k]) f.elements[k].value = j[k];
+    if (!/^\d{4}-\d\d-\d\d$/.test(f.elements.payDate.value)) f.elements.payDate.value = today();
+    $('sheet').querySelector('h3').textContent = 'Check what it read, then save';
+  } catch (err){ openSheet(`<h3>Couldn’t read that paystub</h3><p class="muted">${esc(err?.message?.includes('allowance') ? err.message : 'Try a clearer, flat, well-lit photo of the whole stub, or enter it by hand.')}</p><div class="acts" style="justify-content:flex-end"><button class="btn ghost" data-act="new" data-c="paystubs">Enter by hand</button><button class="btn" data-act="close">OK</button></div>`); }
+}
+
+// ---------- family safety binder ----------
+const SAFETY = [
+  ['will','Wills for both of you','In Ontario a will must be signed in front of two witnesses. A lawyer is best; a will kit is better than nothing. Without one, the province decides who gets what, and who raises the kids.'],
+  ['poa','Powers of attorney for property and for personal care','Lets your partner handle money and medical decisions if you can’t. Free forms are on the Ontario government website.'],
+  ['life','Life insurance','Enough to pay off debts and replace income for a few years. Check Egar’s group plan first; 20-year term insurance is usually the cheapest top-up.'],
+  ['disab','Disability coverage','A long injury is more likely than dying young. Find out what Egar’s plan pays (short- and long-term disability) and for how long.'],
+  ['benef','Beneficiaries on every account','Name each other on your TFSA, RRSP, FHSA, pension and life insurance. It skips probate and gets money to the family fast.'],
+  ['efund','Emergency fund started','Even $1,000 turns a car repair from a crisis into an errand.'],
+  ['insure','Home or tenant insurance','Covers your stuff and liability. Tenant insurance is cheap and often required.'],
+  ['contacts','Emergency contacts in the binder','Family, doctor, employer, landlord, insurance claim lines.'],
+  ['docs','Where the important papers are','IDs, health cards, birth certificates, passports, the will and policies: written down below so either of you can find them.'],
+  ['pw','A password plan','A password manager you both can open (or a sealed list somewhere safe). Never store passwords in this app.']
+];
+const BINDER_SECTIONS = ['Emergency contacts','Insurance','Money & accounts','Medical','Home & car','Papers & wills','If something happens'];
+const safetyDone = () => { const s = S.home.safety || {}; return SAFETY.filter(([k]) => s[k] || (k==='efund' && S.goals.some(g => /emergency/i.test(g.name))) || (k==='contacts' && S.binder.some(b => b.section==='Emergency contacts'))).map(([k]) => k); };
+function todaySafety(){
+  const d = safetyDone().length; if (d >= SAFETY.length - 1) return '';
+  return `<button class="row card" data-act="binder" style="margin-bottom:12px"><span class="main"><span class="t">🛡️ Family safety: ${d} of ${SAFETY.length} done</span><span class="m">${esc(SAFETY.find(([k]) => !safetyDone().includes(k))[1])}</span></span><span class="tag">Open</span></button>`;
+}
+function openBinder(){
+  const done = new Set(safetyDone());
+  openSheet(`<h3>Family safety binder</h3>
+  <p class="muted" style="margin:0 0 10px">What protects the family if something happens to one of you, and everything the other would need to know. Both of you see it, and it works offline.</p>
+  <div class="bar" style="margin-bottom:12px"><i style="width:${done.size/SAFETY.length*100}%"></i></div>
+  <div class="list">${SAFETY.map(([k,l,why]) => `<button class="row" data-act="safe" data-k="${k}"><span class="chk ${done.has(k)?'on':''}">${done.has(k)?'✓':''}</span><span class="main"><span class="t" style="${done.has(k)?'opacity:.6':''}">${esc(l)}</span><span class="m">${esc(why)}</span></span></button>`).join('')}</div>
+  ${BINDER_SECTIONS.map(sec => { const xs = S.binder.filter(b => b.section===sec);
+    return `<p style="margin:16px 4px 6px;display:flex;justify-content:space-between;align-items:center"><b>${esc(sec)}</b><button type="button" class="btn sm ghost" data-act="binadd" data-s="${esc(sec)}">+ Add</button></p>${xs.length?`<div class="list">${xs.map(b => `<button class="row" data-act="edit" data-c="binder" data-id="${esc(b.id)}"><span class="main"><span class="t">${esc(b.title)}</span><span class="m" style="white-space:pre-wrap">${esc(b.details||'')}</span></span></button>`).join('')}</div>`:''}`; }).join('')}
+  <p class="muted" style="margin:12px 4px 0">Never store passwords, full card or account numbers, or SINs here. Write where things are and who to call instead.</p>
+  <div class="acts" style="justify-content:flex-end"><button class="btn" data-act="close">Done</button></div>`);
 }
 
 // ---------- payday plan ----------
@@ -793,6 +943,10 @@ document.addEventListener('click', e => {
     payrm:()=>{ const ps = pays().slice(); ps.splice(+t.dataset.i, 1); payEdit = null; saveHome({ pays:ps }); },
     fcacct:()=>{ if (goalAccts().has(t.dataset.v)) return; const n = t.dataset.v, skip = new Set(S.home.fcSkip||[]); skip.has(n) ? skip.delete(n) : skip.add(n); saveHome({ fcSkip:[...skip] }); }, mnext:()=>{ mOff = Math.min(0,mOff+1); render(); },
     budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), stmt:()=>$('stmtFile').click(), bank:()=>connectBank(), banksync:()=>bankSync(true), relink:()=>connectBank(id), unbank:()=>removeBank(id), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
+    free:()=>openFree(), fmset:()=>{ const h = fmHome(); h[t.dataset.k] = h[t.dataset.k]===t.dataset.v ? '' : t.dataset.v; saveHome({ 'fm.home':h }); S.home.fm = { ...(S.home.fm||{}), home:h }; openFree(); },
+    stubs:()=>openStubs(), stubscan:()=>$('stubFile').click(),
+    binder:()=>openBinder(), safe:()=>{ const sf = { ...(S.home.safety||{}) }; sf[t.dataset.k] = !safetyDone().includes(t.dataset.k); saveHome({ safety:sf }); S.home.safety = sf; openBinder(); },
+    binadd:()=>{ openForm('binder'); const f = $('sheet').querySelector('form'); f.elements.section.value = t.dataset.s; f.elements.title.focus(); },
     plan:()=>openPlan(), gifts:()=>openGifts(t.dataset.o), giftbuy:()=>{ const g = S.gifts.find(x => x.id===id); if (g){ put('gifts', id, { ...g, bought:!g.bought }); openGifts(g.occasion); } },
     giftocc:()=>{ const o = t.dataset.o || prompt('Occasion, e.g. “Mom’s birthday”'); if (o) openGifts(o.trim().slice(0,60)); },
     tax:()=>openTax(t.dataset.y), taxset:()=>{ const x = S.txns.find(q => q.id===id); if (x){ put('txns', id, { ...x, tax:t.dataset.v }); openTax(t.dataset.y); } },
@@ -815,7 +969,14 @@ document.addEventListener('submit', async e => {
     if (c!=='txns' && !String(fd[first]).trim()){ f.elements[first].focus(); return; }
     if (c==='txns' && !(+fd.amount>0)){ f.elements.amount.focus(); return; }
     const base = id ? S[c].find(x => x.id===id) : {};
+    if (c==='paystubs') setTimeout(openStubs, 50);
     put(c, id||newId(), { ...clean(c, fd, base), ...(base?.source==='bank' ? { edited:true, generic:false } : {}), ...(c==='debts' && !id && debtBill ? { billName:debtBill } : {}) }); debtBill = null; closeSheet();
+  } else if (k==='fm'){
+    const e = f.elements, num = n => Math.max(0, Math.round(parseFloat(String(e[n]?.value||'').replace(/[$,]/g,''))||0)), patch = {};
+    for (const uid of members()){ const u = uid.slice(0,8);
+      patch[`fm.${uid}`] = { income:num('income_'+u), fhsaOpen:!!e['fhsaOpen_'+u]?.checked, fhsa:num('fhsa_'+u), fhsaRoom:num('fhsaRoom_'+u) || 8000, rrsp:num('rrsp_'+u), rrspRoom:num('rrspRoom_'+u), tfsa:num('tfsa_'+u), tfsaRoom:num('tfsaRoom_'+u) }; }
+    patch['fm.home'] = { ...fmHome(), kids:e.kids.value.replace(/\D/g,'').slice(0,2), matchNote:e.matchNote.value.trim().slice(0,80) };
+    await saveHome(patch); const fm = { ...(S.home.fm||{}) }; for (const [k,v] of Object.entries(patch)) fm[k.slice(3)] = v; S.home.fm = fm; openFree(); toast('Saved');
   } else if (k==='giftadd'){
     const e = f.elements, price = Math.round((parseFloat(String(e.price.value).replace(/[$,]/g,''))||0)*100)/100;
     if (!e.person.value.trim() && !e.idea.value.trim()) return;
@@ -916,7 +1077,7 @@ const TOOL_DEFS = [
   { name:'pay_bill', description:'Mark a bill as paid: logs the expense and moves the due date to the next cycle.', parameters:{ type:'object', properties:{ id:{ type:'string' } }, required:['id'] } },
   { name:'find_transactions', description:'Search all transactions (the data only shows recent ones). Returns up to 60 matches, newest first, with a total.', parameters:{ type:'object', properties:{ text:{ type:'string', description:'Words in the store or payer name' }, category:{ type:'string' }, from:{ type:'string', description:'YYYY-MM-DD' }, to:{ type:'string', description:'YYYY-MM-DD' }, min:{ type:'number' }, max:{ type:'number' }, kind:{ type:'string', enum:['expense','income'] }, unnamed_only:{ type:'boolean', description:'Only card purchases with no store name' } } } },
   { name:'set_category_for_payee', description:'Put every transaction from one store or payer in a category (and optionally rename it), and remember it for future bank transactions.', parameters:{ type:'object', properties:{ payee:{ type:'string', description:'Store or payer name as it appears' }, category:{ type:'string' }, name:{ type:'string', description:'Optional new display name' } }, required:['payee','category'] } },
-  { name:'money_view', description:'Get a calculated view: forecast (next 30 days of cash), debt (payoff plan), goals, leaks (savings ideas from spending), week (last 7 days), months (spending by category for recent months), payday (where this paycheque goes: bills due, set-asides, safe to spend), gifts (gift lists and budgets), tax (this year\'s tax folder: receipts by type, slips to collect, benefits to check).', parameters:{ type:'object', properties:{ view:{ type:'string', enum:['forecast','debt','goals','leaks','week','months','payday','gifts','tax'] } }, required:['view'] } },
+  { name:'money_view', description:'Get a calculated view: forecast (next 30 days of cash), debt (payoff plan), goals, leaks (savings ideas from spending), week (last 7 days), months (spending by category for recent months), payday (where this paycheque goes: bills due, set-asides, safe to spend), gifts (gift lists and budgets), tax (this year\'s tax folder: receipts by type, slips to collect, benefits to check), paystubs (recent paystubs, checks and overtime), freemoney (employer match, FHSA, RRSP, TFSA, RESP moves and rough refunds).', parameters:{ type:'object', properties:{ view:{ type:'string', enum:['forecast','debt','goals','leaks','week','months','payday','gifts','tax','paystubs','freemoney'] } }, required:['view'] } },
   { name:'update_settings', description:'Change household settings: pay schedule (pays: list of {name, repeat weekly|biweekly|monthly, amount, next}), monthly budget per category (budget: {category: amount}), or the cash cushion (buffer).', parameters:{ type:'object', properties:{ pays:{ type:'array', items:{ type:'object' } }, budget:{ type:'object' }, buffer:{ type:'number' } } } },
   { name:'remember', description:'Save a lasting fact about the family for future conversations (one short sentence).', parameters:{ type:'object', properties:{ note:{ type:'string' } }, required:['note'] } },
   { name:'forget', description:'Remove a saved fact by its number in the memory list.', parameters:{ type:'object', properties:{ number:{ type:'integer' } }, required:['number'] } },
@@ -941,6 +1102,8 @@ function moneyView(v){
   if (v==='payday'){ const pl = planNow(); return pl ? { paycheque:pl.amount, date:pl.paid, landed:pl.landed, nextPayday:pl.next, safeToSpend:pl.left, perDay:pl.perDay, items:pl.items.map(i => ({ what:i.label, setAside:i.amount, of:i.total, due:i.due, kind:i.kind })) } : { note:'No pay schedule or paycheque found yet.' }; }
   if (v==='gifts') return { occasions:giftOccs().map(o => { const g = giftSum(o); return { occasion:o, date:g.due, budget:g.budget, bought:g.bought, stillToBuy:g.todo, gifts:g.gs.map(x => ({ id:x.id, person:x.person, idea:x.idea, price:x.price, bought:!!x.bought })) }; }) };
   if (v==='tax'){ const y = taxYear(), t = taxData(y); return { year:y, totals:t.totals, rentPaid:t.rent, possibleNotYetFiled:t.guess.length, slipsToCollect:taxSlips(y, t).filter(x => !x.done).map(x => x.label) }; }
+  if (v==='paystubs') return { paystubs:stubs().slice(0,12).map(x => { const { id, ...r } = x; return { ...r, checks:stubChecks(x).map(c => (c.bad?'PROBLEM: ':'')+c.t) }; }) };
+  if (v==='freemoney') return { moves:freeMoney().map(x => ({ title:x.title, detail:x.body, stillToDo:x.todo, roughValuePerYear:x.value||0 })) };
   throw new Error('Unknown view');
 }
 // Runs one tool. Every change is logged with a way to undo it.
