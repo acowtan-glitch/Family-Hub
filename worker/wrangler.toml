@@ -1,0 +1,15 @@
+name = "family-hub-bank"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+account_id = "c9a97d2203fdba318f1763228ba7377b"
+workers_dev = true
+
+# Backup sync in case a Plaid webhook is missed.
+[triggers]
+crons = ["17 */6 * * *"]
+
+[vars]
+FIREBASE_PROJECT = "family-hub-ec46c"
+FIREBASE_API_KEY = "AIzaSyDZ__P0OPvBgiM8X7kZwP8xC7xKSMRbpHM"
+PLAID_ENV = "production"
+# Secrets (set by GitHub Actions): PLAID_CLIENT_ID, PLAID_SECRET, FIREBASE_SERVICE_ACCOUNT

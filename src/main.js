@@ -6,25 +6,16 @@ import Anthropic from '@anthropic-ai/sdk';
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { firebaseConfig as builtInConfig } from './firebase-config.js';
+import { ALL_CATS, BILL_CATS, CANON, CATS, INC_CATS, RULES_TABLE, WS_TRANSFER, addDays, addMonths, canonName, cleanDesc, dayDiff, nextDue, pad, payeeKey, pd, ruleCategory, ruleClassify, titleCase, today, ymd } from './shared.js';
 
 const REPO = 'acowtan-glitch/Family-Hub';
 const APK_URL = `https://github.com/${REPO}/releases/latest/download/FamilyHub.apk`;
 const VERSION = Number(__APP_VERSION__) || 0;
 const MODEL = 'claude-opus-5-5';
+const BANK_URL = import.meta.env.VITE_BANK_URL || '';
 
 // ---------- helpers ----------
-const CATS = ['Groceries','Housing','Utilities','Transport','Dining','Kids','Health','Entertainment','Shopping','Subscriptions','Insurance','Debt & loans','Savings','Income','Other'];
-const INC_CATS = ['Paycheque','Side income','Gifts & other income','Refunds','Interest'];
-const ALL_CATS = [...CATS, ...INC_CATS];
 const LOCS = ['Fridge','Freezer','Pantry','Household','Other'];
-const pad = n => String(n).padStart(2,'0');
-const ymd = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
-const pd = s => { const [y,m,d] = String(s).split('-').map(Number); return new Date(y,(m||1)-1,d||1); };
-const today = () => ymd(new Date());
-const addDays = (s,n) => { const d = pd(s); d.setDate(d.getDate()+n); return ymd(d); };
-const addMonths = (s,n) => { const d = pd(s), day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth()+n); d.setDate(Math.min(day,new Date(d.getFullYear(),d.getMonth()+1,0).getDate())); return ymd(d); };
-const nextDue = (s,r) => r==='weekly'?addDays(s,7):r==='biweekly'?addDays(s,14):r==='daily'?addDays(s,1):r==='yearly'?addMonths(s,12):r==='monthly'?addMonths(s,1):s;
-const dayDiff = (a,b) => Math.round((pd(b)-pd(a))/864e5);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => (Number(n)<0?'−':'')+'$'+Math.abs(Number(n)||0).toLocaleString('en-CA',{minimumFractionDigits:2,maximumFractionDigits:2});
 const fmt0 = n => (Number(n)<0?'−':'')+'$'+Math.abs(Math.round(Number(n)||0)).toLocaleString('en-CA');
@@ -36,8 +27,8 @@ const newId = () => Date.now().toString(36)+Math.random().toString(36).slice(2,7
 const ls = { get(k,d){ try{ const v = localStorage.getItem(k); return v===null?d:JSON.parse(v); }catch(e){ return d; } }, set(k,v){ try{ localStorage.setItem(k,JSON.stringify(v)); }catch(e){} } };
 
 // ---------- state ----------
-const S = { bills:[], txns:[], items:[], events:[], tasks:[], statements:[], home:{} };
-const COLLS = ['bills','txns','items','events','tasks','statements'];
+const S = { bills:[], txns:[], items:[], events:[], tasks:[], statements:[], banks:[], home:{} };
+const COLLS = ['bills','txns','items','events','tasks','statements','banks'];
 let fb = null, auth = null, fs = null, me = null, hid = null, unsubs = [], aiKey = '', ai = null;
 let tab = 'today', pSeg = 'list', mOff = 0, busy = false, lastDel = null, brief = (ls.get('fh-brief',{})[today()] || '');
 let chat = { system:null, messages:[], view:[] }, update = null;
@@ -200,10 +191,12 @@ function vMoney(){
   <h2>Subscriptions <small>${fmt(subs.reduce((a,b)=>a+perMonth(b),0))}/mo · ${fmt0(subs.reduce((a,b)=>a+perMonth(b),0)*12)}/yr</small></h2>
   <div class="list">${subs.map(billRow).join('') || '<div class="empty">Streaming, apps, memberships, gym… Add them here, or import a statement and the hub finds them for you.</div>'}</div>
   <div class="acts"><button class="btn sm ghost" data-act="newsub">+ Subscription</button></div>
-  <h2>Bank statements <button class="btn sm" data-act="stmt">Import statement</button></h2>
+  ${BANK_URL ? `<h2>Bank accounts <span class="acts" style="margin:0">${S.banks.length?`<button class="btn sm ghost" data-act="banksync" ${bankBusy?'disabled':''}>${bankBusy?'Syncing…':'Refresh'}</button>`:''}<button class="btn sm" data-act="bank" ${bankBusy?'disabled':''}>Connect bank</button></span></h2>
+  <div class="card">${bankCard()}</div>` : ''}
+  <h2>Bank statements <button class="btn sm${BANK_URL&&S.banks.length?' ghost':''}" data-act="stmt">Import statement</button></h2>
   <div class="card">${stmtCard()}</div>
   <h2>Transactions <span class="acts" style="margin:0"><button class="btn sm ghost" data-act="scan" ${noAI()?'disabled':''}>Scan receipt</button><button class="btn sm" data-act="new" data-c="txns">+ Add</button></span></h2>
-  <div class="list">${m.tx.slice().sort((a,b) => String(b.date).localeCompare(a.date)).map(t => row(`<span class="main"><span class="t">${esc(t.note||t.category)}</span><span class="m">${esc(short(t.date))} · ${esc(t.category)}${t.source==='statement'?' · from statement':t.by?' · '+esc(nm(t.by)):''}</span></span><span class="amt" style="${t.kind==='income'?'color:var(--ok)':''}">${t.kind==='income'?'+':''}${fmt(t.amount)}</span>`, `data-act="edit" data-c="txns" data-id="${esc(t.id)}"`)).join('') || '<div class="empty">No transactions this month yet.</div>'}</div>
+  <div class="list">${m.tx.slice().sort((a,b) => String(b.date).localeCompare(a.date)).map(t => row(`<span class="main"><span class="t">${esc(t.note||t.category)}</span><span class="m">${esc(short(t.date))} · ${esc(t.category)}${t.source==='statement'?' · from statement':t.source==='bank'?(t.pending?' · pending':' · from bank'):t.by?' · '+esc(nm(t.by)):''}</span></span><span class="amt" style="${t.kind==='income'?'color:var(--ok)':''}">${t.kind==='income'?'+':''}${fmt(t.amount)}</span>`, `data-act="edit" data-c="txns" data-id="${esc(t.id)}"`)).join('') || '<div class="empty">No transactions this month yet.</div>'}</div>
   <p class="muted">Amounts in CAD. Don’t store bank passwords or full card numbers here.</p>`;
 }
 function vPantry(){
@@ -294,7 +287,7 @@ document.addEventListener('click', e => {
     seg:()=>{ pSeg = t.dataset.v; render(); },
     addLow:()=>{ lowItems().filter(i => !i.onList).forEach(i => put('items', i.id, { ...i, onList:true })); toast('Running-low items added'); },
     mprev:()=>{ mOff--; render(); }, mnext:()=>{ mOff = Math.min(0,mOff+1); render(); },
-    budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), stmt:()=>$('stmtFile').click(), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
+    budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), stmt:()=>$('stmtFile').click(), bank:()=>connectBank(), banksync:()=>bankSync(true), relink:()=>connectBank(id), unbank:()=>removeBank(id), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
     chip:()=>askAI(t.textContent), newchat:()=>{ chat = { system:null, messages:[], view:[] }; render(); },
     copy:()=>copy(hid), copyapk:()=>copy(APK_URL), signout:()=>{ closeSheet(); signOut(auth); }
   }[a];
@@ -456,11 +449,59 @@ async function onReceipt(e){
 }
 
 // ---------- bank statement import ----------
+// ---------- live bank connection (Plaid, through our Cloudflare Worker) ----------
+let bankBusy = false, plaidLoad = null;
+function bankCard(){
+  if (!S.banks.length) return `<p style="margin:0 0 6px"><b>Get transactions automatically.</b></p><p class="muted" style="margin:0">Connect your Wealthsimple (or any Canadian bank) once. New purchases, e-Transfers and bill payments show up on both phones on their own, usually within minutes to a few hours, sorted and matched to your bills. Your bank login goes to Plaid's secure screen, never to Family Hub.</p>`;
+  return S.banks.map(b => `<div class="row" style="padding:8px 0"><span class="main"><span class="t">${esc(b.institution||'Bank')}</span><span class="m">${b.status==='relink'?'<b style="color:var(--warn)">Needs you to sign in again</b>':b.status==='syncing'||!b.lastSync?'Getting transactions…':'Updated '+esc(ago(b.lastSync))}${(b.accounts||[]).length?' · '+esc(b.accounts.join(', ')):''}</span></span>${b.status==='relink'?`<button class="btn sm" data-act="relink" data-id="${esc(b.id)}">Fix</button>`:''}<button class="btn sm ghost" data-act="unbank" data-id="${esc(b.id)}" aria-label="Disconnect ${esc(b.institution||'bank')}">Remove</button></div>`).join('')
+    + '<p class="muted" style="margin:8px 0 0">Transfers between your own accounts are left out. Anything already imported from a statement or added by hand isn’t added twice.</p>';
+}
+const ago = t => { const m = Math.round((Date.now()-t)/60e3); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m/60)} h ago` : short(ymd(new Date(t))); };
+async function bankCall(path, body = {}){
+  const token = await auth.currentUser.getIdToken();
+  const r = await fetch(BANK_URL + path, { method:'POST', headers:{ 'content-type':'application/json', authorization:`Bearer ${token}` }, body:JSON.stringify({ hid, ...body }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'The bank connection isn’t responding. Try again in a minute.');
+  return j;
+}
+function loadPlaid(){
+  return plaidLoad ||= new Promise((ok, no) => { const sc = document.createElement('script'); sc.src = 'https://cdn.plaid.com/link/v2/stable/link-initialize.js'; sc.onload = () => ok(window.Plaid); sc.onerror = () => { plaidLoad = null; no(new Error('Couldn’t open the bank screen. Check your connection.')); }; document.head.appendChild(sc); });
+}
+async function connectBank(item){
+  if (bankBusy) return; bankBusy = true; render();
+  try {
+    const [Plaid, { link_token }] = await Promise.all([loadPlaid(), bankCall('/link-token', item ? { item } : {})]);
+    await new Promise((done) => {
+      const h = Plaid.create({ token:link_token,
+        onSuccess: async (public_token, meta) => {
+          toast(item ? 'Reconnected. Updating…' : 'Connected. Getting your transactions…');
+          try { const r = item ? await bankCall('/relinked', { item }) : await bankCall('/exchange', { public_token, institution:meta?.institution?.name || 'Bank' });
+            toast(r.errors?.length ? r.errors[0] : `Bank connected: ${r.added} transaction${r.added===1?'':'s'} added${r.billsPaid?`, ${r.billsPaid} bill${r.billsPaid>1?'s':''} marked paid`:''}`); }
+          catch (e){ toast(e.message); }
+          done();
+        },
+        onExit: (err) => { if (err) toast(err.display_message || err.error_message || 'Bank connection was cancelled.'); done(); } });
+      h.open();
+    });
+  } catch (e){ toast(e.message); }
+  bankBusy = false; render();
+}
+async function bankSync(manual){
+  if (bankBusy || !BANK_URL || !S.banks.length) return; bankBusy = true; if (manual) render();
+  try { const r = await bankCall('/sync'); if (manual) toast(r.errors?.length ? r.errors[0] : r.added ? `${r.added} new transaction${r.added===1?'':'s'}` : 'Up to date'); }
+  catch (e){ if (manual) toast(e.message); }
+  bankBusy = false; if (manual) render();
+}
+async function removeBank(item){
+  const b = S.banks.find(x => x.id===item); if (!b || !confirm(`Disconnect ${b.institution||'this bank'}? Transactions already added stay.`)) return;
+  try { await bankCall('/remove', { item }); toast('Bank disconnected'); } catch (e){ toast(e.message); }
+}
+
 function stmtCard(){
   const st = S.statements.slice().sort((a,b) => String(b.periodEnd).localeCompare(a.periodEnd));
-  const due = !st.some(x => String(x.periodEnd||'') >= lastMonthKey()+'-27');
+  const live = BANK_URL && S.banks.length, due = !live && !st.some(x => String(x.periodEnd||'') >= lastMonthKey()+'-27');
   return `${due?`<p style="margin:0 0 10px"><b>${esc(pd(lastMonthKey()+'-01').toLocaleDateString('en-CA',{month:'long'}))} statement not imported yet.</b></p>`:''}
-  <p class="muted" style="margin:0 0 8px">Download your statements (Wealthsimple CSV, or PDF from any bank) and tap Import. You can pick several months at once. The AI sorts every transaction; you review before anything is saved. Items you already added by hand are skipped.</p>
+  ${live ? '<p class="muted" style="margin:0 0 8px">Your bank is connected, so you don’t need to import statements. Use this for older months or another bank. Duplicates are skipped.</p>' : `<p class="muted" style="margin:0 0 8px">Download your statements (Wealthsimple CSV, or PDF from any bank) and tap Import. You can pick several months at once. The AI sorts every transaction; you review before anything is saved. Items you already added by hand are skipped.</p>`}
   ${st.slice(0,4).map(x => `<div class="cat"><div class="l"><span>${esc(x.account||'Statement')} · ${esc(short(x.periodStart||x.periodEnd))}–${esc(short(x.periodEnd))}</span><span>${esc(x.count)} added</span></div></div>`).join('')}`;
 }
 const STMT_SCHEMA = { type:'object', additionalProperties:false, required:['account','period_start','period_end','transactions','subscriptions'], properties:{
@@ -504,7 +545,6 @@ function csvRows(text){
   return out;
 }
 // Wealthsimple statement CSV: date, transaction (type code), description, amount, balance, currency.
-const WS_TRANSFER = /^(TRFIN|TRFOUT|TRFINTF|TRFOUTTF|EFT)$/;
 function parseWealthsimple(text, file){
   const rows = csvRows(text.replace(/^﻿/, '')); if (rows.length < 1) return null;
   const h = rows[0].map(x => x.trim().toLowerCase());
@@ -514,7 +554,6 @@ function parseWealthsimple(text, file){
   const m = file.name.match(/^([A-Za-z]+)-/);
   return { account:`Wealthsimple${m ? ' '+m[1] : ''}`, file:file.name, tx };
 }
-const cleanDesc = s => String(s).replace(/\s+#?\d{3,}.*$/, '').replace(/\s+(ON|QC|BC|AB|MB|SK|NS|NB|NL|PE)$/i, '').replace(/\s{2,}/g, ' ').trim().toLowerCase();
 const CLASSIFY_SCHEMA = { type:'object', additionalProperties:false, required:['items'], properties:{ items:{ type:'array', items:{ type:'object', additionalProperties:false,
   required:['key','name','category','transfer','recurring','repeat'], properties:{
     key:{ type:'string' }, name:{ type:'string', description:'Short readable name, e.g. "Tim Hortons", "Rent", "MDG Finance loan"' },
@@ -540,54 +579,6 @@ Payees (JSON): ${JSON.stringify(list)}` }]
   const map = {}; for (const it of JSON.parse(msg.content.filter(b => b.type==='text').map(b => b.text).join('')).items || []) map[it.key] = it;
   return map;
 }
-// Built-in sorting for when there's no AI key (or the AI call fails). Order matters: first match wins.
-const RULES_TABLE = [
-  ['Subscriptions', /netflix|spotify|youtube|disney|crave|prime video|amazon prime|onedrive|google one|icloud|apple\.com\/bill|snapchat|xbox game pa|game ?pass|playstation plus|nintendo|patreon|audible|chatgpt|openai|claude|anthropic|grok|adobe|dropbox|paramount|apple music|google \*services|cloudflare|massive\.com|ovulation|pgsharp/, 'subscription'],
-  ['Debt & loans', /\bfcu\b|easyfinancial|mdg finance|icash|borrowell|american express|amex|visa|mastercard card|capital one|fairstone|money ?mart|cash money|flexiti|affirm|paybright|klarna|\bloan\b|line of credit|lendful|spring financial/, 'bill'],
-  ['Insurance', /insurance|economical ins|\bins\.|intact|aviva|desjardins|belair|sonnet|square one|assurance/, 'bill'],
-  ['Utilities', /bell mobility|bell canada|rogers(?! ce)|telus|fido|koodo|virgin plus|virgin mobile|freedom mobile|public mobile|chatr|lucky mobile|hydro|enova|enbridge|alectra|westario|kitchener utilities|\(city\) util|reliance|water heater|power corp|power colle/, 'bill'],
-  ['Housing', /landlord|\brent\b|mortgage|property tax|condo fee/, 'bill'],
-  ['Groceries', /walmart|wal-mart|no ?frills|food basics|freshco|loblaw|sobeys|\bmetro\b|zehrs|fortinos|costco|superstore|farm boy|giant tiger|foodland|longo|t&t|national pasta|bulk barn|m&m food|valu-?mart|independent grocer|dollar tree/],
-  ['Dining', /tim hortons|mcdonald|starbucks|subway|a&w|wendy|burger king|pizza|kfc|taco bell|popeyes|harvey|swiss chalet|kelseys|chuck's roadhouse|skipthedishes|skip the dishes|uber ?eats|doordash|dairy queen|booster juice|krispy kreme|chick-fil-a|firehouse subs|baskin|creamer|\bcone\b|ice cream|take-out|halibut house|simply south|restaurant|cafe|coffee|kitchen\b|tbj concessions|shawarma|sushi|bakery|donut/],
-  ['Transport', /petro-?canada|esso|shell|pioneer|ultramar|husky|mobil|circle k|gas|energy station|air-serv|parking|parkedin|\bpark\b|presto|metrolinx|go transit|407|mr lube|car wash|auto service|k-tuned|princess auto|\buber\b|lyft|serviceontario|ontario service/],
-  ['Health', /pharmacy|shoppers drug|rexall|dental|dentist|clinic|optical|physio|obgyn|\bdr\b|medical|chiro|massage/],
-  ['Kids', /school|catholic dist|daycare|children|toys|carter|pegasus|birth\/other|buddyleague/],
-  ['Entertainment', /cineplex|steam|ticketmaster|eventbrite|zoo|wonderland|conserva|jays shop|xsolla|pokemon|kingshot|google \*|xbox|playstation|bowling|arcade|cannabis|canna|vape|vapour|cigar|highlife/],
-  ['Shopping', /amazon|amzn|dollarama|canadian tire|home depot|best buy|winners|marshalls|temu|shein|ikea|staples|ebay|aliexpress|party ?city|pet valu|tip top|apple\.com|future tech|nails|great clips|laundr|variety|convenie|7-eleven|store/],
-];
-const titleCase = s => s.replace(/\b([a-z])/g, m => m.toUpperCase());
-function ruleClassify(groups){
-  const map = {};
-  for (const g of groups){
-    const d = cleanDesc(g.sample).replace(/^(pre-authorized debit to|online bill payment for|interac e-transfer® (out to|out:|out|received from|received)|direct deposit from|google \*|google\*|sq \*|hcm\*|wc\*|sp\+aff\*)\s*/,'').replace(/[,:].*$/,'').trim();
-    const name = titleCase(d || g.sample.toLowerCase()).slice(0,60);
-    const t = String(g.type).toUpperCase(), s = String(g.sample).toLowerCase();
-    let category = 'Other', recurring = 'none', transfer = WS_TRANSFER.test(t);
-    if (g.kind === 'income'){
-      category = t==='INT' ? 'Interest' : (t==='SPEND_REFUND' || t==='CASHBACK' || /refund|reimburse/.test(s)) ? 'Refunds'
-        : t==='AFT_IN' && !/health|insurance|assure|canada|cra|gst|ccb|benefit/.test(s) ? 'Paycheque' : 'Gifts & other income';
-      if (t==='E_TRFIN' && /tangerine|td bank|rbc|scotia|cibc|bmo/.test(s)) transfer = true;
-    } else {
-      for (const [c, re, rec] of RULES_TABLE) if (re.test(s)){ category = c; recurring = rec || 'none'; break; }
-      if (t==='E_TRFOUT' && /out to (tangerine|td bank|rbc|scotia|cibc|bmo)$/.test(cleanDesc(s))) transfer = true;
-    }
-    map[g.key] = { key:g.key, name, category, transfer, recurring, repeat:'monthly' };
-  }
-  return map;
-}
-// One clear name per payee, so "Openai *Chatgpt" and "Openai* Chatgpt" (or four spellings of rent) become one bill.
-const CANON = [
-  [/chatgpt|openai/, 'ChatGPT'], [/claude/, 'Claude'], [/^anthropic$/, 'Anthropic API'], [/grok/, 'Grok'],
-  [/landlord|rent pay|e-transfer.*\brent\b/, 'Rent'], [/borrowell/, 'Borrowell rent advance'],
-  [/\bfcu\b/, 'Car payment (FCU)'], [/mdg finance/, 'MDG Finance loan'], [/easyfinancial/, 'easyfinancial loan'], [/icash/, 'iCash loan'],
-  [/american express|\bamex\b/, 'Amex card payment'], [/visa - toronto|td visa/, 'TD Visa payment'],
-  [/economical/, 'Economical Insurance'], [/bell mobility/, 'Bell Mobility'], [/virgin plus/, 'Virgin Plus'], [/enova/, 'Enova Power (hydro)'], [/kitchener.*util/, 'Kitchener Utilities'],
-  [/youtube/, 'YouTube Premium'], [/google one/, 'Google One'], [/xbox game pa|game pass/, 'Xbox Game Pass'], [/prime video/, 'Prime Video'], [/onedrive/, 'Microsoft OneDrive'],
-  [/snapchat/, 'Snapchat+'], [/netflix/, 'Netflix'], [/spotify/, 'Spotify'], [/disney/, 'Disney+'], [/crave/, 'Crave'], [/pgsharp/, 'PGSharp'], [/massive\.com/, 'Massive.com data API'], [/cloudflare/, 'Cloudflare'],
-];
-const canonName = s => { const d = String(s||'').toLowerCase(); for (const [re, n] of CANON) if (re.test(d)) return n; return null; };
-const payeeKey = s => (canonName(s) || String(s||'')).toLowerCase().replace(/[^a-z]+/g, '');
-const BILL_CATS = ['Housing','Insurance','Debt & loans','Utilities'];
 function guessRepeat(dates){
   const d = [...new Set(dates)].sort(); if (d.length < 2) return null;
   const g = []; for (let i = 1; i < d.length; i++) g.push(dayDiff(d[i-1], d[i]));
@@ -719,7 +710,7 @@ function scheduleReminders(){
   clearTimeout(remT); remT = setTimeout(async () => {
     const now = Date.now(), list = [];
     const at = (d, hh, mm) => { const x = pd(d); x.setHours(hh, mm, 0, 0); return x; };
-    if (!S.statements.some(st => String(st.periodEnd||'').startsWith(lastMonthKey()) || String(st.periodEnd||'') > lastMonthKey()+'-27')){
+    if (!(BANK_URL && S.banks.length) && !S.statements.some(st => String(st.periodEnd||'').startsWith(lastMonthKey()) || String(st.periodEnd||'') > lastMonthKey()+'-27')){
       const d = new Date(); const first = d.getDate() <= 3 ? today() : ymd(new Date(d.getFullYear(), d.getMonth()+1, 3));
       list.push({ title:'Time to import your statement', body:'Download last month’s bank statement and import it in Money → Bank statements.', at:at(first, 10, 0) });
     }
@@ -796,7 +787,11 @@ function openHub(id){
   }
   unsubs.push(onSnapshot(doc(fs,'households',hid,'private','ai'), s => { aiKey = s.exists() ? String(s.data().key||'') : ''; ai = aiKey ? new Anthropic({ apiKey:aiKey, dangerouslyAllowBrowser:true }) : null; render(); }, () => {}));
   if (ls.get('fh-notif', true)) askNotif();
+  // Webhooks keep the hub current; this is a light backup pull when the app is opened.
+  setTimeout(autoBankSync, 5000);
 }
+function autoBankSync(){ if (Date.now() - ls.get('fh-banksync', 0) < 15*60e3) return; ls.set('fh-banksync', Date.now()); bankSync(false); }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState==='visible' && hid) autoBankSync(); });
 async function startFor(user){
   me = user;
   try { const u = await getDoc(doc(fs,'users',user.uid)); const h = u.exists() ? u.data().household : null; if (h) openHub(h); else joinView(); }

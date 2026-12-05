@@ -1,0 +1,207 @@
+// Family Hub bank sync: connects bank accounts through Plaid and writes new transactions into the household's hub.
+// Plaid keys and bank access tokens live only here and in a Firestore collection the app can't read.
+import { ALL_CATS, ruleCategory, canonName, titleCase, payeeKey, nextDue, dayDiff, ymd } from '../../src/shared.js';
+
+const J = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' } });
+class Fail extends Error { constructor(msg, status = 400){ super(msg); this.status = status; } }
+
+// ---------- Google service account → Firestore ----------
+const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const b64uStr = s => b64u(new TextEncoder().encode(s));
+let tokenCache = null;
+async function googleToken(env){
+  if (env.FIRESTORE_EMULATOR) return 'owner';
+  if (tokenCache && tokenCache.exp > Date.now() + 60e3) return tokenCache.token;
+  const sa = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT);
+  const pem = sa.private_key.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+  const key = await crypto.subtle.importKey('pkcs8', Uint8Array.from(atob(pem), c => c.charCodeAt(0)), { name:'RSASSA-PKCS1-v1_5', hash:'SHA-256' }, false, ['sign']);
+  const now = Math.floor(Date.now()/1000);
+  const unsigned = b64uStr(JSON.stringify({ alg:'RS256', typ:'JWT' })) + '.' + b64uStr(JSON.stringify({ iss:sa.client_email, scope:'https://www.googleapis.com/auth/datastore', aud:'https://oauth2.googleapis.com/token', iat:now, exp:now+3600 }));
+  const jwt = unsigned + '.' + b64u(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(unsigned)));
+  const r = await fetch('https://oauth2.googleapis.com/token', { method:'POST', headers:{ 'content-type':'application/x-www-form-urlencoded' }, body:`grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${jwt}` });
+  const j = await r.json(); if (!j.access_token) throw new Fail('Server could not sign in to Firebase', 500);
+  tokenCache = { token:j.access_token, exp:Date.now() + (j.expires_in||3600)*1000 }; return tokenCache.token;
+}
+const fsBase = env => `${env.FIRESTORE_EMULATOR || 'https://firestore.googleapis.com'}/v1/projects/${env.FIREBASE_PROJECT}/databases/(default)/documents`;
+const docName = (env, path) => `projects/${env.FIREBASE_PROJECT}/databases/(default)/documents/${path}`;
+async function fsFetch(env, url, init = {}){
+  const r = await fetch(url, { ...init, headers:{ 'content-type':'application/json', authorization:`Bearer ${await googleToken(env)}`, ...(init.headers||{}) } });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Fail(`Firestore ${r.status}: ${(await r.text()).slice(0,200)}`, 500);
+  return r.json();
+}
+const toV = v => v === null || v === undefined ? { nullValue:null } : typeof v === 'boolean' ? { booleanValue:v } : typeof v === 'number' ? (Number.isInteger(v) ? { integerValue:String(v) } : { doubleValue:v })
+  : typeof v === 'string' ? { stringValue:v } : Array.isArray(v) ? { arrayValue:{ values:v.map(toV) } } : { mapValue:{ fields:toF(v) } };
+const toF = o => Object.fromEntries(Object.entries(o).filter(([,v]) => v !== undefined).map(([k,v]) => [k, toV(v)]));
+const fromV = v => 'stringValue' in v ? v.stringValue : 'integerValue' in v ? Number(v.integerValue) : 'doubleValue' in v ? v.doubleValue : 'booleanValue' in v ? v.booleanValue
+  : 'nullValue' in v ? null : 'arrayValue' in v ? (v.arrayValue.values||[]).map(fromV) : 'mapValue' in v ? fromF(v.mapValue.fields||{}) : 'timestampValue' in v ? v.timestampValue : null;
+const fromF = f => Object.fromEntries(Object.entries(f||{}).map(([k,v]) => [k, fromV(v)]));
+const getDoc = async (env, path) => { const d = await fsFetch(env, `${fsBase(env)}/${path}`); return d ? { id:d.name.split('/').pop(), ...fromF(d.fields) } : null; };
+async function runQuery(env, parent, structuredQuery){
+  const rows = await fsFetch(env, `${fsBase(env)}${parent ? '/'+parent : ''}:runQuery`, { method:'POST', body:JSON.stringify({ structuredQuery }) }) || [];
+  return rows.filter(r => r.document).map(r => ({ id:r.document.name.split('/').pop(), ...fromF(r.document.fields) }));
+}
+async function commit(env, writes){
+  for (let i = 0; i < writes.length; i += 400)
+    await fsFetch(env, `${fsBase(env)}:commit`, { method:'POST', body:JSON.stringify({ writes:writes.slice(i, i+400) }) });
+}
+const setW = (env, path, data) => ({ update:{ name:docName(env, path), fields:toF(data) } });
+const mergeW = (env, path, data) => ({ update:{ name:docName(env, path), fields:toF(data) }, updateMask:{ fieldPaths:Object.keys(data).map(k => /^[A-Za-z_][A-Za-z_0-9]*$/.test(k) ? k : '`'+k+'`') } });
+const delW = (env, path) => ({ delete:docName(env, path) });
+
+// ---------- who is calling ----------
+async function member(env, req, hid){
+  const idToken = (req.headers.get('authorization')||'').replace(/^Bearer\s+/i, '');
+  if (!idToken || !hid || !/^[A-Za-z0-9_-]{6,64}$/.test(hid)) throw new Fail('Sign in again and retry.', 401);
+  const authHost = env.AUTH_EMULATOR ? `${env.AUTH_EMULATOR}/identitytoolkit.googleapis.com` : 'https://identitytoolkit.googleapis.com';
+  const r = await fetch(`${authHost}/v1/accounts:lookup?key=${env.FIREBASE_API_KEY}`, { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({ idToken }) });
+  const uid = r.ok ? (await r.json()).users?.[0]?.localId : null;
+  if (!uid) throw new Fail('Sign in again and retry.', 401);
+  const home = await getDoc(env, `households/${hid}`);
+  if (!home || !(home.members||[]).includes(uid)) throw new Fail('You are not a member of this hub.', 403);
+  return uid;
+}
+
+// ---------- Plaid ----------
+async function plaid(env, path, body){
+  const r = await fetch(`https://${env.PLAID_ENV||'production'}.plaid.com${path}`, { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({ client_id:env.PLAID_CLIENT_ID, secret:env.PLAID_SECRET, ...body }) });
+  const j = await r.json();
+  if (!r.ok){ const e = new Fail(j.display_message || j.error_message || 'Bank connection error', 502); e.code = j.error_code; throw e; }
+  return j;
+}
+
+// Plaid's own category, used when our rules don't recognise the payee.
+function plaidCategory(t, kind){
+  const p = t.personal_finance_category?.primary || '', d = t.personal_finance_category?.detailed || '';
+  if (kind === 'income') return d === 'INCOME_WAGES' ? 'Paycheque' : d === 'INCOME_INTEREST_EARNED' ? 'Interest' : /REFUND|RETURN/.test(d) ? 'Refunds' : 'Gifts & other income';
+  if (d === 'FOOD_AND_DRINK_GROCERIES') return 'Groceries';
+  if (d === 'RENT_AND_UTILITIES_RENT') return 'Housing';
+  if (d === 'GENERAL_SERVICES_INSURANCE') return 'Insurance';
+  return ({ FOOD_AND_DRINK:'Dining', TRANSPORTATION:'Transport', TRAVEL:'Transport', RENT_AND_UTILITIES:'Utilities', LOAN_PAYMENTS:'Debt & loans', MEDICAL:'Health', PERSONAL_CARE:'Health',
+    ENTERTAINMENT:'Entertainment', GENERAL_MERCHANDISE:'Shopping', HOME_IMPROVEMENT:'Shopping' })[p] || 'Other';
+}
+const OWN_TRANSFER = /^TRANSFER_(IN|OUT)_(ACCOUNT_TRANSFER|SAVINGS|INVESTMENT_AND_RETIREMENT_FUNDS)$/;
+function toTxn(t, accounts){
+  const kind = t.amount > 0 ? 'expense' : 'income';
+  const raw = t.merchant_name || t.name || 'Bank transaction', low = `${t.name||''} ${t.merchant_name||''}`.toLowerCase();
+  let category = kind === 'expense' ? ruleCategory(low).category : null;
+  if (!category || category === 'Other') category = plaidCategory(t, kind);
+  if (!ALL_CATS.includes(category)) category = kind === 'income' ? 'Gifts & other income' : 'Other';
+  return { date:t.authorized_date || t.date, amount:Math.round(Math.abs(t.amount)*100)/100, kind, category,
+    note:String(canonName(low) || (/[a-z]/.test(raw) ? raw : titleCase(String(raw).toLowerCase()))).slice(0,80), source:'bank', bank:t.transaction_id,
+    pending:!!t.pending, account:accounts[t.account_id] || '', by:'bank', updated:Date.now() };
+}
+
+// Pull everything new for one connected bank and write it into the hub.
+async function syncItem(env, item){
+  const { hid } = item; let cursor = item.cursor || '', added = [], modified = [], removed = [], accounts = {};
+  for (let n = 0; n < 50; n++){
+    let j;
+    try { j = await plaid(env, '/transactions/sync', { access_token:item.access_token, cursor:cursor || undefined, count:500, options:{ include_personal_finance_category:true } }); }
+    catch (e){
+      if (e.code === 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION'){ cursor = item.cursor || ''; added = []; modified = []; removed = []; continue; }
+      if (/ITEM_LOGIN_REQUIRED|PENDING_EXPIRATION|ACCESS_NOT_GRANTED|ITEM_NOT_FOUND/.test(e.code||'')) await commit(env, [mergeW(env, `households/${hid}/banks/${item.id}`, { status:'relink', error:e.message })]);
+      throw e;
+    }
+    (j.accounts||[]).forEach(a => accounts[a.account_id] = a.name + (a.mask ? ` ••${a.mask}` : ''));
+    added.push(...j.added); modified.push(...j.modified); removed.push(...j.removed); cursor = j.next_cursor;
+    if (!j.has_more) break;
+  }
+  const writes = [], tpath = id => `households/${hid}/txns/bank_${id}`;
+  const fresh = [...added, ...modified].filter(t => !OWN_TRANSFER.test(t.personal_finance_category?.detailed || ''));
+  // Skip anything already in the hub from a statement import or typed in by hand (same amount within 3 days).
+  let existing = [];
+  if (fresh.length){
+    const since = fresh.reduce((m, t) => (t.authorized_date||t.date) < m ? (t.authorized_date||t.date) : m, '9999');
+    existing = (await runQuery(env, `households/${hid}`, { from:[{ collectionId:'txns' }], where:{ fieldFilter:{ field:{ fieldPath:'date' }, op:'GREATER_THAN_OR_EQUAL', value:{ stringValue:ymd(new Date(new Date(since).getTime() - 4*864e5)) } } } }))
+      .filter(x => x.source !== 'bank');
+  }
+  const used = new Set(), bills = fresh.length ? await runQuery(env, `households/${hid}`, { from:[{ collectionId:'bills' }] }) : [], billWrites = new Map();
+  let count = 0;
+  for (const t of fresh){
+    const x = toTxn(t, accounts);
+    if (t.pending_transaction_id) writes.push(delW(env, tpath(t.pending_transaction_id)));
+    const m = existing.find(e => !used.has(e.id) && e.kind === x.kind && Math.abs((+e.amount||0) - x.amount) < 0.01 && Math.abs(dayDiff(e.date, x.date)) <= 3);
+    if (m){ used.add(m.id); writes.push(delW(env, tpath(t.transaction_id))); continue; }
+    writes.push(setW(env, tpath(t.transaction_id), x)); count++;
+    // A posted payment that matches a bill moves the bill to its next due date.
+    if (x.kind === 'expense' && !x.pending){
+      const b = bills.find(b => !b.paidOn && Math.abs((+b.amount||0) - x.amount) <= Math.max(1, x.amount*0.03) && Math.abs(dayDiff(x.date, b.due)) <= 12 && (payeeKey(b.name) === payeeKey(x.note) || String(b.name).toLowerCase().split(/\s+/).some(w => w.length > 2 && x.note.toLowerCase().includes(w))));
+      if (b && !billWrites.has(b.id) && (!b.lastPaid || b.lastPaid < x.date)){
+        const upd = b.repeat && b.repeat !== 'none' ? { due:nextDue(b.due, b.repeat), lastPaid:x.date } : { paidOn:x.date };
+        billWrites.set(b.id, mergeW(env, `households/${hid}/bills/${b.id}`, { ...upd, updated:Date.now() }));
+      }
+    }
+  }
+  for (const r of removed) writes.push(delW(env, tpath(r.transaction_id)));
+  writes.push(...billWrites.values());
+  writes.push(mergeW(env, `plaidItems/${item.id}`, { cursor }));
+  writes.push(mergeW(env, `households/${hid}/banks/${item.id}`, { status:'ok', error:'', lastSync:Date.now(), accounts:Object.values(accounts) }));
+  await commit(env, writes);
+  return { added:count, removed:removed.length, billsPaid:billWrites.size };
+}
+const itemsOf = (env, hid) => runQuery(env, '', { from:[{ collectionId:'plaidItems' }], where:{ fieldFilter:{ field:{ fieldPath:'hid' }, op:'EQUAL', value:{ stringValue:hid } } } });
+async function syncAll(env, items){
+  const out = { added:0, removed:0, billsPaid:0, errors:[] };
+  for (const it of items){ try { const r = await syncItem(env, it); out.added += r.added; out.removed += r.removed; out.billsPaid += r.billsPaid; } catch (e){ out.errors.push(`${it.institution||'Bank'}: ${e.message}`); } }
+  return out;
+}
+
+// ---------- routes ----------
+async function handle(req, env, ctx){
+  const url = new URL(req.url), path = url.pathname;
+  if (req.method === 'OPTIONS') return J({});
+  if (req.method === 'GET' && path === '/') return J({ ok:true, service:'family-hub-bank' });
+  if (req.method !== 'POST') throw new Fail('Not found', 404);
+  const body = await req.json().catch(() => ({}));
+
+  // Plaid tells us when there's something new: just sync that item (the webhook carries no data we trust).
+  if (path === '/webhook'){
+    if (body.item_id && /^[A-Za-z0-9_-]{10,100}$/.test(body.item_id)){
+      const it = await getDoc(env, `plaidItems/${body.item_id}`);
+      if (it){
+        if (body.webhook_type === 'ITEM' && /ERROR|PENDING_EXPIRATION|PENDING_DISCONNECT/.test(body.webhook_code||'')) await commit(env, [mergeW(env, `households/${it.hid}/banks/${it.id}`, { status:'relink', error:body.error?.display_message || 'Reconnect this bank' })]);
+        else ctx.waitUntil(syncItem(env, it).catch(() => {}));
+      }
+    }
+    return J({ ok:true });
+  }
+
+  const hid = String(body.hid||''), uid = await member(env, req, hid);
+  if (path === '/link-token'){
+    let access_token;
+    if (body.item){ const it = await getDoc(env, `plaidItems/${body.item}`); if (!it || it.hid !== hid) throw new Fail('Bank not found', 404); access_token = it.access_token; }
+    const j = await plaid(env, '/link/token/create', { client_name:'Family Hub', language:'en', country_codes:['CA'], user:{ client_user_id:uid },
+      webhook:`${url.origin}/webhook`, ...(access_token ? { access_token } : { products:['transactions'], transactions:{ days_requested:180 } }) });
+    return J({ link_token:j.link_token });
+  }
+  if (path === '/exchange'){
+    if (!/^public-/.test(body.public_token||'')) throw new Fail('Missing bank token');
+    const j = await plaid(env, '/item/public_token/exchange', { public_token:body.public_token });
+    const institution = String(body.institution||'Bank').slice(0,60);
+    await commit(env, [setW(env, `plaidItems/${j.item_id}`, { hid, uid, access_token:j.access_token, cursor:'', institution, at:Date.now() }),
+      setW(env, `households/${hid}/banks/${j.item_id}`, { institution, by:uid, at:Date.now(), status:'syncing', lastSync:0, accounts:[] })]);
+    const r = await syncAll(env, [{ id:j.item_id, hid, access_token:j.access_token, cursor:'', institution }]);
+    return J({ ok:true, ...r });
+  }
+  if (path === '/sync') return J({ ok:true, ...(await syncAll(env, await itemsOf(env, hid))) });
+  if (path === '/relinked'){ const it = await getDoc(env, `plaidItems/${body.item}`); if (!it || it.hid !== hid) throw new Fail('Bank not found', 404); return J({ ok:true, ...(await syncAll(env, [it])) }); }
+  if (path === '/remove'){
+    const it = await getDoc(env, `plaidItems/${body.item}`); if (!it || it.hid !== hid) throw new Fail('Bank not found', 404);
+    await plaid(env, '/item/remove', { access_token:it.access_token }).catch(() => {});
+    await commit(env, [delW(env, `plaidItems/${it.id}`), delW(env, `households/${hid}/banks/${it.id}`)]);
+    return J({ ok:true });
+  }
+  throw new Fail('Not found', 404);
+}
+
+export default {
+  async fetch(req, env, ctx){
+    try { return await handle(req, env, ctx); }
+    catch (e){ return J({ error:e.message || 'Something went wrong' }, e.status || 500); }
+  },
+  async scheduled(event, env, ctx){
+    const items = await runQuery(env, '', { from:[{ collectionId:'plaidItems' }] });
+    ctx.waitUntil(syncAll(env, items));
+  },
+};
