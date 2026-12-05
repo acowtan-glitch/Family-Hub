@@ -143,3 +143,29 @@ export function leaks({ txns, bills, today }) {
   const generic = spend.filter(isGeneric), unnamed = { n: generic.length, total: r2(generic.reduce((a, t) => a + (+t.amount || 0), 0)) };
   return { habits, overlaps, subsTotal, subsCount: subs.length, fees, rising, unnamed };
 }
+
+// ---------- weekly check-in ----------
+// The last 7 days (today included) against the usual week from up to 8 weeks before.
+export function weekSummary({ txns, today }) {
+  const from = addDays(today, -6), real = txns.filter(t => !isTransferish(t) && t.date && t.date <= today);
+  const wk = real.filter(t => t.date >= from), sum = xs => r2(xs.reduce((a, t) => a + (+t.amount || 0), 0));
+  const out = wk.filter(t => t.kind !== 'income'), cats = {};
+  for (const t of out) cats[t.category || 'Other'] = (cats[t.category || 'Other'] || 0) + (+t.amount || 0);
+  const first = real.reduce((m, t) => t.date < m ? t.date : m, today), weeks = Math.min(8, Math.floor(dayDiff(first, from) / 7));
+  let usual = weeks >= 2 ? r2(sum(real.filter(t => t.kind !== 'income' && t.date >= addDays(from, -7 * weeks) && t.date < from)) / weeks) : null;
+  if (!(usual > 0)) usual = null;
+  return { from, in: sum(wk.filter(t => t.kind === 'income')), out: sum(out), usual,
+    top: Object.entries(cats).map(([c, v]) => ({ category: c, total: r2(v) })).sort((a, b) => b.total - a.total).slice(0, 3),
+    unnamed: out.filter(isGeneric).length };
+}
+
+// ---------- goals ----------
+// How much per payday to reach a goal by its date, or when it's reached at a given amount per payday.
+export function goalPace({ target, have, by, repeat = 'weekly', per = 0, today }) {
+  const left = Math.max(0, r2((+target || 0) - (+have || 0))), step = { weekly: 7, biweekly: 14, monthly: 30.44 }[repeat] || 7;
+  if (!left) return { left, done: true };
+  const out = { left, done: false };
+  if (by && by > today) { const n = Math.max(1, Math.floor(dayDiff(today, by) / step)); out.perPay = Math.ceil(left / n); out.pays = n; }
+  if (per > 0) { const n = Math.ceil(left / per); out.at = addDays(today, Math.round(n * step)); out.paysAt = n; }
+  return out;
+}
