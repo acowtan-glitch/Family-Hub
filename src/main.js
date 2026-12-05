@@ -6,7 +6,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { firebaseConfig as builtInConfig } from './firebase-config.js';
-import { ALL_CATS, BILL_CATS, CANON, CATS, INC_CATS, RULES_TABLE, WS_TRANSFER, addDays, addMonths, canonName, cleanDesc, dayDiff, nextDue, pad, payeeKey, pd, ruleCategory, ruleClassify, titleCase, today, ymd } from './shared.js';
+import { parseQuick, ALL_CATS, BILL_CATS, CANON, CATS, INC_CATS, RULES_TABLE, WS_TRANSFER, addDays, addMonths, canonName, cleanDesc, dayDiff, nextDue, pad, payeeKey, pd, ruleCategory, ruleClassify, titleCase, today, ymd } from './shared.js';
 
 const REPO = 'acowtan-glitch/Family-Hub';
 const APK_URL = `https://github.com/${REPO}/releases/latest/download/FamilyHub.apk`;
@@ -30,7 +30,7 @@ const ls = { get(k,d){ try{ const v = localStorage.getItem(k); return v===null?d
 const S = { bills:[], txns:[], items:[], events:[], tasks:[], statements:[], banks:[], home:{} };
 const COLLS = ['bills','txns','items','events','tasks','statements','banks'];
 let fb = null, auth = null, fs = null, me = null, hid = null, unsubs = [], aiKey = '', ai = null;
-let tab = 'today', pSeg = 'list', mOff = 0, busy = false, lastDel = null, brief = (ls.get('fh-brief',{})[today()] || '');
+let tab = 'today', pSeg = 'list', mOff = 0, busy = false, undoFn = null, brief = (ls.get('fh-brief',{})[today()] || '');
 let chat = { system:null, messages:[], view:[] }, update = null;
 
 const nm = id => id==='both' ? 'Both' : ((S.home.names||{})[id] || 'Someone').split(' ')[0];
@@ -97,7 +97,7 @@ function dedupeBills(){
   S.bills = S.bills.filter(b => !extra.includes(b.id)); extra.forEach(id => w('bills', id, null));
   for (const b of seen.values()){ const n = canonName(b.name); if (n && n!==b.name && !extra.includes(b.id)) { const { id, ...body } = b; put('bills', id, { ...body, name:n }); } }
 }
-function del(coll,id){ const r = S[coll].find(x => x.id===id); if(!r) return; lastDel = { coll, r }; S[coll] = S[coll].filter(x => x.id!==id); render(); w(coll,id,null); toast('Deleted',true); }
+function del(coll,id){ const r = S[coll].find(x => x.id===id); if(!r) return; undoFn = () => put(coll, r.id, r); S[coll] = S[coll].filter(x => x.id!==id); render(); w(coll,id,null); toast('Deleted',true); }
 function saveHome(patch){ S.home = { ...S.home, ...patch }; render(); return updateDoc(doc(fs,'households',hid), patch).catch(() => toast('Could not save settings.')); }
 
 // ---------- derived ----------
@@ -132,7 +132,7 @@ function mountShell(){
   <input type="file" id="receipt" accept="image/*" hidden>
   <input type="file" id="stmtFile" accept="application/pdf,.pdf,text/csv,.csv,text/plain" multiple hidden>`;
   $('sheetBg').addEventListener('click', e => { if (e.target.id==='sheetBg') closeSheet(); });
-  $('toastU').onclick = () => { if (lastDel){ const { coll, r } = lastDel; put(coll, r.id, r); lastDel = null; } $('toast').classList.remove('on'); };
+  $('toastU').onclick = () => { if (undoFn){ undoFn(); undoFn = null; } $('toast').classList.remove('on'); };
   $('receipt').addEventListener('change', onReceipt);
   $('stmtFile').addEventListener('change', onStatement);
 }
@@ -149,7 +149,7 @@ function itemRow(x){
 }
 function billRow(b){ const n = dayDiff(today(),b.due); return `<div class="row"><span class="main" data-act="edit" data-c="bills" data-id="${esc(b.id)}" role="button" tabindex="0"><span class="t">${esc(b.name)}</span><span class="m">${n<0?'Overdue · ':''}${esc(dayLabel(b.due))} · ${esc(b.repeat||'once')}${b.autopay?' · autopay':''}</span></span><span class="amt">${fmt(b.amount)}</span><button class="btn sm ghost" data-act="pay" data-id="${esc(b.id)}">Paid</button></div>`; }
 const noAI = () => !aiKey;
-const aiHint = () => noAI() ? '<p class="muted" style="margin:6px 4px 14px">Add your AI key in Settings (gear icon) to turn on the assistant, briefings and receipt scanning.</p>' : '<p class="muted" style="margin:6px 4px 14px">AI files it in the right place: bills, spending, groceries, events or to-dos.</p>';
+const aiHint = () => noAI() ? '<p class="muted" style="margin:6px 4px 14px">Type it like the examples and it lands in the right place: spending, money in, bills, groceries, plans or to-dos. Add an AI key in Settings for anything trickier, plus briefings and receipt scanning.</p>' : '<p class="muted" style="margin:6px 4px 14px">AI files it in the right place: bills, spending, groceries, events or to-dos.</p>';
 
 function vToday(){
   const h = new Date().getHours(), g = h<12?'Good morning':h<18?'Good afternoon':'Good evening';
@@ -157,7 +157,8 @@ function vToday(){
   const wk = openBills().filter(b => dayDiff(today(),b.due)<=7); const ag = agenda(today(),1)[today()], late = S.tasks.filter(t => !t.done && t.due && t.due<today());
   return `${update?`<a class="update" href="${esc(APK_URL)}">Update available — tap to download version ${esc(update)}</a>`:''}
   <h2 style="margin-top:4px">${g}, ${esc(nm(me.uid))}</h2>
-  <form class="ask" data-form="quick"><input id="quick" placeholder="Tell the hub anything: “dentist Thu 3pm”, “out of milk”" autocomplete="off" aria-label="Tell the hub"><button class="btn sm" ${noAI()?'disabled':''}>Add</button></form>${aiHint()}
+  <form class="ask" data-form="quick"><input id="quick" placeholder="Tell the hub anything: “dentist Thu 3pm”, “out of milk”" autocomplete="off" aria-label="Tell the hub"><button class="btn sm">Add</button></form>
+  <div class="chips" style="margin-top:12px">${['spent $42 groceries','dentist Thu 3pm','milk and eggs','got paid $1500','rent $1800 due the 1st','todo call the bank'].map(q => `<button type="button" data-act="qchip">${esc(q)}</button>`).join('')}</div>${aiHint()}
   <div class="grid">
    <div class="stat"><span>Spent this month</span><b>${fmt0(m.out)}</b><span>${bud?`of ${fmt0(bud)} budget`:'No budget set'}</span></div>
    <div class="stat"><span>Bills next 7 days</span><b>${fmt0(wk.reduce((a,b)=>a+(+b.amount||0),0))}</b><span>${wk.length} bill${wk.length===1?'':'s'}</span></div>
@@ -288,7 +289,7 @@ document.addEventListener('click', e => {
     addLow:()=>{ lowItems().filter(i => !i.onList).forEach(i => put('items', i.id, { ...i, onList:true })); toast('Running-low items added'); },
     mprev:()=>{ mOff--; render(); }, mnext:()=>{ mOff = Math.min(0,mOff+1); render(); },
     budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), stmt:()=>$('stmtFile').click(), bank:()=>connectBank(), banksync:()=>bankSync(true), relink:()=>connectBank(id), unbank:()=>removeBank(id), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
-    chip:()=>askAI(t.textContent), newchat:()=>{ chat = { system:null, messages:[], view:[] }; render(); },
+    chip:()=>askAI(t.textContent), qchip:()=>quick(t.textContent), newchat:()=>{ chat = { system:null, messages:[], view:[] }; render(); },
     copy:()=>copy(hid), copyapk:()=>copy(APK_URL), signout:()=>{ closeSheet(); signOut(auth); }
   }[a];
   if (act) act();
@@ -393,8 +394,33 @@ function aiErr(e){
   return 'The assistant could not answer just now.';
 }
 const dataMsg = text => `Current household data (JSON):\n${ctx()}\n\n${text}`;
+// Without an AI key, the built-in reader handles the common cases.
+function quickLocal(text){
+  const acts = parseQuick(text);
+  if (!acts.length){ toast(noAI() ? 'Not sure where that goes. Try “spent $20 gas”, “dentist Thu 3pm” or “milk and eggs”.' : ''); return false; }
+  const undo = [], said = [];
+  for (const { coll, data } of acts){
+    let old = null;
+    if (coll==='items') old = S.items.find(i => String(i.name).toLowerCase()===data.name.toLowerCase());
+    if (coll==='bills') old = S.bills.find(b => payeeKey(b.name)===payeeKey(data.name) || payeeKey(b.name).startsWith(payeeKey(data.name)) && payeeKey(data.name).length > 3);
+    if (old){
+      const before = { ...old };
+      put(coll, old.id, coll==='items' ? { ...old, onList:true, ...(data.out ? { qty:0 } : {}) } : { ...old, amount:data.amount, due:data.due, repeat:data.repeat });
+      undo.push(() => put(coll, before.id, before));
+    } else {
+      const id = newId(); put(coll, id, clean(coll, data, SPEC[coll].def ? SPEC[coll].def() : {})); undo.push(() => del2(coll, id));
+    }
+    said.push(coll==='txns' ? `${data.kind==='income'?'Money in':'Spent'} ${fmt(data.amount)} · ${data.category}` : coll==='bills' ? `${data.type==='subscription'?'Subscription':'Bill'}: ${data.name} ${fmt(data.amount)} ${data.repeat}, next ${short(data.due)}`
+      : coll==='items' ? `${data.name} on the shopping list` : coll==='events' ? `${data.title} · ${dayLabel(data.date)}${data.time?' '+t12(data.time):''}` : `To-do: ${data.title}`);
+  }
+  undoFn = () => undo.forEach(f => f());
+  toast(acts.length > 2 ? `Added ${acts.length} things: ${acts.map(a => a.data.name || a.data.title || a.data.note).join(', ')}` : said.join(' · '), true);
+  return true;
+}
+function del2(coll, id){ S[coll] = S[coll].filter(x => x.id!==id); render(); w(coll, id, null); }
 async function quick(text){
-  if (!ai) return; toast('Working on it…');
+  if (!ai) return quickLocal(text);
+  toast('Working on it…');
   try { const out = await converse(RULES(), [{ role:'user', content:dataMsg(`The user typed this into the quick-add bar. File it using the tools, then reply in one short line.\n\n${text}`) }]); toast(out.slice(0,180)); }
   catch (e){ toast(aiErr(e)); }
 }

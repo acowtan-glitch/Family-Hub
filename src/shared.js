@@ -69,3 +69,90 @@ export const CANON = [
 export const canonName = s => { const d = String(s||'').toLowerCase(); for (const [re, n] of CANON) if (re.test(d)) return n; return null; };
 export const payeeKey = s => (canonName(s) || String(s||'')).toLowerCase().replace(/[^a-z]+/g, '');
 export const BILL_CATS = ['Housing','Insurance','Debt & loans','Utilities'];
+
+// ---------- Quick-add without AI ----------
+// Understands short notes like "spent $42 groceries", "rent $1800 due the 1st", "dentist Thu 3pm",
+// "milk and eggs", "out of coffee", "got paid $1500", "todo call the bank". Returns [{ coll, data }] or [].
+const WD = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
+const MON = ['january','february','march','april','may','june','july','august','september','october','november','december'];
+const wdRe = '(sun|mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?)(?:day)?';
+const monRe = '(jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\\.?';
+function takeWhen(s, now){
+  let date = null, time = null; const base = ymd(now);
+  const cut = re => { const m = s.match(re); if (m) s = (s.slice(0, m.index) + ' ' + s.slice(m.index + m[0].length)).replace(/\s+/g,' ').trim(); return m; };
+  let m;
+  if ((m = cut(/\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)/i))){ let h = +m[1] % 12; if (/p/i.test(m[3])) h += 12; time = `${pad(h)}:${m[2]||'00'}`; }
+  else if ((m = cut(/\b(?:at\s+)?([01]?\d|2[0-3]):([0-5]\d)\b/))) time = `${pad(+m[1])}:${m[2]}`;
+  else if ((m = cut(/\bat\s+(noon|midnight)\b/i))) time = m[1].toLowerCase()==='noon' ? '12:00' : '00:00';
+  else if ((m = cut(/\bat\s+(\d{1,2})\b(?!\s*(?:\$|dollars?))/i))){ let h = +m[1]; if (h >= 1 && h <= 7) h += 12; time = `${pad(h)}:00`; }
+  if ((m = cut(/\b(today|tonight)\b/i))){ date = base; if (!time && /night/i.test(m[1])) time = '19:00'; }
+  else if ((m = cut(/\btomorrow\b/i))) date = addDays(base, 1);
+  else if ((m = cut(/\byesterday\b/i))) date = addDays(base, -1);
+  else if ((m = cut(new RegExp(`\\b(?:on\\s+|this\\s+|next\\s+)?${wdRe}\\b`, 'i')))){
+    const want = WD.findIndex(d => d.startsWith(m[1].toLowerCase().slice(0,3)));
+    date = addDays(base, (want - now.getDay() + 7) % 7 || 7);
+  }
+  else if ((m = cut(new RegExp(`\\b(?:on\\s+)?${monRe}\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b`, 'i'))) || (m = cut(new RegExp(`\\b(?:on\\s+)?(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?${monRe}`, 'i')))){
+    const word = isNaN(+m[1]) ? m[1] : m[2], day = isNaN(+m[1]) ? +m[2] : +m[1];
+    const mi = MON.findIndex(x => x.startsWith(word.toLowerCase().slice(0,3)));
+    let d = new Date(now.getFullYear(), mi, day); if (ymd(d) < base) d = new Date(now.getFullYear()+1, mi, day); date = ymd(d);
+  }
+  else if ((m = cut(/\b(?:on\s+)?the\s+(\d{1,2})(?:st|nd|rd|th)\b/i)) || (m = cut(/\bon\s+(\d{1,2})(?:st|nd|rd|th)\b/i))){
+    const day = +m[1]; let d = new Date(now.getFullYear(), now.getMonth(), day); if (ymd(d) < base) d = new Date(now.getFullYear(), now.getMonth()+1, day); date = ymd(d);
+  }
+  return { rest:s, date, time };
+}
+function takeAmount(s, bareOk){
+  let m = s.match(/(?:\$\s?(\d[\d,]*(?:\.\d{1,2})?))|(?:\b(\d[\d,]*(?:\.\d{1,2})?)\s*(?:\$|dollars?|bucks)\b)/i);
+  if (!m && bareOk) m = s.match(/\b(\d[\d,]*(?:\.\d{1,2})?)\b/);
+  if (!m) return null;
+  const v = parseFloat(String(m[1] || m[2]).replace(/,/g, ''));
+  if (!(v > 0) || v > 1e6) return null;
+  return { value:Math.round(v*100)/100, rest:(s.slice(0, m.index) + ' ' + s.slice(m.index + m[0].length)).replace(/\s+/g,' ').trim() };
+}
+const tidy = s => s.replace(/^(?:i\s+|we\s+)?(?:spent|paid|bought|got|for|on|at|a|an|the)\s+/i, '').replace(/\s+(?:for|on|at)$/i, '').replace(/^[\s,.:;-]+|[\s,.:;-]+$/g, '').trim();
+const cap1 = s => s ? s[0].toUpperCase() + s.slice(1) : s;
+const nameCase = s => !s || /[A-Z]/.test(s) ? cap1(s) : titleCase(s.toLowerCase()).replace(/ (And|Of|At|From|To|The|For|With|A|An) /g, w => w.toLowerCase());
+const QUICK_CATS = [['Groceries', /grocer|food basics|no ?frills|walmart|costco|sobeys|freshco|zehrs|metro\b/], ['Transport', /\bgas\b|fuel|uber|taxi|parking|bus|go train|presto|oil change|car wash/],
+  ['Dining', /lunch|dinner|breakfast|coffee|takeout|take-out|pizza|restaurant|tim(mies| hortons)|mcdonald|starbucks/], ['Kids', /kids?|daycare|school|diapers|toys/],
+  ['Health', /pharmacy|medicine|doctor|dentist|vitamins|prescription/], ['Entertainment', /movie|game|concert|netflix|vape|cannabis/], ['Housing', /\brent\b|mortgage/], ['Debt & loans', /car payment|loan|credit card|visa|amex|mastercard/], ['Insurance', /insurance/], ['Utilities', /hydro|phone bill|internet|water bill|electric/]];
+export function parseQuick(input, now = new Date()){
+  let s = String(input||'').trim().replace(/\s+/g, ' '); if (!s) return [];
+  const low = s.toLowerCase();
+  // To-dos
+  let m = s.match(/^(?:to-?do|todo|remind me to|remember to|need to|don'?t forget to)\s*:?\s+(.+)/i);
+  if (m){ const w = takeWhen(m[1], now); return [{ coll:'tasks', data:{ title:cap1(tidy(w.rest) || w.rest), who:'both', due:w.date || '', repeat:'none' } }]; }
+  // Groceries: "out of milk", "need eggs", "buy bread and butter", "milk, eggs and bread"
+  m = s.match(/^(?:we(?:'re| are)?\s+)?(?:out of|need|buy|get|pick up|running low on|low on|almost out of)\s+(.+)/i);
+  const listLike = !/\d/.test(s) && /^[a-z' -]+(?:(?:,\s*|\s+(?:and|&)\s+)[a-z' -]+)+$/i.test(s) && s.split(/,|\band\b|&/).every(x => x.trim().split(' ').length <= 3);
+  if ((m && !/\$|\d{2,}/.test(m[1])) || listLike){
+    const lowFlag = !!m && /out of|low on/i.test(m[0]);
+    return (m ? m[1] : s).split(/,\s*|\s+(?:and|&)\s+/).map(x => tidy(x.replace(/^(some|more)\s+/i,''))).filter(Boolean).slice(0, 20)
+      .map(name => ({ coll:'items', data:{ name:cap1(name), qty:0, low:1, location:'Pantry', onList:true, out:lowFlag } }));
+  }
+  const w = takeWhen(s, now);
+  const moneyWord = /\b(spent|spend|paid|pay|bought|cost|bill|due|owe|got paid|received|income|refund|paycheque|paycheck|deposit)\b/i.test(low);
+  const amt = takeAmount(w.rest, moneyWord);
+  if (amt){
+    const rest = amt.rest;
+    // Money in
+    if (/\b(got paid|paid me|received|income|refund|paycheque|paycheck|deposit|e-?transfer from|sold)\b/i.test(low)){
+      const category = /refund|return/i.test(low) ? 'Refunds' : /paycheque|paycheck|got paid|salary|wages/i.test(low) ? 'Paycheque' : /sold|side|cash job|kijiji|marketplace/i.test(low) ? 'Side income' : 'Gifts & other income';
+      return [{ coll:'txns', data:{ kind:'income', amount:amt.value, category, note:nameCase(tidy(rest.replace(/\b(got paid|paid me|received|income|deposit)\b/ig, '')) || category), date:w.date || ymd(now) } }];
+    }
+    // Bills: "rent $1800 due the 1st", "netflix $17 monthly", "phone bill $90 every month"
+    if (/\b(due|bill|monthly|every (?:month|week|2 weeks|two weeks|other week)|biweekly|weekly|yearly|annually|subscription)\b/i.test(low)){
+      const repeat = /every (?:2|two|other) weeks?|biweekly|bi-weekly/i.test(low) ? 'biweekly' : /weekly|every week/i.test(low) ? 'weekly' : /yearly|annual|every year/i.test(low) ? 'yearly' : /\bonce\b|one-?time/i.test(low) ? 'none' : 'monthly';
+      const name = nameCase(tidy(rest.replace(/\b(due|bill|monthly|every (?:month|week|2 weeks|two weeks|other week|year)|biweekly|bi-weekly|weekly|yearly|annually|subscription|is|on|of|my|our)\b/ig, ' ').replace(/\s+/g,' '))) || 'Bill';
+      const sub = ruleCategory(name.toLowerCase()).category === 'Subscriptions' || /subscription/i.test(low);
+      return [{ coll:'bills', data:{ name:canonName(name) || name, type:sub ? 'subscription' : 'bill', amount:amt.value, due:w.date || ymd(now), repeat, category:sub ? 'Subscriptions' : ((QUICK_CATS.find(([, re]) => re.test(name.toLowerCase())) || [])[0] || ruleCategory(name.toLowerCase()).category), autopay:false } }];
+    }
+    // Spending
+    const note = nameCase(tidy(rest)) || 'Purchase', l = note.toLowerCase();
+    let category = (QUICK_CATS.find(([, re]) => re.test(l)) || [])[0] || ruleCategory(l).category;
+    return [{ coll:'txns', data:{ kind:'expense', amount:amt.value, category, note:canonName(note) || note, date:w.date || ymd(now) } }];
+  }
+  // Plans: anything with a day or time
+  if (w.date || w.time){ const title = cap1(tidy(w.rest)) || 'Plan'; return [{ coll:'events', data:{ title, date:w.date || ymd(now), time:w.time || '', who:'both', repeat:'none', notes:'' } }]; }
+  return [];
+}
