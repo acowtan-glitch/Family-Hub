@@ -94,12 +94,12 @@ function toTxn(t, accounts){
 
 // Pull everything new for one connected bank and write it into the hub.
 async function syncItem(env, item){
-  const { hid } = item; let cursor = item.cursor || '', added = [], modified = [], removed = [], accounts = {};
+  const { hid } = item, start = item.v === 2 ? (item.cursor || '') : ''; let cursor = start, added = [], modified = [], removed = [], accounts = {};
   for (let n = 0; n < 50; n++){
     let j;
     try { j = await plaid(env, '/transactions/sync', { access_token:item.access_token, cursor:cursor || undefined, count:500, options:{ include_personal_finance_category:true } }); }
     catch (e){
-      if (e.code === 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION'){ cursor = item.cursor || ''; added = []; modified = []; removed = []; continue; }
+      if (e.code === 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION'){ cursor = start; added = []; modified = []; removed = []; continue; }
       if (/ITEM_LOGIN_REQUIRED|PENDING_EXPIRATION|ACCESS_NOT_GRANTED|ITEM_NOT_FOUND/.test(e.code||'')) await commit(env, [mergeW(env, `households/${hid}/banks/${item.id}`, { status:'relink', error:e.message })]);
       throw e;
     }
@@ -144,7 +144,7 @@ async function syncItem(env, item){
   }
   for (const r of removed) writes.push(delW(env, tpath(r.transaction_id)));
   writes.push(...billWrites.values());
-  writes.push(mergeW(env, `plaidItems/${item.id}`, { cursor }));
+  writes.push(mergeW(env, `plaidItems/${item.id}`, { cursor, v:2 }));
   writes.push(mergeW(env, `households/${hid}/banks/${item.id}`, { status:'ok', error:'', lastSync:Date.now(), accounts:Object.values(accounts) }));
   await commit(env, writes);
   return { added:count, removed:removed.length, billsPaid:billWrites.size };
