@@ -6,6 +6,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { firebaseConfig as builtInConfig } from './firebase-config.js';
+import { forecast, debtPlan, debtNow, leaks, PER_MONTH } from './plan.js';
 import { parseQuick, ALL_CATS, BILL_CATS, CANON, CATS, INC_CATS, RULES_TABLE, WS_TRANSFER, addDays, addMonths, canonName, cleanDesc, dayDiff, nextDue, pad, payeeKey, pd, ruleCategory, ruleClassify, titleCase, today, ymd } from './shared.js';
 
 const REPO = 'acowtan-glitch/Family-Hub';
@@ -27,10 +28,10 @@ const newId = () => Date.now().toString(36)+Math.random().toString(36).slice(2,7
 const ls = { get(k,d){ try{ const v = localStorage.getItem(k); return v===null?d:JSON.parse(v); }catch(e){ return d; } }, set(k,v){ try{ localStorage.setItem(k,JSON.stringify(v)); }catch(e){} } };
 
 // ---------- state ----------
-const S = { bills:[], txns:[], items:[], events:[], tasks:[], statements:[], banks:[], home:{} };
-const COLLS = ['bills','txns','items','events','tasks','statements','banks'];
+const S = { bills:[], txns:[], items:[], events:[], tasks:[], statements:[], banks:[], debts:[], home:{} };
+const COLLS = ['bills','txns','items','events','tasks','statements','banks','debts'];
 let fb = null, auth = null, fs = null, me = null, hid = null, unsubs = [], aiKey = '', ai = null;
-let tab = 'today', pSeg = 'list', mOff = 0, busy = false, undoFn = null, brief = (ls.get('fh-brief',{})[today()] || '');
+let tab = 'today', pSeg = 'list', mSeg = 'month', debtBill = null, mOff = 0, busy = false, undoFn = null, brief = (ls.get('fh-brief',{})[today()] || '');
 let chat = { system:null, messages:[], view:[] }, update = null;
 
 const nm = id => id==='both' ? 'Both' : ((S.home.names||{})[id] || 'Someone').split(' ')[0];
@@ -41,6 +42,7 @@ const SPEC = {
   txns:{label:'Transaction',f:[['kind','Type','select',()=>[['expense','Money out'],['income','Money in']]],['amount','Amount ($)','number'],['category','Category','select',()=>ALL_CATS],['note','Note','text'],['date','Date','date']],def:()=>({kind:'expense',date:today(),category:'Groceries'})},
   items:{label:'Pantry item',f:[['name','Item','text'],['qty','How many we have','number'],['unit','Unit (optional)','text'],['low','Restock when at or below','number'],['location','Where','select',()=>LOCS],['expires','Best before (optional)','date'],['onList','On the shopping list','check']],def:()=>({qty:1,low:0,location:'Pantry'})},
   events:{label:'Event',f:[['title','What','text'],['date','Date','date'],['time','Time (blank = all day)','time'],['who','Who','select',whoOpts],['repeat','Repeats','select',()=>['none','weekly']],['notes','Notes','text']],def:()=>({date:today(),who:'both',repeat:'none'})},
+  debts:{label:'Debt',f:[['name','Name','text'],['balance','Balance owing ($)','number'],['apr','Interest rate (% per year)','number'],['payment','Payment ($)','number'],['repeat','Payment every','select',()=>[['weekly','Week'],['biweekly','2 weeks'],['monthly','Month']]],['asOf','Balance as of','date']],def:()=>({repeat:'monthly',asOf:today()})},
   tasks:{label:'To-do',f:[['title','What needs doing','text'],['who','Who','select',whoOpts],['due','Due (optional)','date'],['repeat','Repeats','select',()=>['none','daily','weekly','monthly']]],def:()=>({who:'both',repeat:'none'})}
 };
 const optList = o => o().map(x => Array.isArray(x) ? x : [x,x]);
@@ -151,6 +153,11 @@ function billRow(b){ const n = dayDiff(today(),b.due); return `<div class="row">
 const noAI = () => !aiKey;
 const aiHint = () => noAI() ? '<p class="muted" style="margin:6px 4px 14px">Type it like the examples and it lands in the right place: spending, money in, bills, groceries, plans or to-dos. Add an AI key in Settings for anything trickier, plus briefings and receipt scanning.</p>' : '<p class="muted" style="margin:6px 4px 14px">AI files it in the right place: bills, spending, groceries, events or to-dos.</p>';
 
+function todayForecast(){
+  const c = cashNow(); if (!c) return '';
+  const f = forecast({ start:c.amount, bills:S.bills, txns:S.txns, today:today() });
+  return `<button class="row card" data-act="goplan" data-v="forecast" style="margin-bottom:12px;${f.short?'border-color:var(--warn)':''}"><span class="main"><span class="t">${f.short?`<span style="color:var(--warn)">⚠ Money runs short ${esc(dayLabel(f.short))}</span>`:'Next 30 days look covered'}</span><span class="m">Cash ${esc(fmt0(c.amount))} now · lowest ${esc(fmt0(f.low.bal))} on ${esc(short(f.low.date))}</span></span><span class="tag">Forecast</span></button>`;
+}
 function vToday(){
   const h = new Date().getHours(), g = h<12?'Good morning':h<18?'Good afternoon':'Good evening';
   const m = month(ym0()), bud = Object.values(S.home.budget||{}).reduce((a,b)=>a+(+b||0),0);
@@ -159,6 +166,7 @@ function vToday(){
   <h2 style="margin-top:4px">${g}, ${esc(nm(me.uid))}</h2>
   <form class="ask" data-form="quick"><input id="quick" placeholder="Tell the hub anything: “dentist Thu 3pm”, “out of milk”" autocomplete="off" aria-label="Tell the hub"><button class="btn sm">Add</button></form>
   <div class="chips" style="margin-top:12px">${['spent $42 groceries','dentist Thu 3pm','milk and eggs','got paid $1500','rent $1800 due the 1st','todo call the bank'].map(q => `<button type="button" data-act="qchip">${esc(q)}</button>`).join('')}</div>${aiHint()}
+  ${todayForecast()}
   <div class="grid">
    <div class="stat"><span>Spent this month</span><b>${fmt0(m.out)}</b><span>${bud?`of ${fmt0(bud)} budget`:'No budget set'}</span></div>
    <div class="stat"><span>Bills next 7 days</span><b>${fmt0(wk.reduce((a,b)=>a+(+b.amount||0),0))}</b><span>${wk.length} bill${wk.length===1?'':'s'}</span></div>
@@ -172,7 +180,12 @@ function vToday(){
   ${wk.length?`<h2>Bills due soon</h2><div class="list">${wk.map(billRow).join('')}</div>`:''}
   ${expiring().length?`<h2>Use it up</h2><div class="list">${expiring().map(i => row(`<span class="main"><span class="t">${esc(i.name)}</span><span class="m">${esc(i.location||'')}</span></span><span class="tag warn">${dayDiff(today(),i.expires)<0?'Expired':'By '+esc(short(i.expires))}</span>`, `data-act="edit" data-c="items" data-id="${esc(i.id)}"`)).join('')}</div>`:''}`;
 }
+const segBar = () => `<div class="seg" style="margin-top:4px">${[['month','Month'],['forecast','Forecast'],['debt','Payoff'],['leaks','Leaks']].map(([v,l]) => `<button class="${mSeg===v?'on':''}" data-act="mseg" data-v="${v}">${l}</button>`).join('')}</div>`;
 function vMoney(){
+  if (mSeg !== 'month') return segBar() + ({ forecast:vForecast, debt:vDebt, leaks:vLeaks }[mSeg])();
+  return segBar() + vMonth();
+}
+function vMonth(){
   const key = ym(), m = month(key), bud = S.home.budget||{}; const label = pd(key+'-01').toLocaleDateString('en-CA',{month:'long',year:'numeric'});
   const cats = [...new Set([...Object.keys(bud).filter(k => +bud[k]>0), ...Object.keys(m.by)])];
   const budTotal = Object.values(bud).reduce((a,b)=>a+(+b||0),0);
@@ -249,6 +262,98 @@ function openForm(coll,id){
   ${coll==='txns' && rec.source==='bank' ? bankInfo(rec) : ''}
   <div class="acts" style="justify-content:space-between;margin-top:16px"><span>${id?'<button type="button" class="btn ghost" data-act="del" style="color:var(--warn)">Delete</button>':''}</span><span class="acts" style="margin:0"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn">Save</button></span></div></form>`);
 }
+// ---------- planning views ----------
+function cashNow(){
+  const skip = new Set(S.home.fcSkip||[]), accts = [];
+  for (const b of S.banks) for (const a of (b.balances||[])) if (a.type==='depository' || /cash|chequing|checking|savings/i.test(a.subtype||'')) accts.push({ ...a, on:!skip.has(a.name) });
+  if (accts.length) return { amount:Math.round(accts.filter(a => a.on).reduce((s,a) => s + (+(a.available ?? a.current) || 0), 0)*100)/100, accts, from:'bank' };
+  return S.home.cash ? { amount:+S.home.cash.amount||0, accts:[], from:'manual', at:S.home.cash.at } : null;
+}
+function fcChart(f){
+  const pts = f.series, W = 340, H = 150, L = 4, R = 4, T = 14, B = 22;
+  const vals = pts.map(p => p.bal), lo = Math.min(0, ...vals), hi = Math.max(0, ...vals), span = (hi - lo) || 1;
+  const x = i => L + i*(W-L-R)/(pts.length-1), y = v => T + (hi - v)*(H-T-B)/span;
+  const line = pts.map((p,i) => `${i?'L':'M'}${x(i).toFixed(1)},${y(p.bal).toFixed(1)}`).join('');
+  const li = pts.findIndex(p => p.date===f.low.date);
+  return `<div class="card" style="padding:12px 12px 8px"><div id="fcTip" class="muted" style="min-height:20px;font-size:14px;margin:0 2px 4px">Tap the line to see any day.</div>
+  <svg id="fcChart" viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;touch-action:pan-y" role="img" aria-label="Projected cash for the next 30 days, lowest ${esc(fmt(f.low.bal))} on ${esc(short(f.low.date))}">
+   <line x1="${L}" x2="${W-R}" y1="${y(0).toFixed(1)}" y2="${y(0).toFixed(1)}" stroke="var(--line)" stroke-width="1" ${lo<0?'stroke-dasharray="4 4"':''}/>
+   ${lo<0?`<text x="${W-R}" y="${(y(0)-4).toFixed(1)}" text-anchor="end" font-size="10" fill="var(--mute)">$0</text>`:''}
+   <path d="${line}" fill="none" stroke="var(--hi)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+   <circle cx="${x(li).toFixed(1)}" cy="${y(f.low.bal).toFixed(1)}" r="4.5" fill="${f.low.bal<0?'var(--warn)':'var(--hi)'}" stroke="var(--card)" stroke-width="2"/>
+   <line id="fcCross" x1="0" x2="0" y1="${T}" y2="${H-B}" stroke="var(--mute)" stroke-width="1" visibility="hidden"/>
+   <circle id="fcDot" r="4" fill="var(--hi)" stroke="var(--card)" stroke-width="2" visibility="hidden"/>
+   <text x="${L}" y="${H-6}" font-size="10" fill="var(--mute)">Today</text><text x="${(W/2).toFixed(0)}" y="${H-6}" font-size="10" fill="var(--mute)" text-anchor="middle">${esc(short(pts[15].date))}</text><text x="${W-R}" y="${H-6}" font-size="10" fill="var(--mute)" text-anchor="end">${esc(short(pts.at(-1).date))}</text>
+   <rect id="fcHit" x="0" y="0" width="${W}" height="${H}" fill="transparent"/>
+  </svg></div>`;
+}
+let fcLast = null;
+function fcMove(e){
+  const svg = $('fcChart'); if (!svg || !fcLast) return;
+  const r = svg.getBoundingClientRect(), pts = fcLast.series, W = 340, H = 150, L = 4, R = 4, T = 14, B = 22;
+  const i = Math.max(0, Math.min(pts.length-1, Math.round(((e.clientX - r.left)/r.width*W - L)/((W-L-R)/(pts.length-1)))));
+  const vals = pts.map(p => p.bal), lo = Math.min(0, ...vals), hi = Math.max(0, ...vals), span = (hi - lo) || 1;
+  const cx = L + i*(W-L-R)/(pts.length-1), cy = T + (hi - pts[i].bal)*(H-T-B)/span, p = pts[i];
+  $('fcCross').setAttribute('x1', cx); $('fcCross').setAttribute('x2', cx); $('fcCross').setAttribute('visibility','visible');
+  $('fcDot').setAttribute('cx', cx); $('fcDot').setAttribute('cy', cy); $('fcDot').setAttribute('visibility','visible');
+  $('fcTip').innerHTML = `<b style="color:var(--ink)">${esc(dayLabel(p.date))}: ${esc(fmt(p.bal))}</b>${p.ev.length?' · '+esc(p.ev.map(e => `${e.label} ${e.amount>0?'+':'−'}${fmt(Math.abs(e.amount))}`).join(', ')):''}`;
+}
+document.addEventListener('pointermove', e => { if (e.target.closest?.('#fcChart')) fcMove(e); });
+document.addEventListener('pointerdown', e => { if (e.target.closest?.('#fcChart')) fcMove(e); });
+function vForecast(){
+  const c = cashNow();
+  if (!c) return `<div class="card"><p style="margin:0 0 6px"><b>What will we have over the next 30 days?</b></p><p class="muted" style="margin:0 0 10px">Connect your bank (Money → Month → Bank accounts) and the hub uses your real balance. Or type what's in your account now:</p>
+    <form class="ask" data-form="cash"><input name="cash" inputmode="decimal" placeholder="Current balance, e.g. 850" aria-label="Current balance"><button class="btn sm">Start</button></form></div>`;
+  const f = fcLast = forecast({ start:c.amount, bills:S.bills, txns:S.txns, today:today() }), buf = +(S.home.buffer ?? 100);
+  const status = f.short ? `<div class="card" style="border-color:var(--warn)"><b style="color:var(--warn)">⚠ Money runs short ${esc(dayLabel(f.short))}</b><p class="muted" style="margin:6px 0 0">Lowest point ${esc(fmt(f.low.bal))} on ${esc(short(f.low.date))}. Moving a bill date, pausing a subscription or holding off on extras before then keeps you out of overdraft and away from payday loans.</p></div>`
+    : f.low.bal < buf ? `<div class="card"><b>Tight but OK</b><p class="muted" style="margin:6px 0 0">Lowest point ${esc(fmt(f.low.bal))} on ${esc(short(f.low.date))}.</p></div>`
+    : `<div class="card"><b style="color:var(--ok)">✓ You're covered for the next 30 days</b><p class="muted" style="margin:6px 0 0">Lowest point ${esc(fmt(f.low.bal))} on ${esc(short(f.low.date))}.</p></div>`;
+  return `<div class="grid"><div class="stat"><span>Cash now</span><b>${fmt0(c.amount)}</b><span>${c.from==='bank'?'from your bank':'as of '+esc(short(c.at))}</span></div><div class="stat"><span>In 30 days</span><b style="${f.end<0?'color:var(--warn)':''}">${fmt0(f.end)}</b><span>if things go as usual</span></div></div>
+  ${status}${fcChart(f)}
+  <div class="card"><div class="cat"><div class="l"><span>Paycheques coming</span><span style="color:var(--ok)">+${esc(fmt0(f.incomeTotal))}</span></div></div><div class="cat"><div class="l"><span>Bills & loan payments</span><span>−${esc(fmt0(f.billsTotal))}</span></div></div><div class="cat"><div class="l"><span>Everyday spending (~${esc(fmt0(f.daily))}/day)</span><span>−${esc(fmt0(f.daily*30))}</span></div></div>
+  ${c.accts.length>1?`<p class="muted" style="margin:8px 0 4px">Counting:</p><div class="chips">${c.accts.map(a => `<button type="button" data-act="fcacct" data-v="${esc(a.name)}" style="${a.on?'border-color:var(--hi)':'opacity:.55'}">${a.on?'✓ ':''}${esc(a.name)} ${esc(fmt0(+(a.available ?? a.current)||0))}</button>`).join('')}</div>`:''}
+  ${c.from==='manual'?`<form class="ask" data-form="cash" style="margin-top:8px"><input name="cash" inputmode="decimal" placeholder="Update balance" aria-label="Update balance"><button class="btn sm ghost">Update</button></form>`:''}</div>
+  <h2>Next 30 days</h2><div class="list">${f.events.map(e => `<div class="row"><span class="main"><span class="t">${esc(e.label)}</span><span class="m">${esc(dayLabel(e.date))}${e.late?' · overdue, counted today':''}</span></span><span class="amt" style="${e.amount>0?'color:var(--ok)':''}">${e.amount>0?'+':''}${esc(fmt(e.amount))}</span></div>`).join('') || '<div class="empty">No bills or paycheques found for the next 30 days. Add bills in Money → Month.</div>'}</div>
+  <p class="muted" style="margin:10px 4px">Paycheques are predicted from your past deposits; everyday spending is your average from the last 60 days. Bills come from your Bills list${f.incomes.length?'':', and no regular paycheque was found yet'}.</p>`;
+}
+function vDebt(){
+  const dp = S.home.debtPlan || {}, extra = +dp.extra || 0, method = dp.method || 'avalanche', td = today();
+  const debts = S.debts.map(d => ({ ...d, now:debtNow(d, S.txns, td) }));
+  const linked = new Set(debts.flatMap(d => [payeeKey(d.name), d.billName ? payeeKey(d.billName) : '']));
+  const sugg = openBills().filter(b => b.category==='Debt & loans' && !linked.has(payeeKey(b.name)));
+  const plan = debtPlan(debts, extra, method, td), base = debtPlan(debts, 0, method, td);
+  const total = debts.reduce((a,d) => a + d.now, 0), start = debts.reduce((a,d) => a + Math.max(+d.original||+d.balance||0, d.now), 0);
+  const monthly = debts.filter(d => d.now>0).reduce((a,d) => a + (+d.payment||0)*(PER_MONTH[d.repeat] ?? 1), 0);
+  const mlabel = d => d ? d.toLocaleDateString('en-CA',{month:'long',year:'numeric'}) : 'never at these payments';
+  const head = debts.length ? `<div class="grid"><div class="stat"><span>Owing now</span><b>${fmt0(total)}</b><span>${debts.filter(d=>d.now>0).length} debts</span></div><div class="stat"><span>Debt-free</span><b style="font-size:19px">${esc(plan.date ? plan.date.toLocaleDateString('en-CA',{month:'short',year:'numeric'}) : '—')}</b><span>${plan.months?plan.months+' months':''}</span></div></div>
+    <div class="card"><div class="bar"><i style="width:${start?Math.min(100,(1-total/start)*100):0}%"></i></div><p class="muted" style="margin:8px 0 0">${start?Math.round((1-total/start)*100):0}% paid off since you started tracking. Payments are taken off automatically when the bank sees them.</p></div>` : '';
+  const order = plan.order.length ? `<h2>Pay off in this order</h2><div class="list">${plan.order.map((o,i) => { const d = debts.find(x => x.id===o.id); return `<button class="row" data-act="edit" data-c="debts" data-id="${esc(o.id)}"><span class="main"><span class="t">${i+1}. ${esc(o.name)}</span><span class="m">${esc(fmt(d.now))} at ${esc(d.apr||0)}% · ${o.date?'paid off '+esc(o.date.toLocaleDateString('en-CA',{month:'short',year:'numeric'})):'<b style="color:var(--warn)">payment too small to ever finish</b>'}</span></span><span class="amt">${esc(fmt(d.payment))}<br><small class="muted">${esc({weekly:'weekly',biweekly:'every 2 wks',monthly:'monthly'}[d.repeat]||'')}</small></span></button>`; }).join('')}</div>` : '';
+  const saved = base.interest - plan.interest, faster = (base.months||0) - (plan.months||0);
+  return `${head}
+  ${debts.length?`<div class="card"><p style="margin:0 0 6px"><b>Speed it up</b></p><p class="muted" style="margin:0 0 10px">Every extra dollar goes to one debt at a time. When it's gone, its payment rolls into the next one.</p>
+  <form data-form="debtset"><label class="f"><span>Extra per month on top of minimums ($)</span><input name="extra" type="number" step="any" inputmode="decimal" value="${extra||''}" placeholder="e.g. 100"></label>
+  <label class="f"><span>Order</span><select name="method"><option value="avalanche" ${method==='avalanche'?'selected':''}>Highest interest first (saves the most)</option><option value="snowball" ${method==='snowball'?'selected':''}>Smallest balance first (quick wins)</option></select></label>
+  <div class="acts" style="justify-content:flex-end"><button class="btn sm">Update plan</button></div></form>
+  <p style="margin:6px 0 0">Total interest still to pay: <b>${esc(fmt0(plan.interest))}</b>${extra&&saved>1?`. Your extra ${esc(fmt0(extra))}/mo saves <b style="color:var(--ok)">${esc(fmt0(saved))}</b>${faster>0?` and finishes <b>${faster} month${faster>1?'s':''} sooner</b>`:''}.`:'.'}</p>
+  <p class="muted" style="margin:6px 0 0">Minimum payments: ${esc(fmt0(monthly))}/month.</p></div>`:''}
+  ${order}
+  ${plan.stuck.length?`<div class="card" style="border-color:var(--warn)"><b style="color:var(--warn)">${esc(plan.stuck.join(', '))} won't finish at current payments</b><p class="muted" style="margin:6px 0 0">The interest is as big as the payment. Add an extra amount above, or check the rate and payment.</p></div>`:''}
+  ${sugg.length?`<h2>Loans found in your bills</h2><p class="muted" style="margin:-4px 4px 8px">Add each one with its balance and interest rate (on your loan agreement or the lender's app).</p><div class="chips" style="flex-wrap:wrap">${sugg.map(b => `<button type="button" data-act="adddebt" data-id="${esc(b.id)}">+ ${esc(b.name)}</button>`).join('')}</div>`:''}
+  <div class="acts"><button class="btn sm${debts.length?' ghost':''}" data-act="new" data-c="debts">+ Add a debt</button></div>
+  ${!debts.length?`<div class="card"><p style="margin:0 0 6px"><b>Your road to debt-free</b></p><p class="muted" style="margin:0">Add each loan or card with what you owe and its interest rate. The hub works out the order that costs least, your debt-free date, and how much an extra $50 or $100 a month saves. Payments the bank sees are taken off automatically.</p></div>`:''}
+  <p class="muted" style="margin:10px 4px">Payday loans and high-cost installment loans charge far more than anything else, so they usually go first. If a lender lets you pay early without a fee, every early payment saves interest.</p>`;
+}
+function vLeaks(){
+  const L = leaks({ txns:S.txns, bills:S.bills, today:today() }), cards = [];
+  for (const o of L.overlaps) cards.push(`<div class="card"><b>${esc(o.items.length)} ${esc(o.group)} subscriptions · ${esc(fmt(o.perMonth))}/mo</b><p class="muted" style="margin:6px 0 8px">${esc(o.items.map(x => `${x.name} ${fmt(x.perMonth)}`).join(' · '))}</p><p style="margin:0">Keeping just one saves about <b style="color:var(--ok)">${esc(fmt0((o.perMonth - Math.max(...o.items.map(x => x.perMonth)))*12))}/yr</b>.</p></div>`);
+  for (const h of L.habits) cards.push(`<div class="card"><b>${esc(h.name)} · about ${esc(h.timesPerMonth)}× a month</b><p class="muted" style="margin:6px 0 0">${esc(fmt(h.perMonth))}/month → <b style="color:var(--ink)">${esc(fmt0(h.perYear))} a year</b>. Cutting it in half frees up ${esc(fmt0(h.perYear/2))}/yr.</p></div>`);
+  for (const r of L.rising) cards.push(`<div class="card"><b>${esc(r.category)} is up</b><p class="muted" style="margin:6px 0 0">${esc(fmt0(r.now))} in the last 30 days vs about ${esc(fmt0(r.usual))} usually.</p></div>`);
+  if (L.fees.n) cards.push(`<div class="card"><b>Fees · ${esc(fmt(L.fees.total))} in 90 days</b><p class="muted" style="margin:6px 0 0">${esc(L.fees.n)} charges for fees or interest. These are usually avoidable.</p></div>`);
+  return `<div class="grid"><div class="stat"><span>${L.subsCount} subscription${L.subsCount===1?'':'s'}</span><b>${fmt0(L.subsTotal)}</b><span>a month · ${esc(fmt0(L.subsTotal*12))}/yr</span></div><div class="stat"><span>Possible savings</span><b style="color:var(--ok)">${fmt0(L.overlaps.reduce((a,o) => a + (o.perMonth - Math.max(...o.items.map(x => x.perMonth)))*12, 0) + L.habits.reduce((a,h) => a + h.perYear/2, 0))}</b><span>a year, from below</span></div></div>
+  ${cards.join('') || '<div class="card muted">No leaks spotted in the last 90 days. Nice.</div>'}
+  ${L.unnamed.n?`<p class="muted" style="margin:10px 4px">${esc(L.unnamed.n)} card purchase${L.unnamed.n===1?'':'s'} (${esc(fmt0(L.unnamed.total))}) ${L.unnamed.n===1?'has':'have'} no store name yet, so ${L.unnamed.n===1?'it isn\'t':'they aren\'t'} counted here. Importing your Wealthsimple statement fills the names in.</p>`:''}
+  <p class="muted" style="margin:10px 4px">Based on the last 90 days. Groceries, gas, bills and loan payments aren't counted as leaks.</p>`;
+}
 function bankInfo(t){
   const d = t.plaid || {}, rows = Object.entries(d);
   return `<details class="list" style="padding:0;margin-top:12px"><summary class="row" style="cursor:pointer;list-style:none"><span class="main"><span class="t">From your bank</span><span class="m">${esc(t.account||'Bank')}${t.pending?' · pending':''} · what the bank sent</span></span><span class="tag">View</span></summary>
@@ -293,7 +398,9 @@ document.addEventListener('click', e => {
     qty:()=>{ const i = S.items.find(x => x.id===id); if (i) put('items', id, { ...i, qty:Math.max(0,(+i.qty||0)+(+t.dataset.d)) }); },
     seg:()=>{ pSeg = t.dataset.v; render(); },
     addLow:()=>{ lowItems().filter(i => !i.onList).forEach(i => put('items', i.id, { ...i, onList:true })); toast('Running-low items added'); },
-    mprev:()=>{ mOff--; render(); }, mnext:()=>{ mOff = Math.min(0,mOff+1); render(); },
+    mprev:()=>{ mOff--; render(); }, mseg:()=>{ mSeg = t.dataset.v; render(); scrollTo(0,0); }, goplan:()=>{ tab = 'money'; mSeg = t.dataset.v; render(); scrollTo(0,0); },
+    adddebt:()=>{ const b = S.bills.find(x => x.id===id); debtBill = b?.name || null; openForm('debts'); const f = $('sheet').querySelector('form'); if (b){ f.elements.name.value = b.name; f.elements.payment.value = b.amount; f.elements.repeat.value = ['weekly','biweekly','monthly'].includes(b.repeat) ? b.repeat : 'monthly'; } f.elements.balance.focus(); },
+    fcacct:()=>{ const n = t.dataset.v, skip = new Set(S.home.fcSkip||[]); skip.has(n) ? skip.delete(n) : skip.add(n); saveHome({ fcSkip:[...skip] }); }, mnext:()=>{ mOff = Math.min(0,mOff+1); render(); },
     budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), stmt:()=>$('stmtFile').click(), bank:()=>connectBank(), banksync:()=>bankSync(true), relink:()=>connectBank(id), unbank:()=>removeBank(id), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
     chip:()=>askAI(t.textContent), qchip:()=>quick(t.textContent), newchat:()=>{ chat = { system:null, messages:[], view:[] }; render(); },
     copy:()=>copy(hid), copyapk:()=>copy(APK_URL), signout:()=>{ closeSheet(); signOut(auth); }
@@ -310,7 +417,11 @@ document.addEventListener('submit', async e => {
     if (c!=='txns' && !String(fd[first]).trim()){ f.elements[first].focus(); return; }
     if (c==='txns' && !(+fd.amount>0)){ f.elements.amount.focus(); return; }
     const base = id ? S[c].find(x => x.id===id) : {};
-    put(c, id||newId(), { ...clean(c, fd, base), ...(base?.source==='bank' ? { edited:true, generic:false } : {}) }); closeSheet();
+    put(c, id||newId(), { ...clean(c, fd, base), ...(base?.source==='bank' ? { edited:true, generic:false } : {}), ...(c==='debts' && !id && debtBill ? { billName:debtBill } : {}) }); debtBill = null; closeSheet();
+  } else if (k==='debtset'){
+    saveHome({ debtPlan:{ extra:Math.max(0, Math.round((parseFloat(f.elements.extra.value)||0)*100)/100), method:f.elements.method.value==='snowball'?'snowball':'avalanche' } }); toast('Plan updated');
+  } else if (k==='cash'){
+    const v = parseFloat(String(f.elements.cash.value).replace(/[$,]/g,'')); if (isFinite(v)) saveHome({ cash:{ amount:Math.round(v*100)/100, at:today() } });
   } else if (k==='budget'){
     const b = {}; CATS.forEach(c => { const v = f.elements[c]?.value; if (v && +v>0) b[c] = +v; }); saveHome({ budget:b }); closeSheet();
   } else if (k==='settings'){

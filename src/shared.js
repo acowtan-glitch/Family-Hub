@@ -77,7 +77,7 @@ const WD = ['sunday','monday','tuesday','wednesday','thursday','friday','saturda
 const MON = ['january','february','march','april','may','june','july','august','september','october','november','december'];
 const wdRe = '(sun|mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?)(?:day)?';
 const monRe = '(jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\\.?';
-function takeWhen(s, now){
+function takeWhen(s, now, past = false){
   let date = null, time = null; const base = ymd(now);
   const cut = re => { const m = s.match(re); if (m) s = (s.slice(0, m.index) + ' ' + s.slice(m.index + m[0].length)).replace(/\s+/g,' ').trim(); return m; };
   let m;
@@ -90,15 +90,15 @@ function takeWhen(s, now){
   else if ((m = cut(/\byesterday\b/i))) date = addDays(base, -1);
   else if ((m = cut(new RegExp(`\\b(?:on\\s+|this\\s+|next\\s+)?${wdRe}\\b`, 'i')))){
     const want = WD.findIndex(d => d.startsWith(m[1].toLowerCase().slice(0,3)));
-    date = addDays(base, (want - now.getDay() + 7) % 7 || 7);
+    date = past ? addDays(base, -((now.getDay() - want + 7) % 7 || 7)) : addDays(base, (want - now.getDay() + 7) % 7 || 7);
   }
   else if ((m = cut(new RegExp(`\\b(?:on\\s+)?${monRe}\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b`, 'i'))) || (m = cut(new RegExp(`\\b(?:on\\s+)?(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?${monRe}`, 'i')))){
     const word = isNaN(+m[1]) ? m[1] : m[2], day = isNaN(+m[1]) ? +m[2] : +m[1];
     const mi = MON.findIndex(x => x.startsWith(word.toLowerCase().slice(0,3)));
-    let d = new Date(now.getFullYear(), mi, day); if (ymd(d) < base) d = new Date(now.getFullYear()+1, mi, day); date = ymd(d);
+    let d = new Date(now.getFullYear(), mi, day); if (!past && ymd(d) < base) d = new Date(now.getFullYear()+1, mi, day); if (past && ymd(d) > base) d = new Date(now.getFullYear()-1, mi, day); date = ymd(d);
   }
   else if ((m = cut(/\b(?:on\s+)?the\s+(\d{1,2})(?:st|nd|rd|th)\b/i)) || (m = cut(/\bon\s+(\d{1,2})(?:st|nd|rd|th)\b/i))){
-    const day = +m[1]; let d = new Date(now.getFullYear(), now.getMonth(), day); if (ymd(d) < base) d = new Date(now.getFullYear(), now.getMonth()+1, day); date = ymd(d);
+    const day = +m[1]; let d = new Date(now.getFullYear(), now.getMonth(), day); if (!past && ymd(d) < base) d = new Date(now.getFullYear(), now.getMonth()+1, day); if (past && ymd(d) > base) d = new Date(now.getFullYear(), now.getMonth()-1, day); date = ymd(d);
   }
   return { rest:s, date, time };
 }
@@ -130,7 +130,7 @@ export function parseQuick(input, now = new Date()){
     return (m ? m[1] : s).split(/,\s*|\s+(?:and|&)\s+/).map(x => tidy(x.replace(/^(some|more)\s+/i,''))).filter(Boolean).slice(0, 20)
       .map(name => ({ coll:'items', data:{ name:cap1(name), qty:0, low:1, location:'Pantry', onList:true, out:lowFlag } }));
   }
-  const w = takeWhen(s, now);
+  const w = takeWhen(s, now), wp = takeWhen(s, now, true);
   const moneyWord = /\b(spent|spend|paid|pay|bought|cost|bill|due|owe|got paid|received|income|refund|paycheque|paycheck|deposit)\b/i.test(low);
   const amt = takeAmount(w.rest, moneyWord);
   if (amt){
@@ -138,7 +138,7 @@ export function parseQuick(input, now = new Date()){
     // Money in
     if (/\b(got paid|paid me|received|income|refund|paycheque|paycheck|deposit|e-?transfer from|sold)\b/i.test(low)){
       const category = /refund|return/i.test(low) ? 'Refunds' : /paycheque|paycheck|got paid|salary|wages/i.test(low) ? 'Paycheque' : /sold|side|cash job|kijiji|marketplace/i.test(low) ? 'Side income' : 'Gifts & other income';
-      return [{ coll:'txns', data:{ kind:'income', amount:amt.value, category, note:nameCase(tidy(rest.replace(/\b(got paid|paid me|received|income|deposit)\b/ig, '')) || category), date:w.date || ymd(now) } }];
+      return [{ coll:'txns', data:{ kind:'income', amount:amt.value, category, note:nameCase(tidy(rest.replace(/\b(got paid|paid me|received|income|deposit)\b/ig, '')) || category), date:wp.date || ymd(now) } }];
     }
     // Bills: "rent $1800 due the 1st", "netflix $17 monthly", "phone bill $90 every month"
     if (/\b(due|bill|monthly|every (?:month|week|2 weeks|two weeks|other week)|biweekly|weekly|yearly|annually|subscription)\b/i.test(low)){
@@ -150,7 +150,7 @@ export function parseQuick(input, now = new Date()){
     // Spending
     const note = nameCase(tidy(rest)) || 'Purchase', l = note.toLowerCase();
     let category = (QUICK_CATS.find(([, re]) => re.test(l)) || [])[0] || ruleCategory(l).category;
-    return [{ coll:'txns', data:{ kind:'expense', amount:amt.value, category, note:canonName(note) || note, date:w.date || ymd(now) } }];
+    return [{ coll:'txns', data:{ kind:'expense', amount:amt.value, category, note:canonName(note) || note, date:wp.date || ymd(now) } }];
   }
   // Plans: anything with a day or time
   if (w.date || w.time){ const title = cap1(tidy(w.rest)) || 'Plan'; return [{ coll:'events', data:{ title, date:w.date || ymd(now), time:w.time || '', who:'both', repeat:'none', notes:'' } }]; }

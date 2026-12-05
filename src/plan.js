@@ -1,0 +1,121 @@
+// Planning math: 30-day cash forecast, debt-free plan, money leaks. Pure functions, no UI.
+import { BILL_CATS, payeeKey, nextDue, dayDiff, addDays, pd } from './shared.js';
+
+const r2 = n => Math.round(n * 100) / 100;
+const median = xs => { const a = xs.slice().sort((x, y) => x - y); return a.length ? a[Math.floor((a.length - 1) / 2)] : 0; };
+export const PER_MONTH = { weekly: 52 / 12, biweekly: 26 / 12, monthly: 1, yearly: 1 / 12, none: 0, once: 0 };
+const isTransferish = t => /^transfer\b/i.test(String(t.note || ''));
+const isGeneric = t => t.generic || /^card purchase$/i.test(String(t.note || ''));
+const repeatOf = dates => {
+  const d = [...new Set(dates)].sort(); if (d.length < 2) return null;
+  const gaps = []; for (let i = 1; i < d.length; i++) gaps.push(dayDiff(d[i - 1], d[i]));
+  const m = median(gaps);
+  return m <= 9 ? 'weekly' : m <= 20 ? 'biweekly' : m <= 45 ? 'monthly' : null;
+};
+
+// ---------- 30-day cash forecast ----------
+// start: today's cash. Bills come out on their due dates, paycheques arrive on their usual rhythm,
+// and everyday spending is spread evenly using the last 60 days.
+export function forecast({ start, bills, txns, today, days = 30 }) {
+  const end = addDays(today, days), events = [];
+  for (const b of bills) {
+    if (b.paidOn || !(+b.amount > 0) || !b.due) continue;
+    let due = b.due < today ? today : b.due, n = 0;
+    while (due <= end && n++ < 40) {
+      events.push({ date: due, amount: -r2(+b.amount), label: b.name, kind: 'bill', late: b.due < today && n === 1 });
+      if (!b.repeat || b.repeat === 'none') break;
+      due = nextDue(n === 1 ? b.due : due, b.repeat); while (due < today) due = nextDue(due, b.repeat);
+    }
+  }
+  // Regular income: anything categorised Paycheque (or Side income) seen at least twice in 90 days.
+  const since = addDays(today, -90), groups = {};
+  for (const t of txns) if (t.kind === 'income' && /Paycheque|Side income/.test(t.category) && t.date >= since && t.date <= today && !t.pending)
+    (groups[payeeKey(t.note) || t.category] ||= []).push(t);
+  const incomes = [];
+  for (const g of Object.values(groups)) {
+    const rep = repeatOf(g.map(t => t.date)); if (!rep) continue;
+    const last = g.map(t => t.date).sort().at(-1), amt = r2(median(g.slice().sort((a, b) => a.date.localeCompare(b.date)).slice(-3).map(t => +t.amount)));
+    let d = nextDue(last, rep), n = 0; while (d <= today && n++ < 20) d = nextDue(d, rep);
+    incomes.push({ label: g.at(-1).note || 'Pay', repeat: rep, amount: amt });
+    for (n = 0; d <= end && n < 40; n++, d = nextDue(d, rep)) events.push({ date: d, amount: amt, label: g.at(-1).note || 'Pay', kind: 'income' });
+  }
+  // Everyday spending (not bills, loans or subscriptions), averaged per day.
+  const from = addDays(today, -60), first = txns.reduce((m, t) => t.date && t.date < m ? t.date : m, today);
+  const span = Math.max(14, Math.min(60, dayDiff(first > from ? first : from, today)));
+  const daily = r2(txns.filter(t => t.kind !== 'income' && t.date > addDays(today, -span) && t.date <= today && !BILL_CATS.includes(t.category) && t.category !== 'Subscriptions' && t.category !== 'Savings' && !isTransferish(t))
+    .reduce((a, t) => a + (+t.amount || 0), 0) / span);
+  const series = []; let bal = +start || 0, low = { bal: Infinity };
+  for (let i = 0; i <= days; i++) {
+    const date = addDays(today, i), ev = events.filter(e => e.date === date);
+    bal = r2(bal + ev.reduce((a, e) => a + e.amount, 0) - (i ? daily : 0));
+    series.push({ date, bal, ev });
+    if (bal < low.bal) low = { date, bal };
+  }
+  const short = series.find(p => p.bal < 0);
+  return { series, low, short: short ? short.date : null, end: series.at(-1).bal, daily, incomes,
+    events: events.sort((a, b) => a.date.localeCompare(b.date)),
+    billsTotal: r2(-events.filter(e => e.kind === 'bill').reduce((a, e) => a + e.amount, 0)),
+    incomeTotal: r2(events.filter(e => e.kind === 'income').reduce((a, e) => a + e.amount, 0)) };
+}
+
+// ---------- debt-free plan ----------
+// Balance today: the balance you entered, plus interest since then, minus payments the bank has seen.
+export function debtNow(d, txns, today) {
+  const keys = [payeeKey(d.name), d.billName ? payeeKey(d.billName) : ''].filter(Boolean);
+  const paid = txns.filter(t => t.kind !== 'income' && d.asOf && t.date > d.asOf && t.date <= today && keys.includes(payeeKey(t.note)))
+    .reduce((a, t) => a + (+t.amount || 0), 0);
+  const days = d.asOf ? Math.max(0, dayDiff(d.asOf, today)) : 0;
+  return Math.max(0, r2((+d.balance || 0) * (1 + (+d.apr || 0) / 100 * days / 365) - paid));
+}
+// Month-by-month: every debt gets its minimum; the extra amount (plus minimums freed by debts already paid)
+// goes to one target at a time. Avalanche = highest interest first, snowball = smallest balance first.
+export function debtPlan(debts, extra = 0, method = 'avalanche', today) {
+  const ds = debts.filter(d => d.now > 0).map(d => ({ id: d.id, name: d.name, apr: +d.apr || 0, bal: d.now, min: r2((+d.payment || 0) * (PER_MONTH[d.repeat] ?? 1)), paidMonth: null, interest: 0 }));
+  if (!ds.length) return { months: 0, interest: 0, order: [], stuck: [], date: today };
+  let month = 0, interest = 0;
+  while (ds.some(d => d.bal > 0.005) && month < 600) {
+    month++;
+    for (const d of ds) if (d.bal > 0) { const i = d.bal * d.apr / 1200; d.bal += i; d.interest += i; interest += i; }
+    let pool = +extra || 0;
+    for (const d of ds) if (d.bal <= 0.005) pool += d.min;
+    for (const d of ds) if (d.bal > 0) { const p = Math.min(d.bal, d.min); d.bal -= p; if (p < d.min) pool += d.min - p; }
+    const open = ds.filter(d => d.bal > 0.005).sort(method === 'snowball' ? (a, b) => a.bal - b.bal : (a, b) => b.apr - a.apr || a.bal - b.bal);
+    for (const d of open) { if (pool <= 0) break; const p = Math.min(d.bal, pool); d.bal -= p; pool -= p; }
+    for (const d of ds) if (d.bal <= 0.005 && d.paidMonth === null) { d.bal = 0; d.paidMonth = month; }
+  }
+  const at = m => { const x = pd(today); x.setDate(1); x.setMonth(x.getMonth() + m); return x; };
+  const order = ds.slice().sort((a, b) => (a.paidMonth ?? 1e9) - (b.paidMonth ?? 1e9)).map(d => ({ id: d.id, name: d.name, month: d.paidMonth, date: d.paidMonth ? at(d.paidMonth) : null, interest: r2(d.interest) }));
+  const stuck = ds.filter(d => d.paidMonth === null).map(d => d.name);
+  return { months: stuck.length ? null : month, interest: r2(interest), order, stuck, date: stuck.length ? null : at(month) };
+}
+
+// ---------- money leaks ----------
+const OVERLAP = [
+  ['AI tools', /chatgpt|openai|claude|anthropic|grok|gemini|copilot|perplexity|midjourney/i],
+  ['Streaming', /netflix|prime video|disney|crave|youtube|spotify|apple tv|paramount|apple music/i],
+  ['Gaming', /xbox|game pass|playstation|nintendo|steam|pgsharp/i],
+];
+export function leaks({ txns, bills, today }) {
+  const since = addDays(today, -90), recent = txns.filter(t => t.kind !== 'income' && t.date > since && t.date <= today && !isTransferish(t));
+  const spend = recent.filter(t => !BILL_CATS.includes(t.category) && t.category !== 'Subscriptions' && t.category !== 'Savings');
+  // Habits: the same place 6+ times in 90 days.
+  const by = {};
+  for (const t of spend) { if (isGeneric(t) || /Groceries|Health|Transport|Kids|Housing/.test(t.category)) continue; const k = payeeKey(t.note); if (!k) continue; const g = by[k] ||= { name: t.note, n: 0, total: 0, category: t.category }; g.n++; g.total += +t.amount || 0; }
+  const habits = Object.values(by).filter(g => g.n >= 6).map(g => ({ ...g, total: r2(g.total), perMonth: r2(g.total / 3), perYear: r2(g.total / 3 * 12), timesPerMonth: Math.round(g.n / 3) }))
+    .sort((a, b) => b.perYear - a.perYear).slice(0, 6);
+  // Overlapping subscriptions.
+  const subs = bills.filter(b => b.type === 'subscription' && !b.paidOn);
+  const overlaps = OVERLAP.map(([group, re]) => { const xs = subs.filter(b => re.test(b.name)); return { group, items: xs.map(b => ({ name: b.name, perMonth: r2((+b.amount || 0) * (PER_MONTH[b.repeat] ?? 1)) })) }; })
+    .filter(o => o.items.length >= 2).map(o => ({ ...o, perMonth: r2(o.items.reduce((a, x) => a + x.perMonth, 0)) }));
+  const subsTotal = r2(subs.reduce((a, b) => a + (+b.amount || 0) * (PER_MONTH[b.repeat] ?? 1), 0));
+  // Fees and interest charges.
+  const feeTx = recent.filter(t => /\bfee\b|fees|nsf|overdraft|interest charge|service charge|atm/i.test(t.note || ''));
+  const fees = { n: feeTx.length, total: r2(feeTx.reduce((a, t) => a + (+t.amount || 0), 0)) };
+  // Categories up a lot: last 30 days vs the 60 before.
+  const cat = (a, b) => { const o = {}; for (const t of spend) if (t.date > a && t.date <= b) o[t.category] = (o[t.category] || 0) + (+t.amount || 0); return o; };
+  const now = cat(addDays(today, -30), today), before = cat(addDays(today, -90), addDays(today, -30));
+  const rising = Object.entries(now).map(([c, v]) => ({ category: c, now: r2(v), usual: r2((before[c] || 0) / 2) }))
+    .filter(x => x.usual > 0 && x.now - x.usual >= 50 && x.now >= x.usual * 1.25 && x.category !== 'Other').sort((a, b) => (b.now - b.usual) - (a.now - a.usual)).slice(0, 3);
+  const generic = spend.filter(isGeneric), unnamed = { n: generic.length, total: r2(generic.reduce((a, t) => a + (+t.amount || 0), 0)) };
+  return { habits, overlaps, subsTotal, subsCount: subs.length, fees, rising, unnamed };
+}
