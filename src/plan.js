@@ -16,13 +16,17 @@ const repeatOf = dates => {
 // ---------- 30-day cash forecast ----------
 // start: today's cash. Bills come out on their due dates, paycheques arrive on their usual rhythm,
 // and everyday spending is spread evenly using the last 60 days.
-export function forecast({ start, bills, txns, today, days = 30, pays = [] }) {
+export function forecast({ start, bills, txns, today, days = 30, pays = [], caps = [] }) {
   const end = addDays(today, days), events = [];
   for (const b of bills) {
     if (b.paidOn || !(+b.amount > 0) || !b.due) continue;
     let due = b.due < today ? today : b.due, n = 0;
+    const cap = caps.find(c => c.keys.includes(payeeKey(b.name)));
     while (due <= end && n++ < 40) {
-      events.push({ date: due, amount: -r2(+b.amount), label: b.name, kind: 'bill', late: b.due < today && n === 1 });
+      // A loan you're tracking stops once its balance is paid; the last payment is just what's left.
+      const amt = cap ? Math.min(+b.amount, cap.left) : +b.amount; if (cap) cap.left = r2(cap.left - amt);
+      if (amt > 0.005) events.push({ date: due, amount: -r2(amt), label: b.name, kind: 'bill', late: b.due < today && n === 1 });
+      if (cap && cap.left <= 0.005) break;
       if (!b.repeat || b.repeat === 'none') break;
       due = nextDue(n === 1 ? b.due : due, b.repeat); while (due < today) due = nextDue(due, b.repeat);
     }
@@ -77,26 +81,36 @@ export function debtNow(d, txns, today) {
   const days = d.asOf ? Math.max(0, dayDiff(d.asOf, today)) : 0;
   return Math.max(0, r2((+d.balance || 0) * (1 + (+d.apr || 0) / 100 * days / 365) - paid));
 }
-// Month-by-month: every debt gets its minimum; the extra amount (plus minimums freed by debts already paid)
-// goes to one target at a time. Avalanche = highest interest first, snowball = smallest balance first.
+// Day by day, on each debt's real payment dates. Every debt gets its payment; the extra amount (added on the 1st),
+// plus payments freed by debts already gone, goes to one target at a time.
+// Avalanche = highest interest first, snowball = smallest balance first. d.next = next payment date.
 export function debtPlan(debts, extra = 0, method = 'avalanche', today) {
-  const ds = debts.filter(d => d.now > 0).map(d => ({ id: d.id, name: d.name, apr: +d.apr || 0, bal: d.now, min: r2((+d.payment || 0) * (PER_MONTH[d.repeat] ?? 1)), paidMonth: null, interest: 0 }));
-  if (!ds.length) return { months: 0, interest: 0, order: [], stuck: [], date: today };
-  let month = 0, interest = 0;
-  while (ds.some(d => d.bal > 0.005) && month < 600) {
-    month++;
-    for (const d of ds) if (d.bal > 0) { const i = d.bal * d.apr / 1200; d.bal += i; d.interest += i; interest += i; }
-    let pool = +extra || 0;
-    for (const d of ds) if (d.bal <= 0.005) pool += d.min;
-    for (const d of ds) if (d.bal > 0) { const p = Math.min(d.bal, d.min); d.bal -= p; if (p < d.min) pool += d.min - p; }
-    const open = ds.filter(d => d.bal > 0.005).sort(method === 'snowball' ? (a, b) => a.bal - b.bal : (a, b) => b.apr - a.apr || a.bal - b.bal);
-    for (const d of open) { if (pool <= 0) break; const p = Math.min(d.bal, pool); d.bal -= p; pool -= p; }
-    for (const d of ds) if (d.bal <= 0.005 && d.paidMonth === null) { d.bal = 0; d.paidMonth = month; }
+  const ds = debts.filter(d => d.now > 0).map(d => {
+    const rep = PER_MONTH[d.repeat] ? d.repeat : 'monthly';
+    let next = d.next || addDays(today, 1), n = 0; while (next < today && n++ < 400) next = nextDue(next, rep);
+    return { id: d.id, name: d.name, apr: +d.apr || 0, bal: d.now, pay: +d.payment || 0, rep, next, paidOn: null, interest: 0 };
+  });
+  if (!ds.length) return { months: 0, days: 0, interest: 0, order: [], stuck: [], date: null };
+  let interest = 0, pool = 0, n = 0, day = today;
+  const open = () => ds.filter(d => d.bal > 0.005);
+  for (; n <= 365 * 40 && open().length; n++) {
+    day = addDays(today, n);
+    if (n) for (const d of open()) { const i = d.bal * d.apr / 36500; d.bal += i; d.interest += i; interest += i; }
+    if (n && day.endsWith('-01')) pool += +extra || 0;
+    for (const d of ds) if (d.next === day) {
+      d.next = nextDue(day, d.rep);
+      if (d.bal > 0.005) { const p = Math.min(d.bal, d.pay); d.bal -= p; pool += d.pay - p; } else pool += d.pay;
+    }
+    if (pool > 0.005) for (const d of open().sort(method === 'snowball' ? (a, b) => a.bal - b.bal : (a, b) => b.apr - a.apr || a.bal - b.bal)) {
+      const p = Math.min(d.bal, pool); d.bal -= p; pool -= p; if (pool <= 0.005) break;
+    }
+    for (const d of ds) if (d.bal <= 0.005 && !d.paidOn) { d.bal = 0; d.paidOn = day; }
   }
-  const at = m => { const x = pd(today); x.setDate(1); x.setMonth(x.getMonth() + m); return x; };
-  const order = ds.slice().sort((a, b) => (a.paidMonth ?? 1e9) - (b.paidMonth ?? 1e9)).map(d => ({ id: d.id, name: d.name, month: d.paidMonth, date: d.paidMonth ? at(d.paidMonth) : null, interest: r2(d.interest) }));
-  const stuck = ds.filter(d => d.paidMonth === null).map(d => d.name);
-  return { months: stuck.length ? null : month, interest: r2(interest), order, stuck, date: stuck.length ? null : at(month) };
+  const order = ds.slice().sort((a, b) => (a.paidOn || '9999').localeCompare(b.paidOn || '9999'))
+    .map(d => ({ id: d.id, name: d.name, paidOn: d.paidOn, date: d.paidOn ? pd(d.paidOn) : null, interest: r2(d.interest) }));
+  const stuck = ds.filter(d => !d.paidOn).map(d => d.name), last = stuck.length ? null : order.at(-1).paidOn;
+  const days = last ? dayDiff(today, last) : null;
+  return { days, months: days === null ? null : Math.round(days / 30.44), interest: r2(interest), order, stuck, date: last ? pd(last) : null, paidOn: last };
 }
 
 // ---------- money leaks ----------
