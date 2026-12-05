@@ -1,5 +1,5 @@
 // Planning math: 30-day cash forecast, debt-free plan, money leaks. Pure functions, no UI.
-import { BILL_CATS, payeeKey, nextDue, dayDiff, addDays, pd } from './shared.js';
+import { BILL_CATS, PAY_RE, payeeKey, nextDue, dayDiff, addDays, pd } from './shared.js';
 
 const r2 = n => Math.round(n * 100) / 100;
 const median = xs => { const a = xs.slice().sort((x, y) => x - y); return a.length ? a[Math.floor((a.length - 1) / 2)] : 0; };
@@ -16,7 +16,7 @@ const repeatOf = dates => {
 // ---------- 30-day cash forecast ----------
 // start: today's cash. Bills come out on their due dates, paycheques arrive on their usual rhythm,
 // and everyday spending is spread evenly using the last 60 days.
-export function forecast({ start, bills, txns, today, days = 30 }) {
+export function forecast({ start, bills, txns, today, days = 30, pays = [] }) {
   const end = addDays(today, days), events = [];
   for (const b of bills) {
     if (b.paidOn || !(+b.amount > 0) || !b.due) continue;
@@ -27,11 +27,21 @@ export function forecast({ start, bills, txns, today, days = 30 }) {
       due = nextDue(n === 1 ? b.due : due, b.repeat); while (due < today) due = nextDue(due, b.repeat);
     }
   }
-  // Regular income: anything categorised Paycheque (or Side income) seen at least twice in 90 days.
-  const since = addDays(today, -90), groups = {};
-  for (const t of txns) if (t.kind === 'income' && /Paycheque|Side income/.test(t.category) && t.date >= since && t.date <= today && !t.pending)
+  // Pay schedules you set (employer, how often, next payday). Amount defaults to the usual deposit.
+  const since = addDays(today, -90), groups = {}, incomes = [], payKeys = new Set();
+  const deposits = txns.filter(t => t.kind === 'income' && t.date >= since && t.date <= today && !t.pending);
+  for (const p of pays) {
+    const key = payeeKey(p.name), rep = PER_MONTH[p.repeat] ? p.repeat : 'weekly'; if (!key) continue; payKeys.add(key);
+    const seen = deposits.filter(t => payeeKey(t.note) === key).sort((a, b) => a.date.localeCompare(b.date));
+    const auto = seen.length ? r2(median(seen.slice(-3).map(t => +t.amount))) : 0, amt = +p.amount > 0 ? r2(+p.amount) : auto;
+    let d = p.next || (seen.length ? nextDue(seen.at(-1).date, rep) : null), n = 0;
+    if (d) { while (d < today && n++ < 60) d = nextDue(d, rep); if (d === today && seen.some(t => t.date === today)) d = nextDue(d, rep); }
+    incomes.push({ label: p.name, repeat: rep, amount: amt, auto, next: d, seen: seen.length });
+    if (d && amt > 0) for (n = 0; d <= end && n < 40; n++, d = nextDue(d, rep)) events.push({ date: d, amount: amt, label: p.name, kind: 'income' });
+  }
+  // Other regular income: anything categorised Paycheque (or Side income, or that looks like payroll) seen at least twice in 90 days.
+  for (const t of deposits) if ((/Paycheque|Side income/.test(t.category) || PAY_RE.test(t.note || '')) && !payKeys.has(payeeKey(t.note)))
     (groups[payeeKey(t.note) || t.category] ||= []).push(t);
-  const incomes = [];
   for (const g of Object.values(groups)) {
     const rep = repeatOf(g.map(t => t.date)); if (!rep) continue;
     const last = g.map(t => t.date).sort().at(-1), amt = r2(median(g.slice().sort((a, b) => a.date.localeCompare(b.date)).slice(-3).map(t => +t.amount)));

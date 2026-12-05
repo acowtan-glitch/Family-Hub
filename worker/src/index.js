@@ -1,6 +1,6 @@
 // Family Hub bank sync: connects bank accounts through Plaid and writes new transactions into the household's hub.
 // Plaid keys and bank access tokens live only here and in a Firestore collection the app can't read.
-import { ALL_CATS, ruleCategory, canonName, titleCase, payeeKey, nextDue, dayDiff, ymd } from '../../src/shared.js';
+import { ALL_CATS, ruleCategory, canonName, titleCase, payeeKey, PAY_RE, nextDue, dayDiff, ymd } from '../../src/shared.js';
 
 const J = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' } });
 class Fail extends Error { constructor(msg, status = 400){ super(msg); this.status = status; } }
@@ -108,6 +108,7 @@ function toTxn(t, accounts){
   let category = kind === 'expense' ? ruleCategory(low).category : null;
   // Plaid's guess is unreliable when it only saw a generic label, so leave those as Other for you (or a statement import) to fix.
   if ((!category || category === 'Other') && !generic) category = plaidCategory(t, kind);
+  if (kind === 'income' && PAY_RE.test(low)) category = 'Paycheque';
   if (!category) category = kind === 'income' ? 'Gifts & other income' : 'Other';
   if (!ALL_CATS.includes(category)) category = kind === 'income' ? 'Gifts & other income' : 'Other';
   return { date:t.authorized_date || t.date, amount:Math.round(Math.abs(t.amount)*100)/100, kind, category,
@@ -117,7 +118,7 @@ function toTxn(t, accounts){
 
 // Pull everything new for one connected bank and write it into the hub.
 async function syncItem(env, item){
-  const { hid } = item, start = item.v === 4 ? (item.cursor || '') : ''; let cursor = start, added = [], modified = [], removed = [], accounts = {}, balances = {};
+  const { hid } = item, start = item.v === 5 ? (item.cursor || '') : ''; let cursor = start, added = [], modified = [], removed = [], accounts = {}, balances = {};
   for (let n = 0; n < 50; n++){
     let j;
     try { j = await plaid(env, '/transactions/sync', { access_token:item.access_token, cursor:cursor || undefined, count:500, options:{ include_personal_finance_category:true, include_original_description:true } }); }
@@ -139,7 +140,7 @@ async function syncItem(env, item){
     const o = all.find(u => u.amount === -t.amount && u.account_id !== t.account_id && !pair.has(u.transaction_id) && Math.abs(dayDiff(u.date, t.date)) <= 2 && /transfer/i.test(`${u.name} ${t.name} ${u.personal_finance_category?.primary} ${t.personal_finance_category?.primary}`));
     if (o){ pair.add(t.transaction_id); pair.add(o.transaction_id); }
   }
-  const fresh = all.filter(t => !OWN_TRANSFER.test(t.personal_finance_category?.detailed || '') && !wsOwn.test(String(t.name||'').trim()) && !pair.has(t.transaction_id));
+  const fresh = all.filter(t => t.amount < 0 && PAY_RE.test(`${t.name||''} ${t.merchant_name||''} ${t.original_description||''}`) || !OWN_TRANSFER.test(t.personal_finance_category?.detailed || '') && !wsOwn.test(String(t.name||'').trim()) && !pair.has(t.transaction_id));
   // Transfers saved before this check was added get cleaned up too.
   for (const t of all) if (!fresh.includes(t)) writes.push(delW(env, tpath(t.transaction_id)));
   // Skip anything already in the hub from a statement import or typed in by hand (same amount within 3 days).
@@ -171,7 +172,7 @@ async function syncItem(env, item){
   }
   for (const r of removed) writes.push(delW(env, tpath(r.transaction_id)));
   writes.push(...billWrites.values());
-  writes.push(mergeW(env, `plaidItems/${item.id}`, { cursor, v:4 }));
+  writes.push(mergeW(env, `plaidItems/${item.id}`, { cursor, v:5 }));
   writes.push(mergeW(env, `households/${hid}/banks/${item.id}`, { status:'ok', error:'', lastSync:Date.now(), ...(Object.keys(accounts).length ? { accounts:Object.values(accounts), balances:Object.values(balances) } : {}) }));
   await commit(env, writes);
   return { added:count, removed:removed.length, billsPaid:billWrites.size };

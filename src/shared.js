@@ -58,6 +58,7 @@ export function ruleClassify(groups){
 
 // One clear name per payee, so "Openai *Chatgpt" and "Openai* Chatgpt" (or four spellings of rent) become one bill.
 export const CANON = [
+  [/egar tool/, 'Egar Tool & Die'],
   [/chatgpt|openai/, 'ChatGPT'], [/claude/, 'Claude'], [/^anthropic$/, 'Anthropic API'], [/grok/, 'Grok'],
   [/landlord|rent pay|e-transfer.*\brent\b/, 'Rent'], [/borrowell/, 'Borrowell rent advance'],
   [/\bfcu\b/, 'Car payment (FCU)'], [/mdg finance/, 'MDG Finance loan'], [/easyfinancial/, 'easyfinancial loan'], [/icash/, 'iCash loan'],
@@ -68,6 +69,8 @@ export const CANON = [
 ];
 export const canonName = s => { const d = String(s||'').toLowerCase(); for (const [re, n] of CANON) if (re.test(d)) return n; return null; };
 export const payeeKey = s => (canonName(s) || String(s||'')).toLowerCase().replace(/[^a-z]+/g, '');
+// Deposits that are job pay, whatever the bank calls them.
+export const PAY_RE = /egar tool|payroll|pay ?roll|salary|wages|\bpay ?cheque|\bpaycheck/i;
 export const BILL_CATS = ['Housing','Insurance','Debt & loans','Utilities'];
 
 // ---------- Quick-add without AI ----------

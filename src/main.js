@@ -31,7 +31,7 @@ const ls = { get(k,d){ try{ const v = localStorage.getItem(k); return v===null?d
 const S = { bills:[], txns:[], items:[], events:[], tasks:[], statements:[], banks:[], debts:[], home:{} };
 const COLLS = ['bills','txns','items','events','tasks','statements','banks','debts'];
 let fb = null, auth = null, fs = null, me = null, hid = null, unsubs = [], aiKey = '', ai = null;
-let tab = 'today', pSeg = 'list', mSeg = 'month', debtBill = null, mOff = 0, busy = false, undoFn = null, brief = (ls.get('fh-brief',{})[today()] || '');
+let tab = 'today', pSeg = 'list', mSeg = 'month', debtBill = null, payEdit = null, mOff = 0, busy = false, undoFn = null, brief = (ls.get('fh-brief',{})[today()] || '');
 let chat = { system:null, messages:[], view:[] }, update = null;
 
 const nm = id => id==='both' ? 'Both' : ((S.home.names||{})[id] || 'Someone').split(' ')[0];
@@ -155,7 +155,7 @@ const aiHint = () => noAI() ? '<p class="muted" style="margin:6px 4px 14px">Type
 
 function todayForecast(){
   const c = cashNow(); if (!c) return '';
-  const f = forecast({ start:c.amount, bills:S.bills, txns:S.txns, today:today() });
+  const f = forecast({ start:c.amount, bills:S.bills, txns:S.txns, today:today(), pays:pays() });
   return `<button class="row card" data-act="goplan" data-v="forecast" style="margin-bottom:12px;${f.short?'border-color:var(--warn)':''}"><span class="main"><span class="t">${f.short?`<span style="color:var(--warn)">⚠ Money runs short ${esc(dayLabel(f.short))}</span>`:'Next 30 days look covered'}</span><span class="m">Cash ${esc(fmt0(c.amount))} now · lowest ${esc(fmt0(f.low.bal))} on ${esc(short(f.low.date))}</span></span><span class="tag">Forecast</span></button>`;
 }
 function vToday(){
@@ -179,6 +179,22 @@ function vToday(){
   <div class="list">${[...late.map(t => ({k:'task',r:t,late:true})), ...ag.filter(x => !x.late)].map(itemRow).join('') || '<div class="empty">Nothing planned today.</div>'}</div>
   ${wk.length?`<h2>Bills due soon</h2><div class="list">${wk.map(billRow).join('')}</div>`:''}
   ${expiring().length?`<h2>Use it up</h2><div class="list">${expiring().map(i => row(`<span class="main"><span class="t">${esc(i.name)}</span><span class="m">${esc(i.location||'')}</span></span><span class="tag warn">${dayDiff(today(),i.expires)<0?'Expired':'By '+esc(short(i.expires))}</span>`, `data-act="edit" data-c="items" data-id="${esc(i.id)}"`)).join('')}</div>`:''}`;
+}
+const pays = () => S.home.pays ?? [{ name:'Egar Tool & Die', repeat:'weekly' }];
+const REP_L = { weekly:'every week', biweekly:'every 2 weeks', monthly:'every month' };
+function payCard(f){
+  const ps = pays(), form = (p, i) => `<form data-form="pay" data-i="${i}" style="margin-top:8px">
+    <label class="f"><span>Employer</span><input name="name" value="${esc(p.name||'')}" placeholder="e.g. Egar Tool & Die" required></label>
+    <label class="f"><span>How often</span><select name="repeat">${Object.entries(REP_L).map(([v,l]) => `<option value="${v}" ${(p.repeat||'weekly')===v?'selected':''}>${l}</option>`).join('')}</select></label>
+    <label class="f"><span>Take-home pay ($)</span><input name="amount" type="number" step="any" inputmode="decimal" value="${+p.amount>0?esc(p.amount):''}" placeholder="${p.auto?`${p.auto} (usual deposit)`:'e.g. 1100'}"></label>
+    <label class="f"><span>Next payday</span><input name="next" type="date" value="${esc(p.next||'')}"></label>
+    <div class="acts" style="justify-content:space-between">${i!=='new'&&ps.length?`<button type="button" class="btn sm ghost" data-act="payrm" data-i="${i}">Remove</button>`:'<span></span>'}<span><button type="button" class="btn sm ghost" data-act="payedit" data-i="">Cancel</button> <button class="btn sm">Save</button></span></div></form>`;
+  const rows = ps.map((p, i) => { const inc = f.incomes.find(x => x.label === p.name) || {};
+    if (String(payEdit) === String(i)) return form({ ...p, auto:inc.auto }, i);
+    const amt = +p.amount > 0 ? `${fmt(+p.amount)} each` : inc.auto ? `about ${fmt(inc.auto)} each (your usual deposit)` : '<span style="color:var(--warn)">add the amount</span>';
+    const nx = inc.next ? `next ${esc(dayLabel(inc.next))}` : '<span style="color:var(--warn)">set the next payday</span>';
+    return `<button class="row" data-act="payedit" data-i="${i}" style="width:100%"><span class="main"><span class="t">${esc(p.name)} · ${esc(REP_L[p.repeat]||'every week')}</span><span class="m">${amt} · ${nx}</span></span><span class="amt">Edit</span></button>`; }).join('');
+  return `<h2>Pay</h2><div class="list">${rows}</div>${payEdit==='new'?`<div class="card">${form({ repeat:'weekly' }, 'new')}</div>`:`<div class="acts"><button class="btn sm ghost" data-act="payedit" data-i="new">+ Add another pay</button></div>`}`;
 }
 const segBar = () => `<div class="seg" style="margin-top:4px">${[['month','Month'],['forecast','Forecast'],['debt','Payoff'],['leaks','Leaks']].map(([v,l]) => `<button class="${mSeg===v?'on':''}" data-act="mseg" data-v="${v}">${l}</button>`).join('')}</div>`;
 function vMoney(){
@@ -304,7 +320,7 @@ function vForecast(){
   const c = cashNow();
   if (!c) return `<div class="card"><p style="margin:0 0 6px"><b>What will we have over the next 30 days?</b></p><p class="muted" style="margin:0 0 10px">Connect your bank (Money → Month → Bank accounts) and the hub uses your real balance. Or type what's in your account now:</p>
     <form class="ask" data-form="cash"><input name="cash" inputmode="decimal" placeholder="Current balance, e.g. 850" aria-label="Current balance"><button class="btn sm">Start</button></form></div>`;
-  const f = fcLast = forecast({ start:c.amount, bills:S.bills, txns:S.txns, today:today() }), buf = +(S.home.buffer ?? 100);
+  const f = fcLast = forecast({ start:c.amount, bills:S.bills, txns:S.txns, today:today(), pays:pays() }), buf = +(S.home.buffer ?? 100);
   const status = f.short ? `<div class="card" style="border-color:var(--warn)"><b style="color:var(--warn)">⚠ Money runs short ${esc(dayLabel(f.short))}</b><p class="muted" style="margin:6px 0 0">Lowest point ${esc(fmt(f.low.bal))} on ${esc(short(f.low.date))}. Moving a bill date, pausing a subscription or holding off on extras before then keeps you out of overdraft and away from payday loans.</p></div>`
     : f.low.bal < buf ? `<div class="card"><b>Tight but OK</b><p class="muted" style="margin:6px 0 0">Lowest point ${esc(fmt(f.low.bal))} on ${esc(short(f.low.date))}.</p></div>`
     : `<div class="card"><b style="color:var(--ok)">✓ You're covered for the next 30 days</b><p class="muted" style="margin:6px 0 0">Lowest point ${esc(fmt(f.low.bal))} on ${esc(short(f.low.date))}.</p></div>`;
@@ -313,8 +329,9 @@ function vForecast(){
   <div class="card"><div class="cat"><div class="l"><span>Paycheques coming</span><span style="color:var(--ok)">+${esc(fmt0(f.incomeTotal))}</span></div></div><div class="cat"><div class="l"><span>Bills & loan payments</span><span>−${esc(fmt0(f.billsTotal))}</span></div></div><div class="cat"><div class="l"><span>Everyday spending (~${esc(fmt0(f.daily))}/day)</span><span>−${esc(fmt0(f.daily*30))}</span></div></div>
   ${c.accts.length>1?`<p class="muted" style="margin:8px 0 4px">Counting:</p><div class="chips">${c.accts.map(a => `<button type="button" data-act="fcacct" data-v="${esc(a.name)}" style="${a.on?'border-color:var(--hi)':'opacity:.55'}">${a.on?'✓ ':''}${esc(a.name)} ${esc(fmt0(+(a.available ?? a.current)||0))}</button>`).join('')}</div>`:''}
   ${c.from==='manual'?`<form class="ask" data-form="cash" style="margin-top:8px"><input name="cash" inputmode="decimal" placeholder="Update balance" aria-label="Update balance"><button class="btn sm ghost">Update</button></form>`:''}</div>
+  ${payCard(f)}
   <h2>Next 30 days</h2><div class="list">${f.events.map(e => `<div class="row"><span class="main"><span class="t">${esc(e.label)}</span><span class="m">${esc(dayLabel(e.date))}${e.late?' · overdue, counted today':''}</span></span><span class="amt" style="${e.amount>0?'color:var(--ok)':''}">${e.amount>0?'+':''}${esc(fmt(e.amount))}</span></div>`).join('') || '<div class="empty">No bills or paycheques found for the next 30 days. Add bills in Money → Month.</div>'}</div>
-  <p class="muted" style="margin:10px 4px">Paycheques are predicted from your past deposits; everyday spending is your average from the last 60 days. Bills come from your Bills list${f.incomes.length?'':', and no regular paycheque was found yet'}.</p>`;
+  <p class="muted" style="margin:10px 4px">Paycheques come from your pay schedule above (amount from your usual deposit unless you set one); everyday spending is your average from the last 60 days. Bills come from your Bills list${f.incomes.length?'':', and no regular paycheque was found yet'}.</p>`;
 }
 function vDebt(){
   const dp = S.home.debtPlan || {}, extra = +dp.extra || 0, method = dp.method || 'avalanche', td = today();
@@ -400,6 +417,8 @@ document.addEventListener('click', e => {
     addLow:()=>{ lowItems().filter(i => !i.onList).forEach(i => put('items', i.id, { ...i, onList:true })); toast('Running-low items added'); },
     mprev:()=>{ mOff--; render(); }, mseg:()=>{ mSeg = t.dataset.v; render(); scrollTo(0,0); }, goplan:()=>{ tab = 'money'; mSeg = t.dataset.v; render(); scrollTo(0,0); },
     adddebt:()=>{ const b = S.bills.find(x => x.id===id); debtBill = b?.name || null; openForm('debts'); const f = $('sheet').querySelector('form'); if (b){ f.elements.name.value = b.name; f.elements.payment.value = b.amount; f.elements.repeat.value = ['weekly','biweekly','monthly'].includes(b.repeat) ? b.repeat : 'monthly'; } f.elements.balance.focus(); },
+    payedit:()=>{ payEdit = t.dataset.i === '' ? null : t.dataset.i; render(); },
+    payrm:()=>{ const ps = pays().slice(); ps.splice(+t.dataset.i, 1); payEdit = null; saveHome({ pays:ps }); },
     fcacct:()=>{ const n = t.dataset.v, skip = new Set(S.home.fcSkip||[]); skip.has(n) ? skip.delete(n) : skip.add(n); saveHome({ fcSkip:[...skip] }); }, mnext:()=>{ mOff = Math.min(0,mOff+1); render(); },
     budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), stmt:()=>$('stmtFile').click(), bank:()=>connectBank(), banksync:()=>bankSync(true), relink:()=>connectBank(id), unbank:()=>removeBank(id), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
     chip:()=>askAI(t.textContent), qchip:()=>quick(t.textContent), newchat:()=>{ chat = { system:null, messages:[], view:[] }; render(); },
@@ -420,6 +439,10 @@ document.addEventListener('submit', async e => {
     put(c, id||newId(), { ...clean(c, fd, base), ...(base?.source==='bank' ? { edited:true, generic:false } : {}), ...(c==='debts' && !id && debtBill ? { billName:debtBill } : {}) }); debtBill = null; closeSheet();
   } else if (k==='debtset'){
     saveHome({ debtPlan:{ extra:Math.max(0, Math.round((parseFloat(f.elements.extra.value)||0)*100)/100), method:f.elements.method.value==='snowball'?'snowball':'avalanche' } }); toast('Plan updated');
+  } else if (k==='pay'){
+    const e = f.elements, ps = pays().slice(), i = f.dataset.i, amt = parseFloat(String(e.amount.value).replace(/[$,]/g,''));
+    const p = { name:e.name.value.trim().slice(0,60), repeat:REP_L[e.repeat.value] ? e.repeat.value : 'weekly', ...(amt>0 ? { amount:Math.round(amt*100)/100 } : {}), ...(/^\d{4}-\d\d-\d\d$/.test(e.next.value) ? { next:e.next.value } : {}) };
+    if (!p.name) return; i === 'new' ? ps.push(p) : (ps[+i] = p); payEdit = null; saveHome({ pays:ps }); toast('Pay saved');
   } else if (k==='cash'){
     const v = parseFloat(String(f.elements.cash.value).replace(/[$,]/g,'')); if (isFinite(v)) saveHome({ cash:{ amount:Math.round(v*100)/100, at:today() } });
   } else if (k==='budget'){
