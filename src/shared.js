@@ -117,7 +117,7 @@ const tidy = s => s.replace(/^(?:i\s+|we\s+)?(?:spent|paid|bought|got|for|on|at|
 const cap1 = s => s ? s[0].toUpperCase() + s.slice(1) : s;
 const nameCase = s => !s || /[A-Z]/.test(s) ? cap1(s) : titleCase(s.toLowerCase()).replace(/ (And|Of|At|From|To|The|For|With|A|An) /g, w => w.toLowerCase());
 const QUICK_CATS = [['Groceries', /grocer|food basics|no ?frills|walmart|costco|sobeys|freshco|zehrs|metro\b/], ['Transport', /\bgas\b|fuel|uber|taxi|parking|bus|go train|presto|oil change|car wash/],
-  ['Dining', /lunch|dinner|breakfast|coffee|takeout|take-out|pizza|restaurant|tim(mies| hortons)|mcdonald|starbucks/], ['Kids', /kids?|daycare|school|diapers|toys/],
+  ['Dining', /lunch|dinner|breakfast|coffee|takeout|take-out|pizza|restaurant|tim(mies| hortons)|mcdonald|starbucks/], ['Kids', /kids?|daycare|school|diapers|toys/], ['Shopping', /\bshoes?\b|sneakers|boots|clothes|clothing|shirt|pants|jeans|jacket|dress\b/],
   ['Health', /pharmacy|medicine|doctor|dentist|vitamins|prescription/], ['Entertainment', /movie|game|concert|netflix|vape|cannabis/], ['Housing', /\brent\b|mortgage/], ['Debt & loans', /car payment|loan|credit card|visa|amex|mastercard/], ['Insurance', /insurance/], ['Utilities', /hydro|phone bill|internet|water bill|electric/]];
 export function parseQuick(input, now = new Date()){
   let s = String(input||'').trim().replace(/\s+/g, ' '); if (!s) return [];

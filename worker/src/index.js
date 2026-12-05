@@ -1,5 +1,6 @@
 // Family Hub bank sync: connects bank accounts through Plaid and writes new transactions into the household's hub.
 // Plaid keys and bank access tokens live only here and in a Firestore collection the app can't read.
+import * as AI from './ai.js';
 import { ALL_CATS, ruleCategory, canonName, titleCase, payeeKey, PAY_RE, nextDue, dayDiff, ymd } from '../../src/shared.js';
 
 const J = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' } });
@@ -48,6 +49,8 @@ async function commit(env, writes){
 const setW = (env, path, data) => ({ update:{ name:docName(env, path), fields:toF(data) } });
 const mergeW = (env, path, data) => ({ update:{ name:docName(env, path), fields:toF(data) }, updateMask:{ fieldPaths:Object.keys(data).map(k => /^[A-Za-z_][A-Za-z_0-9]*$/.test(k) ? k : '`'+k+'`') } });
 const delW = (env, path) => ({ delete:docName(env, path) });
+
+const FS = { getDoc, runQuery, commit, mergeW, docName };
 
 // ---------- who is calling ----------
 async function member(env, req, hid){
@@ -221,6 +224,16 @@ async function handle(req, env, ctx){
     const r = await syncAll(env, [{ id:j.item_id, hid, access_token:j.access_token, cursor:'', institution }]);
     return J({ ok:true, ...r });
   }
+  // Family Hub AI: the app runs the conversation and makes the changes itself; this relays model calls
+  // (so the model and allowance stay on your Cloudflare account) and reads web pages for it.
+  if (path === '/ai'){
+    const r = await AI.run(env, FS, { messages:AI.cleanMessages(body.messages), tools:Array.isArray(body.tools) ? body.tools.slice(0, 30) : undefined,
+      json:body.json && typeof body.json === 'object' ? body.json : undefined, think:!!body.think, max:Math.min(4000, Math.max(200, +body.max || 1500)) });
+    return J({ ok:true, ...r });
+  }
+  if (path === '/ai-usage') return J({ ok:true, used:Math.round(await AI.usedToday(env, getDoc)), daily:AI.DAILY });
+  if (path === '/web') return J({ ok:true, ...(await AI.readPage(body.url)) });
+  if (path === '/review'){ const h = await getDoc(env, `households/${hid}`); if (h?.review?.date) await commit(env, [mergeW(env, `households/${hid}`, { review:{ ...h.review, date:'' } })]); return J({ ok:true, ...(await AI.reviewHousehold(env, FS, hid) || {}) }); }
   if (path === '/sync') return J({ ok:true, ...(await syncAll(env, await itemsOf(env, hid))) });
   if (path === '/relinked'){ const it = await getDoc(env, `plaidItems/${body.item}`); if (!it || it.hid !== hid) throw new Fail('Bank not found', 404); return J({ ok:true, ...(await syncAll(env, [it])) }); }
   if (path === '/remove'){
@@ -239,6 +252,7 @@ export default {
   },
   async scheduled(event, env, ctx){
     const items = await runQuery(env, '', { from:[{ collectionId:'plaidItems' }] });
-    ctx.waitUntil(syncAll(env, items));
+    // Sync banks first, then the once-a-day review for each household (skips if already done today).
+    ctx.waitUntil(syncAll(env, items).then(async () => { for (const hid of [...new Set(items.map(i => i.hid))]) await AI.reviewHousehold(env, FS, hid).catch(() => {}); }));
   },
 };

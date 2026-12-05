@@ -94,3 +94,6 @@ nav.tabs{position:fixed;bottom:0;left:0;right:0;background:var(--card);border-to
 .hbtn svg{width:22px;height:22px;stroke:#fff;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .update{display:block;background:var(--acc);color:#fff;text-decoration:none;border-radius:14px;padding:12px 14px;font-weight:700;margin-bottom:12px}
 body.noapp{padding-bottom:0}
+.chg{margin-top:8px;padding-top:8px;border-top:1px solid var(--line);font-size:13px;display:flex;flex-direction:column;gap:3px}
+.chg .btn{align-self:flex-start;margin-top:4px}
+.chips button.on{border-color:var(--hi);background:var(--soft);font-weight:700}

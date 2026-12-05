@@ -8,6 +8,10 @@ workers_dev = true
 [triggers]
 crons = ["17 */6 * * *"]
 
+# Workers AI (free daily allowance) for the Family Hub assistant.
+[ai]
+binding = "AI"
+
 [vars]
 FIREBASE_PROJECT = "family-hub-ec46c"
 FIREBASE_API_KEY = "AIzaSyDZ__P0OPvBgiM8X7kZwP8xC7xKSMRbpHM"
