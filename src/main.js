@@ -184,7 +184,7 @@ function vMoney(){
   <h2>Subscriptions <small>${fmt(subs.reduce((a,b)=>a+perMonth(b),0))}/mo · ${fmt0(subs.reduce((a,b)=>a+perMonth(b),0)*12)}/yr</small></h2>
   <div class="list">${subs.map(billRow).join('') || '<div class="empty">Streaming, apps, memberships, gym… Add them here, or import a statement and the hub finds them for you.</div>'}</div>
   <div class="acts"><button class="btn sm ghost" data-act="newsub">+ Subscription</button></div>
-  <h2>Bank statements <button class="btn sm" data-act="stmt" ${noAI()?'disabled':''}>Import statement</button></h2>
+  <h2>Bank statements <button class="btn sm" data-act="stmt">Import statement</button></h2>
   <div class="card">${stmtCard()}</div>
   <h2>Transactions <span class="acts" style="margin:0"><button class="btn sm ghost" data-act="scan" ${noAI()?'disabled':''}>Scan receipt</button><button class="btn sm" data-act="new" data-c="txns">+ Add</button></span></h2>
   <div class="list">${m.tx.slice().sort((a,b) => String(b.date).localeCompare(a.date)).map(t => row(`<span class="main"><span class="t">${esc(t.note||t.category)}</span><span class="m">${esc(short(t.date))} · ${esc(t.category)}${t.source==='statement'?' · from statement':t.by?' · '+esc(nm(t.by)):''}</span></span><span class="amt" style="${t.kind==='income'?'color:var(--ok)':''}">${t.kind==='income'?'+':''}${fmt(t.amount)}</span>`, `data-act="edit" data-c="txns" data-id="${esc(t.id)}"`)).join('') || '<div class="empty">No transactions this month yet.</div>'}</div>
@@ -524,9 +524,45 @@ Payees (JSON): ${JSON.stringify(list)}` }]
   const map = {}; for (const it of JSON.parse(msg.content.filter(b => b.type==='text').map(b => b.text).join('')).items || []) map[it.key] = it;
   return map;
 }
+// Built-in sorting for when there's no AI key (or the AI call fails). Order matters: first match wins.
+const RULES_TABLE = [
+  ['Subscriptions', /netflix|spotify|youtube|disney|crave|prime video|amazon prime|onedrive|google one|icloud|apple\.com\/bill|snapchat|xbox game pa|game ?pass|playstation plus|nintendo|patreon|audible|chatgpt|openai|claude|anthropic|grok|adobe|dropbox|paramount|apple music|google \*services|cloudflare|massive\.com|ovulation|pgsharp/, 'subscription'],
+  ['Debt & loans', /\bfcu\b|easyfinancial|mdg finance|icash|borrowell|american express|amex|visa|mastercard card|capital one|fairstone|money ?mart|cash money|flexiti|affirm|paybright|klarna|\bloan\b|line of credit|lendful|spring financial/, 'bill'],
+  ['Insurance', /insurance|economical ins|\bins\.|intact|aviva|desjardins|belair|sonnet|square one|assurance/, 'bill'],
+  ['Utilities', /bell mobility|\bbell\b|rogers(?! ce)|telus|fido|koodo|virgin plus|virgin mobile|freedom mobile|public mobile|chatr|lucky mobile|hydro|enova|enbridge|alectra|westario|kitchener utilities|\(city\) util|reliance|water heater|power corp|paymentus/, 'bill'],
+  ['Housing', /landlord|\brent\b|mortgage|property tax|condo fee/, 'bill'],
+  ['Groceries', /walmart|wal-mart|no ?frills|food basics|freshco|loblaw|sobeys|\bmetro\b|zehrs|fortinos|costco|superstore|farm boy|giant tiger|foodland|longo|t&t|national pasta|bulk barn|m&m food|valu-?mart|independent grocer|dollar tree/],
+  ['Dining', /tim hortons|mcdonald|starbucks|subway|a&w|wendy|burger king|pizza|kfc|taco bell|popeyes|harvey|swiss chalet|kelseys|chuck's roadhouse|skipthedishes|skip the dishes|uber ?eats|doordash|dairy queen|booster juice|krispy kreme|chick-fil-a|firehouse subs|baskin|creamer|\bcone\b|ice cream|take-out|halibut house|simply south|restaurant|cafe|coffee|kitchen\b|tbj concessions|shawarma|sushi|bakery|donut/],
+  ['Transport', /petro-?canada|esso|shell|pioneer|ultramar|husky|mobil|circle k|gas|energy station|air-serv|parking|parkedin|\bpark\b|presto|metrolinx|go transit|407|mr lube|car wash|auto service|k-tuned|princess auto|\buber\b|lyft|serviceontario|ontario service/],
+  ['Health', /pharmacy|shoppers drug|rexall|dental|dentist|clinic|optical|physio|obgyn|\bdr\b|medical|chiro|massage/],
+  ['Kids', /school|catholic dist|daycare|children|toys|carter|pegasus|birth\/other|buddyleague/],
+  ['Entertainment', /cineplex|steam|ticketmaster|eventbrite|zoo|wonderland|conserva|jays shop|xsolla|pokemon|kingshot|google \*|xbox|playstation|bowling|arcade|cannabis|canna|vape|vapour|cigar|highlife/],
+  ['Shopping', /amazon|amzn|dollarama|canadian tire|home depot|best buy|winners|marshalls|temu|shein|ikea|staples|ebay|aliexpress|party ?city|pet valu|tip top|apple\.com|future tech|nails|great clips|laundr|variety|convenie|7-eleven|store/],
+];
+const titleCase = s => s.replace(/\b([a-z])/g, m => m.toUpperCase());
+function ruleClassify(groups){
+  const map = {};
+  for (const g of groups){
+    const d = cleanDesc(g.sample).replace(/^(pre-authorized debit to|online bill payment for|interac e-transfer® (out to|out:|out|received from|received)|direct deposit from|google \*|google\*|sq \*|hcm\*|wc\*|sp\+aff\*)\s*/,'').replace(/[,:].*$/,'').trim();
+    const name = titleCase(d || g.sample.toLowerCase()).slice(0,60);
+    const t = String(g.type).toUpperCase(), s = String(g.sample).toLowerCase();
+    let category = 'Other', recurring = 'none', transfer = WS_TRANSFER.test(t);
+    if (g.kind === 'income'){
+      category = t==='INT' ? 'Interest' : (t==='SPEND_REFUND' || t==='CASHBACK' || /refund|reimburse/.test(s)) ? 'Refunds'
+        : t==='AFT_IN' && !/health|insurance|assure|canada|cra|gst|ccb|benefit/.test(s) ? 'Paycheque' : 'Gifts & other income';
+      if (t==='E_TRFIN' && /tangerine|td bank|rbc|scotia|cibc|bmo/.test(s)) transfer = true;
+    } else {
+      for (const [c, re, rec] of RULES_TABLE) if (re.test(s)){ category = c; recurring = rec || 'none'; break; }
+      if (t==='E_TRFOUT' && /out to (tangerine|td bank|rbc|scotia|cibc|bmo)$/.test(cleanDesc(s))) transfer = true;
+      if (recurring==='bill' && g.months.size < 2) recurring = 'none';
+    }
+    map[g.key] = { key:g.key, name, category, transfer, recurring, repeat:'monthly' };
+  }
+  return map;
+}
 const fpOf = (date, amount, kind, raw) => `${date}|${amount.toFixed(2)}|${kind}|${String(raw).toLowerCase().slice(0,60)}`;
 async function onStatement(e){
-  const files = [...e.target.files]; e.target.value = ''; if (!files.length || !ai) return;
+  const files = [...e.target.files]; e.target.value = ''; if (!files.length) return; let via = ai ? 'ai' : 'rules';
   openSheet(`<h3>Reading ${files.length>1?files.length+' statements':'your statement'}…</h3><p class="muted" id="impMsg">Opening files…</p>`);
   const say = t => { const el = $('impMsg'); if (el) el.textContent = t; };
   try {
@@ -543,7 +579,9 @@ async function onStatement(e){
       }
       Object.values(groups).forEach(g => { const a = g.amounts.slice().sort((x,y)=>x-y); g.typical = a[Math.floor(a.length/2)]; });
       say(`Found ${parsed.reduce((n,p)=>n+p.tx.length,0)} transactions. Sorting ${Object.keys(groups).length} payees…`);
-      const map = await classify(Object.values(groups));
+      let map;
+      if (ai) try { map = await classify(Object.values(groups)); } catch (err){ console.warn(err); via = 'fallback'; }
+      if (!map) map = ruleClassify(Object.values(groups));
       for (const p of parsed){
         const src = { account:p.account, file:p.file, dates:[] }; sources.push(src);
         for (const t of p.tx){
@@ -556,6 +594,7 @@ async function onStatement(e){
       }
     }
     // PDFs and other formats: the AI reads the whole statement.
+    if (other.length && !ai){ if (!parsed.length) throw new Error('PDF statements need the AI to read them. Add your AI key in Settings, or download the CSV version of the statement instead.'); via = 'rules-nopdf'; other.length = 0; }
     for (const f of other){
       say(`Reading ${f.name}…`);
       const j = await readStatement(f); const src = { account:String(j.account||'Statement').slice(0,60), file:f.name, dates:[] }; sources.push(src);
@@ -584,7 +623,7 @@ async function onStatement(e){
       .map(x => ({ name:x.name, type:x.type, repeat:x.repeat, category:x.category, amount:x.last.amount, last_date:x.last.date }));
     rows.filter(r => r.skip).forEach(r => recs.push({ name:r.sub.name, type:'subscription', repeat:r.sub.repeat, category:'Subscriptions', amount:+r.sub.amount, last_date:r.sub.last_date }));
     const seen = new Set();
-    imp = { rows:rows.filter(r => !r.skip), sources, recs:recs.filter(x => x.name && x.amount > 0 && !isKnown(x.name) && !seen.has(x.name.toLowerCase()) && seen.add(x.name.toLowerCase())).map(x => ({ ...x, on:true })), open:new Set() };
+    imp = { rows:rows.filter(r => !r.skip), sources, recs:recs.filter(x => x.name && x.amount > 0 && !isKnown(x.name) && !seen.has(x.name.toLowerCase()) && seen.add(x.name.toLowerCase())).map(x => ({ ...x, on:true })), open:new Set(), via };
     reviewImport();
   } catch (err){
     openSheet(`<h3>Couldn’t import that</h3><p class="muted">${esc(err instanceof Anthropic.APIError || err instanceof Anthropic.APIConnectionError ? aiErr(err) : (err?.message || 'Try downloading the statement again as a PDF or CSV.'))}</p><div class="acts" style="justify-content:flex-end"><button class="btn" data-act="close">OK</button></div>`);
@@ -599,6 +638,7 @@ function reviewImport(){
   openSheet(`<h3>Review import</h3><p class="muted" style="margin-top:-6px">${r.length} transactions from ${imp.sources.length} statement${imp.sources.length>1?'s':''}</p>
   <div class="grid" style="margin-bottom:12px"><div class="stat"><span>Adding</span><b id="impN">${on.length}</b></div><div class="stat"><span>In / out</span><b style="font-size:17px" id="impIO">${fmt0(sum(on,'income'))} / ${fmt0(sum(on,'expense'))}</b></div></div>
   <p class="muted">Left out: ${r.filter(x => x.dup).length} already in the hub, ${r.filter(x => x.transfer && !x.dup).length} transfers between your own accounts. Tap a month to check it, a category to change it.</p>
+  ${imp.via!=='ai'?`<p class="muted" style="color:var(--hi)">${imp.via==='fallback'?'The AI couldn’t be reached, so':'No AI key, so'} these were sorted with built-in rules${imp.via==='rules-nopdf'?' (PDF files were skipped; they need the AI)':''}. Most should be right; tap any category to fix it. Fixing one fixes that payee everywhere.</p>`:''}
   ${months.map(k => { const xs = r.filter(x => x.date.startsWith(k)), o = xs.filter(x => x.on); return `<details class="list" style="padding:0" data-m="${k}" ${imp.open.has(k)?'open':''}><summary class="row" style="cursor:pointer;list-style:none"><span class="main"><span class="t">${esc(monthName(k))}</span><span class="m">${o.length} of ${xs.length} · in ${fmt0(sum(o,'income'))} · out ${fmt0(sum(o,'expense'))}</span></span><span class="tag">View</span></summary><div data-mb="${k}">${imp.open.has(k) ? xs.map(rowHtml).join('') : ''}</div></details>`; }).join('')}
   ${imp.recs.length?`<h3 style="margin-top:16px">Recurring payments found</h3><p class="muted">Add them to Bills and Subscriptions to get due-date reminders and see the yearly cost.</p>${imp.recs.map((x,k) => `<label class="f c"><input type="checkbox" data-imprec="${k}" ${x.on?'checked':''}><span>${esc(x.name)} · ${esc(fmt(x.amount))} ${esc(x.repeat)} · ${x.type==='subscription'?'subscription':'bill'}</span></label>`).join('')}`:''}
   <div class="acts" style="justify-content:flex-end;position:sticky;bottom:0;background:var(--card);padding-top:10px"><button type="button" class="btn ghost" data-act="close">Cancel</button><button type="button" class="btn" id="impGo">Add ${on.length} transactions</button></div>`);
