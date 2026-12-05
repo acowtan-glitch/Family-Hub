@@ -171,7 +171,7 @@ async function syncItem(env, item){
   for (const r of removed) writes.push(delW(env, tpath(r.transaction_id)));
   writes.push(...billWrites.values());
   writes.push(mergeW(env, `plaidItems/${item.id}`, { cursor, v:4 }));
-  writes.push(mergeW(env, `households/${hid}/banks/${item.id}`, { status:'ok', error:'', lastSync:Date.now(), accounts:Object.values(accounts) }));
+  writes.push(mergeW(env, `households/${hid}/banks/${item.id}`, { status:'ok', error:'', lastSync:Date.now(), ...(Object.keys(accounts).length ? { accounts:Object.values(accounts) } : {}) }));
   await commit(env, writes);
   return { added:count, removed:removed.length, billsPaid:billWrites.size };
 }
