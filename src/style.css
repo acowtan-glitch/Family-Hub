@@ -97,3 +97,7 @@ body.noapp{padding-bottom:0}
 .chg{margin-top:8px;padding-top:8px;border-top:1px solid var(--line);font-size:13px;display:flex;flex-direction:column;gap:3px}
 .chg .btn{align-self:flex-start;margin-top:4px}
 .chips button.on{border-color:var(--hi);background:var(--soft);font-weight:700}
+.msg.u.p{align-self:flex-start;background:var(--card);border:1px solid var(--band2);color:inherit;border-bottom-right-radius:16px;border-bottom-left-radius:4px}
+.msg .who{font-size:12px;font-weight:700;opacity:.75;margin-bottom:2px}
+.tab.new{position:relative}
+.tab.new::after{content:'';position:absolute;top:6px;right:calc(50% - 16px);width:9px;height:9px;border-radius:50%;background:var(--warn)}

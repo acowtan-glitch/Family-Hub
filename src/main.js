@@ -32,7 +32,7 @@ const S = { bills:[], txns:[], items:[], events:[], tasks:[], statements:[], ban
 const COLLS = ['bills','txns','items','events','tasks','statements','banks','debts','goals'];
 let fb = null, auth = null, fs = null, me = null, hid = null, unsubs = [], aiKey = '', ai = null;
 let tab = 'today', pSeg = 'list', mSeg = 'month', debtBill = null, payEdit = null, mOff = 0, busy = false, undoFn = null, brief = (ls.get('fh-brief',{})[today()] || '');
-let chat = { system:null, messages:[], view:[] }, update = null;
+let chatMsgs = [], chatUndo = {}, chatSeen = +(localStorage.getItem('fh-chatseen')||0), update = null;
 
 const nm = id => id==='both' ? 'Both' : ((S.home.names||{})[id] || 'Someone').split(' ')[0];
 const members = () => S.home.members || [];
@@ -260,17 +260,31 @@ function vPlan(){
   <h2>Next two weeks</h2>
   ${Object.entries(ag).map(([d,xs]) => `<div class="day">${esc(dayLabel(d))}</div>${xs.filter(x => x.k!=='task').length?`<div class="list">${xs.filter(x => x.k!=='task').map(itemRow).join('')}</div>`:'<div class="muted" style="margin:0 4px 4px">Free</div>'}`).join('')}`;
 }
+// The chat lives in Firestore, so it survives closing the app and shows live on both phones.
+const thread = () => S.home.chatThread || 'main';
+const threadMsgs = () => chatMsgs.filter(m => (m.thread||'main')===thread());
+const STALE = 3*60*1000;
+function chatRow(c){
+  const mine = c.role==='user' && c.by===me.uid, who = c.role==='user' && !mine ? `<div class="who">${esc(nm(c.by))}</div>` : '';
+  let text = c.text;
+  if (c.status==='thinking') text = Date.now()-(+c.at||0) > STALE ? 'No answer: the app closed before the assistant finished. Ask again.' : (c.by===me.uid ? 'Thinking…' : `Thinking… (asked from ${nm(c.by)}’s phone)`);
+  const chg = c.changes?.length ? `<div class="chg">${c.changes.map(x => `<div>✓ ${esc(x)}</div>`).join('')}${c.undone?'<div class="muted">Undone</div>':chatUndo[c.id]?`<button class="btn sm ghost" data-act="cundo" data-id="${esc(c.id)}">Undo</button>`:''}</div>` : '';
+  return `<div class="msg ${c.role==='user'?(mine?'u':'u p'):'a'}">${who}${esc(text)}${chg}</div>`;
+}
 function vAsk(){
-  return `<h2 style="margin-top:4px">Ask your hub ${chat.view.length?'<button class="btn sm ghost" data-act="newchat">New chat</button>':''}</h2>
+  const ms = threadMsgs(), two = members().length>1;
+  return `<h2 style="margin-top:4px">Ask your hub ${ms.length?'<button class="btn sm ghost" data-act="newchat">New chat</button>':''}</h2>
   <div class="chips">${['How are we doing on budget this month?','Plan dinners for this week from what we have','What bills are coming up?','Which bills could we cut or lower?','Make a shopping list for tacos','What does our week look like?'].map(q => `<button data-act="chip">${esc(q)}</button>`).join('')}</div>
-  <div class="chat" id="chat">${chat.view.map((c,i) => `<div class="msg ${c.role==='user'?'u':'a'}">${esc(c.text)}${c.changes?.length?`<div class="chg">${c.changes.map(x => `<div>✓ ${esc(x)}</div>`).join('')}${c.undone?'<div class="muted">Undone</div>':`<button class="btn sm ghost" data-act="cundo" data-i="${i}">Undo</button>`}</div>`:''}</div>`).join('') || `<div class="card muted">${noAI()?'The assistant needs the hub server (bank connection) or a Claude key in Settings.':'Tell me what happened or what you need, and I’ll update the hub: “bought shoes for $50”, “we switched to Freedom Mobile at $45 a month”, “what was the $201 on Dec 3?”, “find a cheaper phone plan”. Every change shows here with an Undo.'}</div>`}</div>
+  <div class="chat" id="chat">${ms.map(chatRow).join('') || `<div class="card muted">${noAI()?'The assistant needs the hub server (bank connection) or a Claude key in Settings.':`Tell me what happened or what you need, and I’ll update the hub: “bought shoes for $50”, “we switched to Freedom Mobile at $45 a month”, “plan dinners for the week”. Every change shows here with an Undo.${two?` This chat is shared: ${esc(members().map(nm).join(' and '))} both see it live, so you can plan together from anywhere.`:''}`}</div>`}</div>
   ${!ai && hubOn() && aiLeft!==null ? `<p class="muted" style="margin:4px 4px 0;font-size:12px">Free AI left today: about ${Math.round(aiLeft/100)}%</p>` : ''}
   <form class="ask" data-form="ask"><input id="askI" placeholder="${noAI()?'AI is off':'Ask or tell me something…'}" autocomplete="off" aria-label="Ask the assistant" ${noAI()?'disabled':''}><button class="btn sm" ${!noAI()&&!busy?'':'disabled'}>${busy?'…':'Send'}</button></form>`;
 }
 function render(){
   const v = $('view'); if (!v) return;
   const keep = document.activeElement?.id, val = keep ? $(keep)?.value : null;
-  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.tab===tab));
+  if (tab==='ask') seeChat();
+  const unseen = tab!=='ask' && threadMsgs().some(m => +m.at > chatSeen && m.by!==me?.uid && m.status!=='thinking');
+  document.querySelectorAll('.tab').forEach(b => { b.classList.toggle('on', b.dataset.tab===tab); if (b.dataset.tab==='ask') b.classList.toggle('new', unseen); });
   $('hName').textContent = S.home.name || 'Family Hub';
   $('hSub').textContent = members().length>1 ? members().map(nm).join(' & ') : 'Invite your partner in Settings';
   v.innerHTML = ({ today:vToday, money:vMoney, pantry:vPantry, plan:vPlan, ask:vAsk }[tab] || vToday)();
@@ -603,7 +617,7 @@ document.addEventListener('click', e => {
     addgoal:()=>{ openForm('goals'); const f = $('sheet').querySelector('form'); f.elements.name.value = t.dataset.n; f.elements.target.value = t.dataset.t; const home = bankAccts().find(a => /savings/i.test(a.subtype||'') || /home|save/i.test(a.name)); if (home && /emergency/i.test(t.dataset.n)) f.elements.account.value = home.name; (t.dataset.n ? f.elements.target : f.elements.name).focus(); },
     checkin:()=>{ openSheet(checkinHtml()); },
     checkdone:()=>{ saveHome({ checkins:{ ...(S.home.checkins||{}), [weekId()]:{ by:me.uid, at:Date.now() } } }); closeSheet(); toast('Nice work. See you next week'); },
-    cundo:()=>{ const c = chat.view[+t.dataset.i]; if (c?.undo && !c.undone){ c.undo.slice().reverse().forEach(f => f()); c.undone = true; render(); toast('Undone'); } },
+    cundo:()=>{ const id = t.dataset.id, fs2 = chatUndo[id]; if (fs2){ fs2.slice().reverse().forEach(f => f()); delete chatUndo[id]; const m = chatMsgs.find(x => x.id===id); if (m){ const { id:_, ...rest } = m; m.undone = true; w('chat', id, { ...rest, undone:true }); render(); } toast('Undone'); } },
     qa:()=>openQA(), qskip:()=>{ const x = questions()[0]; if (x){ put('txns', x.t.id, { ...x.t, asked:'skip' }); dropAsk(x.t.id); } openQA(); },
     qcat:()=>{ document.querySelectorAll('#sheet [data-act=qcat]').forEach(b => b.classList.toggle('on', b===t)); const f = $('sheet').querySelector('form'); if (f) f.elements.cat.value = t.dataset.v; },
     idea:()=>{ askAI(t.dataset.ask); }, ideax:()=>{ saveHome({ reviewHide:[...(S.home.reviewHide||[]), t.dataset.id].slice(-80) }); },
@@ -613,7 +627,7 @@ document.addEventListener('click', e => {
     payrm:()=>{ const ps = pays().slice(); ps.splice(+t.dataset.i, 1); payEdit = null; saveHome({ pays:ps }); },
     fcacct:()=>{ if (goalAccts().has(t.dataset.v)) return; const n = t.dataset.v, skip = new Set(S.home.fcSkip||[]); skip.has(n) ? skip.delete(n) : skip.add(n); saveHome({ fcSkip:[...skip] }); }, mnext:()=>{ mOff = Math.min(0,mOff+1); render(); },
     budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), stmt:()=>$('stmtFile').click(), bank:()=>connectBank(), banksync:()=>bankSync(true), relink:()=>connectBank(id), unbank:()=>removeBank(id), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
-    chip:()=>askAI(t.textContent), qchip:()=>quick(t.textContent), newchat:()=>{ chat = { system:null, messages:[], view:[] }; render(); },
+    chip:()=>askAI(t.textContent), qchip:()=>quick(t.textContent), newchat:()=>{ saveHome({ chatThread:newId() }); },
     copy:()=>copy(hid), copyapk:()=>copy(APK_URL), signout:()=>{ closeSheet(); signOut(auth); }
   }[a];
   if (act) act();
@@ -895,18 +909,28 @@ async function quick(text){
     if (log.length){ undoFn = () => log.slice().reverse().forEach(l => l.undo()); toast(log.map(l => l.label).join(' · ').slice(0,200), true); } else toast(out.slice(0,180));
   } catch (e){ if (!quickLocal(text)) toast(aiErr(e)); }
 }
+function seeChat(){ const t = Math.max(0, ...threadMsgs().map(m => +m.at||0)); if (t > chatSeen){ chatSeen = t; localStorage.setItem('fh-chatseen', String(t)); } }
+const SHARED = () => `\nThis chat is shared by the household: both partners see it live on their phones and can both write. Each user message starts with the sender's name, like "Natalie: ...". Address people by name when it helps, keep track of what each one said, and when they are planning together (meals, a weekend, a budget), pull their ideas together, point out where they disagree, and suggest a plan they can both say yes to.
+Meal plans: when they agree on dinners, add each one to the schedule as an event titled "Dinner: <meal>" on its day at 17:30 for "both", and put ingredients they don't have (check pantry) on the shopping list (items with onList true), updating existing items instead of adding duplicates.`;
 async function askAI(text){
-  if (!chatOn() || busy) return; busy = true; tab = 'ask';
-  const prov = ai ? 'claude' : 'hub'; if (chat.provider !== prov){ chat.messages = []; chat.provider = prov; chat.system = null; }
-  if (!chat.system) chat.system = RULES();
-  chat.view.push({ role:'user', text }, { role:'assistant', text:'Thinking…' }); render();
-  const n0 = chat.messages.length; chat.messages.push({ role:'user', content:dataMsg(text) });
-  // Older turns keep only the question, so the data isn't sent again and again.
-  for (let i = 0; i < n0; i++){ const m = chat.messages[i]; if (m.role==='user' && typeof m.content==='string' && m.content.startsWith('Current household data')) m.content = m.content.slice(m.content.lastIndexOf('\n\n')+2); }
-  const last = chat.view[chat.view.length-1], log = [];
-  try { last.text = await converse(chat.system, chat.messages, { log }); }
-  catch (e){ last.text = aiErr(e); chat.messages.length = n0; }
-  if (log.length){ last.changes = log.map(l => l.label); last.undo = log.map(l => l.undo); }
+  if (!chatOn() || busy || !me || !hid) return; busy = true; tab = 'ask';
+  const th = thread(), who = nm(me.uid), now = Date.now();
+  const history = threadMsgs().filter(m => m.text && m.status!=='thinking' && m.status!=='error').slice(-20)
+    .map(m => m.role==='user' ? { role:'user', content:`${nm(m.by)}: ${m.text}` } : { role:'assistant', content:m.text });
+  // The API wants turns to alternate; merge back-to-back messages from the same side.
+  const msgs = []; for (const m of history){ const l = msgs.at(-1); if (l && l.role===m.role) l.content += '\n\n'+m.content; else msgs.push({ ...m }); }
+  if (msgs[0]?.role==='assistant') msgs.shift();
+  const q = { role:'user', content:dataMsg(`${who}: ${text}`) };
+  if (msgs.at(-1)?.role==='user'){ const l = msgs.pop(); q.content = dataMsg(`${l.content}\n\n${who}: ${text}`); }
+  msgs.push(q);
+  const uid = newId(), aid = newId();
+  await Promise.all([ w('chat', uid, { thread:th, role:'user', text, by:me.uid, at:now }), w('chat', aid, { thread:th, role:'assistant', text:'', status:'thinking', by:me.uid, at:now+1 }) ]).catch(() => {});
+  render();
+  const log = []; let out = { status:'done' };
+  try { out.text = await converse(RULES()+SHARED(), msgs, { log }); }
+  catch (e){ out = { status:'error', text:aiErr(e) }; }
+  if (log.length){ out.changes = log.map(l => l.label); chatUndo[aid] = log.map(l => l.undo); }
+  await w('chat', aid, { thread:th, role:'assistant', by:me.uid, at:now+1, ...out, text:String(out.text||'Done.').slice(0, 8000) }).catch(() => {});
   busy = false; render();
 }
 async function getBrief(btn){
@@ -1290,6 +1314,14 @@ function openHub(id){
     const q = c==='txns' ? query(collection(fs,'households',hid,c), orderBy('date','desc'), limit(8000)) : collection(fs,'households',hid,c);
     unsubs.push(onSnapshot(q, { includeMetadataChanges:false }, s => { S[c] = s.docs.map(d => ({ id:d.id, ...d.data() })); if ((c==='bills' || c==='txns') && !s.metadata.fromCache) dedupeBills(); if (c==='txns') applyRules(); render(); }, () => sync('off')));
   }
+  let chatFirst = true;
+  unsubs.push(onSnapshot(query(collection(fs,'households',hid,'chat'), orderBy('at','desc'), limit(120)), s => {
+    const before = new Set(chatMsgs.map(m => m.id + (m.status||'')));
+    chatMsgs = s.docs.map(d => ({ id:d.id, ...d.data() })).reverse();
+    if (!chatFirst && native && document.hidden) for (const m of chatMsgs) if (!before.has(m.id + (m.status||'')) && (m.thread||'main')===thread() && m.by!==me.uid && m.status!=='thinking' && m.text)
+      LocalNotifications.schedule({ notifications:[{ id:900000 + Math.floor(Math.random()*90000), title:m.role==='user' ? `${nm(m.by)} in Ask AI` : 'Your assistant replied', body:String(m.text).slice(0,180) }] }).catch(() => {});
+    chatFirst = false; render();
+  }, () => {}));
   unsubs.push(onSnapshot(doc(fs,'households',hid,'private','ai'), s => { aiKey = s.exists() ? String(s.data().key||'') : ''; ai = aiKey ? new Anthropic({ apiKey:aiKey, dangerouslyAllowBrowser:true }) : null; render(); }, () => {}));
   if (ls.get('fh-notif', true)) askNotif();
   // Webhooks keep the hub current; this is a light backup pull when the app is opened.
