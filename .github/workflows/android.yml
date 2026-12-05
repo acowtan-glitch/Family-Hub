@@ -91,6 +91,12 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
+      - name: Firebase config for push notifications
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if node .github/scripts/google-services.mjs android/app/google-services.json; then echo "VITE_PUSH=1" >> "$GITHUB_ENV"; fi
+
       - name: Install and build web app
         run: |
           npm ci

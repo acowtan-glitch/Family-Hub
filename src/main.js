@@ -5,6 +5,7 @@ import { initializeFirestore, connectFirestoreEmulator, persistentLocalCache, pe
 import Anthropic from '@anthropic-ai/sdk';
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
+import { PushNotifications } from '@capacitor/push-notifications';
 import { firebaseConfig as builtInConfig } from './firebase-config.js';
 import { forecast, debtPlan, debtNow, leaks, weekSummary, goalPace, PER_MONTH } from './plan.js';
 import { parseQuick, ALL_CATS, BILL_CATS, CANON, CATS, INC_CATS, RULES_TABLE, WS_TRANSFER, addDays, addMonths, canonName, cleanDesc, dayDiff, nextDue, pad, payeeKey, pd, ruleCategory, ruleClassify, titleCase, today, ymd } from './shared.js';
@@ -581,7 +582,9 @@ function openSettings(){
    ${(S.home.memory||[]).length ? `<p style="margin:8px 0 4px"><b>What it remembers</b></p><div class="list">${(S.home.memory||[]).map((m,i) => `<div class="row"><span class="main"><span class="t" style="font-weight:500">${esc(m)}</span></span><button type="button" class="btn sm ghost" data-act="memx" data-i="${i}">Forget</button></div>`).join('')}</div>` : ''}
    ${hubOn() ? '<div class="acts"><button type="button" class="btn sm ghost" data-act="rerun">Run the money review now</button></div>' : ''}
    <label class="f"><span>Optional: Claude key (platform.claude.com, paid) — used instead of the free AI, and for receipt scanning</span><input name="aikey" type="password" autocomplete="off" placeholder="${aiKey?'Saved. Paste a new key to replace it':'sk-ant-…'}"></label>
+   <h3 style="margin-top:6px">Notifications</h3>
    <label class="f c"><input type="checkbox" name="notif" ${notif?'checked':''}><span>Reminders on this phone (bills, events, to-dos)</span></label>
+   ${pushHtml()}
    <div class="acts" style="justify-content:flex-end"><button class="btn">Save</button></div>
   </form>
   <h3 style="margin-top:18px">Invite your partner</h3>
@@ -628,7 +631,8 @@ document.addEventListener('click', e => {
     fcacct:()=>{ if (goalAccts().has(t.dataset.v)) return; const n = t.dataset.v, skip = new Set(S.home.fcSkip||[]); skip.has(n) ? skip.delete(n) : skip.add(n); saveHome({ fcSkip:[...skip] }); }, mnext:()=>{ mOff = Math.min(0,mOff+1); render(); },
     budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), stmt:()=>$('stmtFile').click(), bank:()=>connectBank(), banksync:()=>bankSync(true), relink:()=>connectBank(id), unbank:()=>removeBank(id), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
     chip:()=>askAI(t.textContent), qchip:()=>quick(t.textContent), newchat:()=>{ saveHome({ chatThread:newId() }); },
-    copy:()=>copy(hid), copyapk:()=>copy(APK_URL), signout:()=>{ closeSheet(); signOut(auth); }
+    pushtest:async ()=>{ toast('Sending…'); try { const r = await bankCall('/push-test'); toast(r.sent ? 'Sent. It should appear in a few seconds.' : r.results?.[0]?.error ? 'Google refused it: ' + String(r.results[0].error).replace(/\s+/g,' ').slice(0, 120) : 'This phone isn’t registered for notifications yet.'); } catch (e){ toast(e.message); } },
+    copy:()=>copy(hid), copyapk:()=>copy(APK_URL), signout:async ()=>{ closeSheet(); if (pushDoc) await w('devices', pushDoc, null).catch(() => {}); signOut(auth); }
   }[a];
   if (act) act();
 });
@@ -666,6 +670,8 @@ document.addEventListener('submit', async e => {
     const key = f.elements.aikey.value.trim();
     if (key){ await setDoc(doc(fs,'households',hid,'private','ai'), { key }).catch(() => toast('Could not save the AI key.')); }
     ls.set('fh-notif', f.elements.notif.checked); if (f.elements.notif.checked) await askNotif(); else cancelReminders();
+    if (f.elements.p_chat){ const pr = { chat:f.elements.p_chat.checked, bank:f.elements.p_bank.checked, ideas:f.elements.p_ideas.checked, alerts:f.elements.p_alerts.checked, bankMin:Math.max(0, +f.elements.p_min.value || 0) };
+      if (JSON.stringify(pr) !== JSON.stringify(myPush())) await saveHome({ [`push.${me.uid}`]:pr }); }
     closeSheet(); toast('Settings saved');
   } else if (k==='addList'){ addToList($('addList').value); $('addList').value=''; }
   else if (k==='quick'){ const v = $('quick').value.trim(); if (v){ $('quick').value=''; quick(v); } }
@@ -925,6 +931,7 @@ async function askAI(text){
   msgs.push(q);
   const uid = newId(), aid = newId();
   await Promise.all([ w('chat', uid, { thread:th, role:'user', text, by:me.uid, at:now }), w('chat', aid, { thread:th, role:'assistant', text:'', status:'thinking', by:me.uid, at:now+1 }) ]).catch(() => {});
+  if (hubOn() && members().length > 1) bankCall('/notify-chat', { text }).catch(() => {});
   render();
   const log = []; let out = { status:'done' };
   try { out.text = await converse(RULES()+SHARED(), msgs, { log }); }
@@ -1229,6 +1236,34 @@ async function saveImport(){
 
 // ---------- phone reminders ----------
 const native = Capacitor.isNativePlatform();
+// Server push (Firebase Cloud Messaging): only in builds made with the Firebase Android config, where it can't crash.
+const PUSH = native && import.meta.env.VITE_PUSH === '1';
+let pushDoc = null, pushOn = false;
+const myPush = () => ({ chat:true, bank:true, ideas:true, alerts:true, bankMin:25, ...((S.home.push||{})[me?.uid]||{}) });
+function pushHtml(){
+  if (!hubOn()) return '';
+  const p = myPush(), c = (k, l) => `<label class="f c"><input type="checkbox" name="p_${k}" ${p[k]?'checked':''}><span>${l}</span></label>`;
+  return `<p class="muted" style="margin:4px 0 8px">${!native ? 'Pushed notifications arrive on the phone app.' : !PUSH ? 'Pushed notifications aren’t set up in this version yet.' : pushOn ? 'These arrive even when Family Hub is closed.' : 'Allow notifications for Family Hub in your phone’s settings to get these.'}</p>
+   ${c('chat','Messages in the shared Ask AI chat')}${c('bank','New bank transactions')}
+   <label class="f" style="margin-left:34px"><span>Only purchases of at least ($)</span><input name="p_min" type="number" step="any" inputmode="decimal" value="${esc(p.bankMin)}"></label>
+   ${c('ideas','Morning money ideas from the assistant')}${c('alerts','Bill went up or possible double charge')}
+   ${PUSH ? '<div class="acts"><button type="button" class="btn sm ghost" data-act="pushtest">Send a test notification</button></div>' : ''}`;
+}
+async function setupPush(){
+  if (!PUSH || !me || !hid) return;
+  try {
+    await PushNotifications.removeAllListeners();
+    await PushNotifications.createChannel({ id:'hub', name:'Family Hub', description:'Chat, bank and money alerts', importance:4, visibility:1 }).catch(() => {});
+    PushNotifications.addListener('registration', async t => {
+      const id = me.uid + '_' + [...t.value].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7).toString(36);
+      pushDoc = id; pushOn = true;
+      await setDoc(ref('devices', id), { uid:me.uid, token:t.value, at:Date.now(), platform:Capacitor.getPlatform() }).catch(() => {});
+    });
+    PushNotifications.addListener('pushNotificationActionPerformed', a => { const t2 = a.notification?.data?.tab; if (t2){ tab = t2; closeSheet(); render(); } });
+    const perm = await PushNotifications.requestPermissions();
+    if (perm.receive === 'granted') await PushNotifications.register();
+  } catch (e){ /* push stays off; the in-app features still work */ }
+}
 let remT = null, remSig = '';
 async function askNotif(){ if (!native) return false; try { const p = await LocalNotifications.requestPermissions(); return p.display==='granted'; } catch(e){ return false; } }
 async function cancelReminders(){ if (!native) return; try { const p = await LocalNotifications.getPending(); if (p.notifications.length) await LocalNotifications.cancel({ notifications:p.notifications.map(n => ({ id:n.id })) }); } catch(e){} remSig = ''; }
@@ -1318,12 +1353,13 @@ function openHub(id){
   unsubs.push(onSnapshot(query(collection(fs,'households',hid,'chat'), orderBy('at','desc'), limit(120)), s => {
     const before = new Set(chatMsgs.map(m => m.id + (m.status||'')));
     chatMsgs = s.docs.map(d => ({ id:d.id, ...d.data() })).reverse();
-    if (!chatFirst && native && document.hidden) for (const m of chatMsgs) if (!before.has(m.id + (m.status||'')) && (m.thread||'main')===thread() && m.by!==me.uid && m.status!=='thinking' && m.text)
+    if (!chatFirst && native && !PUSH && document.hidden) for (const m of chatMsgs) if (!before.has(m.id + (m.status||'')) && (m.thread||'main')===thread() && m.by!==me.uid && m.status!=='thinking' && m.text)
       LocalNotifications.schedule({ notifications:[{ id:900000 + Math.floor(Math.random()*90000), title:m.role==='user' ? `${nm(m.by)} in Ask AI` : 'Your assistant replied', body:String(m.text).slice(0,180) }] }).catch(() => {});
     chatFirst = false; render();
   }, () => {}));
   unsubs.push(onSnapshot(doc(fs,'households',hid,'private','ai'), s => { aiKey = s.exists() ? String(s.data().key||'') : ''; ai = aiKey ? new Anthropic({ apiKey:aiKey, dangerouslyAllowBrowser:true }) : null; render(); }, () => {}));
   if (ls.get('fh-notif', true)) askNotif();
+  setupPush();
   // Webhooks keep the hub current; this is a light backup pull when the app is opened.
   setTimeout(autoBankSync, 5000);
 }

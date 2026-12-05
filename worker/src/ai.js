@@ -117,5 +117,6 @@ export async function reviewHousehold(env, fs, hid){
     } catch (e){ /* allowance spent or model busy: alerts still go out */ }
   }
   await fs.commit(env, [fs.mergeW(env, `households/${hid}`, { review:{ date:today, at:Date.now(), ideas, alerts } })]);
-  return { ideas:ideas.length, alerts:alerts.length };
+  const seen = new Set([...(home.review?.alerts || []).map(a => a.id), ...(home.reviewHide || [])]);
+  return { ideas:ideas.length, alerts:alerts.length, newAlerts:alerts.filter(a => !seen.has(a.id)).map(a => a.text), topIdea:ideas[0] ? `${ideas[0].title}${ideas[0].yearly ? ` (about $${ideas[0].yearly}/yr)` : ''}` : '' };
 }

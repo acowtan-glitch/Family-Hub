@@ -1,6 +1,7 @@
 // Family Hub bank sync: connects bank accounts through Plaid and writes new transactions into the household's hub.
 // Plaid keys and bank access tokens live only here and in a Firestore collection the app can't read.
 import * as AI from './ai.js';
+import * as Push from './push.js';
 import { ALL_CATS, ruleCategory, canonName, titleCase, payeeKey, PAY_RE, nextDue, dayDiff, ymd } from '../../src/shared.js';
 
 const J = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' } });
@@ -17,7 +18,7 @@ async function googleToken(env){
   const pem = sa.private_key.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
   const key = await crypto.subtle.importKey('pkcs8', Uint8Array.from(atob(pem), c => c.charCodeAt(0)), { name:'RSASSA-PKCS1-v1_5', hash:'SHA-256' }, false, ['sign']);
   const now = Math.floor(Date.now()/1000);
-  const unsigned = b64uStr(JSON.stringify({ alg:'RS256', typ:'JWT' })) + '.' + b64uStr(JSON.stringify({ iss:sa.client_email, scope:'https://www.googleapis.com/auth/datastore', aud:'https://oauth2.googleapis.com/token', iat:now, exp:now+3600 }));
+  const unsigned = b64uStr(JSON.stringify({ alg:'RS256', typ:'JWT' })) + '.' + b64uStr(JSON.stringify({ iss:sa.client_email, scope:'https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase.messaging', aud:'https://oauth2.googleapis.com/token', iat:now, exp:now+3600 }));
   const jwt = unsigned + '.' + b64u(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(unsigned)));
   const r = await fetch('https://oauth2.googleapis.com/token', { method:'POST', headers:{ 'content-type':'application/x-www-form-urlencoded' }, body:`grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${jwt}` });
   const j = await r.json(); if (!j.access_token) throw new Fail('Server could not sign in to Firebase', 500);
@@ -50,7 +51,7 @@ const setW = (env, path, data) => ({ update:{ name:docName(env, path), fields:to
 const mergeW = (env, path, data) => ({ update:{ name:docName(env, path), fields:toF(data) }, updateMask:{ fieldPaths:Object.keys(data).map(k => /^[A-Za-z_][A-Za-z_0-9]*$/.test(k) ? k : '`'+k+'`') } });
 const delW = (env, path) => ({ delete:docName(env, path) });
 
-const FS = { getDoc, runQuery, commit, mergeW, docName };
+const FS = { getDoc, runQuery, commit, mergeW, delW, docName, token:googleToken };
 
 // ---------- who is calling ----------
 async function member(env, req, hid){
@@ -155,7 +156,7 @@ async function syncItem(env, item){
   const mine = new Map(existing.filter(x => x.source === 'bank').map(x => [x.id, x]));
   existing = existing.filter(x => x.source !== 'bank');
   const used = new Set(), bills = fresh.length ? await runQuery(env, `households/${hid}`, { from:[{ collectionId:'bills' }] }) : [], billWrites = new Map();
-  let count = 0;
+  let count = 0; const news = [];
   for (const t of fresh){
     const x = toTxn(t, accounts);
     if (t.pending_transaction_id) writes.push(delW(env, tpath(t.pending_transaction_id)));
@@ -163,7 +164,7 @@ async function syncItem(env, item){
     if (m){ used.add(m.id); writes.push(delW(env, tpath(t.transaction_id))); continue; }
     const prev = mine.get(`bank_${t.transaction_id}`);
     if (prev?.edited){ x.note = prev.note; x.category = prev.category; x.edited = true; }
-    writes.push(setW(env, tpath(t.transaction_id), x)); if (!prev) count++;
+    writes.push(setW(env, tpath(t.transaction_id), x)); if (!prev){ count++; if (dayDiff(x.date, ymd(new Date())) <= 3) news.push(x); }
     // A posted payment that matches a bill moves the bill to its next due date.
     if (x.kind === 'expense' && !x.pending){
       const b = bills.find(b => !b.paidOn && Math.abs((+b.amount||0) - x.amount) <= Math.max(1, x.amount*0.03) && Math.abs(dayDiff(x.date, b.due)) <= 12 && (payeeKey(b.name) === payeeKey(x.note) || String(b.name).toLowerCase().split(/\s+/).some(w => w.length > 2 && x.note.toLowerCase().includes(w))));
@@ -178,15 +179,26 @@ async function syncItem(env, item){
   writes.push(mergeW(env, `plaidItems/${item.id}`, { cursor, v:5 }));
   writes.push(mergeW(env, `households/${hid}/banks/${item.id}`, { status:'ok', error:'', lastSync:Date.now(), ...(Object.keys(accounts).length ? { accounts:Object.values(accounts), balances:Object.values(balances) } : {}) }));
   await commit(env, writes);
+  // Tell the family about new money moving (each person picks what they hear about in Settings).
+  // Skipped on the first sync of a new bank, which brings months of history.
+  if (news.length && start) for (const m of Push.bankMessage(news)) await Push.send(env, FS, hid, { ...m, except:item.quiet }).catch(() => {});
   return { added:count, removed:removed.length, billsPaid:billWrites.size };
 }
 const itemsOf = (env, hid) => runQuery(env, '', { from:[{ collectionId:'plaidItems' }], where:{ fieldFilter:{ field:{ fieldPath:'hid' }, op:'EQUAL', value:{ stringValue:hid } } } });
-async function syncAll(env, items){
+async function syncAll(env, items, quiet){
+  if (quiet) items = items.map(i => ({ ...i, quiet }));
   const out = { added:0, removed:0, billsPaid:0, errors:[] };
   for (const it of items){ try { const r = await syncItem(env, it); out.added += r.added; out.removed += r.removed; out.billsPaid += r.billsPaid; } catch (e){ out.errors.push(`${it.institution||'Bank'}: ${e.message}`); } }
   return out;
 }
 
+// The daily review, then a push for anything new: alerts first (they can cost money), then the ideas.
+async function reviewAndTell(env, hid, only){
+  const r = await AI.reviewHousehold(env, FS, hid); if (!r) return r;
+  if (r.newAlerts?.length) await Push.send(env, FS, hid, { kind:'alerts', tab:'today', tag:'alerts', title:r.newAlerts.length > 1 ? `${r.newAlerts.length} things to check` : 'Something to check', body:r.newAlerts.join(' '), only }).catch(() => {});
+  if (r.ideas) await Push.send(env, FS, hid, { kind:'ideas', tab:'today', tag:'ideas', title:`${r.ideas} money idea${r.ideas > 1 ? 's' : ''} from your assistant`, body:r.topIdea || 'Open Family Hub to see them.', only }).catch(() => {});
+  return r;
+}
 // ---------- routes ----------
 async function handle(req, env, ctx){
   const url = new URL(req.url), path = url.pathname;
@@ -233,8 +245,14 @@ async function handle(req, env, ctx){
   }
   if (path === '/ai-usage') return J({ ok:true, used:Math.round(await AI.usedToday(env, getDoc)), daily:AI.DAILY });
   if (path === '/web') return J({ ok:true, ...(await AI.readPage(body.url)) });
-  if (path === '/review'){ const h = await getDoc(env, `households/${hid}`); if (h?.review?.date) await commit(env, [mergeW(env, `households/${hid}`, { review:{ ...h.review, date:'' } })]); return J({ ok:true, ...(await AI.reviewHousehold(env, FS, hid) || {}) }); }
-  if (path === '/sync') return J({ ok:true, ...(await syncAll(env, await itemsOf(env, hid))) });
+  if (path === '/review'){ const h = await getDoc(env, `households/${hid}`); if (h?.review?.date) await commit(env, [mergeW(env, `households/${hid}`, { review:{ ...h.review, date:'' } })]); const r = await reviewAndTell(env, hid, uid) || {}; return J({ ok:true, ideas:r.ideas, alerts:r.alerts }); }
+  if (path === '/sync') return J({ ok:true, ...(await syncAll(env, await itemsOf(env, hid), uid)) });
+  if (path === '/notify-chat'){
+    const text = String(body.text||'').slice(0, 240); if (!text) throw new Fail('Nothing to send');
+    const h = await getDoc(env, `households/${hid}`), name = String(h?.names?.[uid] || 'Your partner').split(' ')[0];
+    return J({ ok:true, ...(await Push.send(env, FS, hid, { kind:'chat', tab:'ask', tag:'chat', title:`${name} in Ask AI`, body:text, except:uid })) });
+  }
+  if (path === '/push-test') return J({ ok:true, ...(await Push.send(env, FS, hid, { kind:'test', title:'Family Hub', body:'Notifications are working on this phone.', only:uid })) });
   if (path === '/relinked'){ const it = await getDoc(env, `plaidItems/${body.item}`); if (!it || it.hid !== hid) throw new Fail('Bank not found', 404); return J({ ok:true, ...(await syncAll(env, [it])) }); }
   if (path === '/remove'){
     const it = await getDoc(env, `plaidItems/${body.item}`); if (!it || it.hid !== hid) throw new Fail('Bank not found', 404);
@@ -253,6 +271,6 @@ export default {
   async scheduled(event, env, ctx){
     const items = await runQuery(env, '', { from:[{ collectionId:'plaidItems' }] });
     // Sync banks first, then the once-a-day review for each household (skips if already done today).
-    ctx.waitUntil(syncAll(env, items).then(async () => { for (const hid of [...new Set(items.map(i => i.hid))]) await AI.reviewHousehold(env, FS, hid).catch(() => {}); }));
+    ctx.waitUntil(syncAll(env, items).then(async () => { for (const hid of [...new Set(items.map(i => i.hid))]) await reviewAndTell(env, hid).catch(() => {}); }));
   },
 };
