@@ -1,7 +1,7 @@
 import '@fontsource-variable/manrope';
 import { initializeApp } from 'firebase/app';
 import { getAuth, connectAuthEmulator, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, updateProfile } from 'firebase/auth';
-import { initializeFirestore, connectFirestoreEmulator, persistentLocalCache, persistentSingleTabManager, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, onSnapshot, query, orderBy, limit, arrayUnion } from 'firebase/firestore';
+import { initializeFirestore, connectFirestoreEmulator, persistentLocalCache, persistentSingleTabManager, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, onSnapshot, query, orderBy, limit, arrayUnion, writeBatch } from 'firebase/firestore';
 import Anthropic from '@anthropic-ai/sdk';
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
@@ -13,7 +13,7 @@ const VERSION = Number(__APP_VERSION__) || 0;
 const MODEL = 'claude-opus-5-5';
 
 // ---------- helpers ----------
-const CATS = ['Groceries','Housing','Utilities','Transport','Dining','Kids','Health','Entertainment','Shopping','Subscriptions','Insurance','Savings','Income','Other'];
+const CATS = ['Groceries','Housing','Utilities','Transport','Dining','Kids','Health','Entertainment','Shopping','Subscriptions','Insurance','Debt & loans','Savings','Income','Other'];
 const INC_CATS = ['Paycheque','Side income','Gifts & other income','Refunds','Interest'];
 const ALL_CATS = [...CATS, ...INC_CATS];
 const LOCS = ['Fridge','Freezer','Pantry','Household','Other'];
@@ -83,6 +83,13 @@ function put(coll,id,body){
   if (i>=0) arr[i] = { id, ...b }; else arr.push({ id, ...b });
   render(); return w(coll,id,b);
 }
+// Many writes at once (statement imports): Firestore batches of up to 400, one screen refresh.
+async function putMany(list){
+  const stamp = Date.now();
+  const items = list.map(([coll,id,body]) => { const b = { ...body }; delete b.id; b.updated = stamp; if (me) b.by = b.by || me.uid; const arr = S[coll], i = arr.findIndex(x => x.id===id); if (i>=0) arr[i] = { id, ...b }; else arr.push({ id, ...b }); return [coll,id,b]; });
+  render();
+  for (let k = 0; k < items.length; k += 400){ const wb = writeBatch(fs); items.slice(k, k+400).forEach(([coll,id,b]) => wb.set(ref(coll,id), b)); await wb.commit(); }
+}
 function del(coll,id){ const r = S[coll].find(x => x.id===id); if(!r) return; lastDel = { coll, r }; S[coll] = S[coll].filter(x => x.id!==id); render(); w(coll,id,null); toast('Deleted',true); }
 function saveHome(patch){ S.home = { ...S.home, ...patch }; render(); return updateDoc(doc(fs,'households',hid), patch).catch(() => toast('Could not save settings.')); }
 
@@ -116,7 +123,7 @@ function mountShell(){
   <div class="sheet-bg" id="sheetBg"><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div></div>
   <div class="toast" id="toast"><span id="toastT"></span><button id="toastU" hidden>Undo</button></div>
   <input type="file" id="receipt" accept="image/*" hidden>
-  <input type="file" id="stmtFile" accept="application/pdf,.pdf,text/csv,.csv,text/plain" hidden>`;
+  <input type="file" id="stmtFile" accept="application/pdf,.pdf,text/csv,.csv,text/plain" multiple hidden>`;
   $('sheetBg').addEventListener('click', e => { if (e.target.id==='sheetBg') closeSheet(); });
   $('toastU').onclick = () => { if (lastDel){ const { coll, r } = lastDel; put(coll, r.id, r); lastDel = null; } $('toast').classList.remove('on'); };
   $('receipt').addEventListener('change', onReceipt);
@@ -437,7 +444,7 @@ function stmtCard(){
   const st = S.statements.slice().sort((a,b) => String(b.periodEnd).localeCompare(a.periodEnd));
   const due = !st.some(x => String(x.periodEnd||'') >= lastMonthKey()+'-27');
   return `${due?`<p style="margin:0 0 10px"><b>${esc(pd(lastMonthKey()+'-01').toLocaleDateString('en-CA',{month:'long'}))} statement not imported yet.</b></p>`:''}
-  <p class="muted" style="margin:0 0 8px">Download your monthly statement (PDF or CSV) from your bank’s app, then tap Import. The AI sorts every transaction; you review before anything is saved. Items you already added by hand are skipped.</p>
+  <p class="muted" style="margin:0 0 8px">Download your statements (Wealthsimple CSV, or PDF from any bank) and tap Import. You can pick several months at once. The AI sorts every transaction; you review before anything is saved. Items you already added by hand are skipped.</p>
   ${st.slice(0,4).map(x => `<div class="cat"><div class="l"><span>${esc(x.account||'Statement')} · ${esc(short(x.periodStart||x.periodEnd))}–${esc(short(x.periodEnd))}</span><span>${esc(x.count)} added</span></div></div>`).join('')}`;
 }
 const STMT_SCHEMA = { type:'object', additionalProperties:false, required:['account','period_start','period_end','transactions','subscriptions'], properties:{
@@ -467,49 +474,159 @@ async function readStatement(file){
   return JSON.parse(msg.content.filter(b => b.type==='text').map(b => b.text).join(''));
 }
 let imp = null;
+// Simple CSV reader (handles quoted fields with commas and doubled quotes).
+function csvRows(text){
+  const out = []; let row = [], f = '', q = false;
+  for (let i = 0; i < text.length; i++){
+    const c = text[i];
+    if (q){ if (c === '"'){ if (text[i+1] === '"'){ f += '"'; i++; } else q = false; } else f += c; }
+    else if (c === '"') q = true; else if (c === ','){ row.push(f); f = ''; }
+    else if (c === '\n' || c === '\r'){ if (c === '\r' && text[i+1] === '\n') i++; row.push(f); f = ''; if (row.some(x => x !== '')) out.push(row); row = []; }
+    else f += c;
+  }
+  row.push(f); if (row.some(x => x !== '')) out.push(row);
+  return out;
+}
+// Wealthsimple statement CSV: date, transaction (type code), description, amount, balance, currency.
+const WS_TRANSFER = /^(TRFIN|TRFOUT|TRFINTF|TRFOUTTF|EFT)$/;
+function parseWealthsimple(text, file){
+  const rows = csvRows(text.replace(/^﻿/, '')); if (rows.length < 1) return null;
+  const h = rows[0].map(x => x.trim().toLowerCase());
+  const ix = n => h.indexOf(n); if (ix('date') < 0 || ix('transaction') < 0 || ix('description') < 0 || ix('amount') < 0) return null;
+  const tx = rows.slice(1).map(r => ({ date:r[ix('date')], type:String(r[ix('transaction')]||'').trim().toUpperCase(), raw:String(r[ix('description')]||'').trim(), value:parseFloat(r[ix('amount')]) }))
+    .filter(t => /^\d{4}-\d{2}-\d{2}$/.test(t.date) && isFinite(t.value) && t.value !== 0);
+  const m = file.name.match(/^([A-Za-z]+)-/);
+  return { account:`Wealthsimple${m ? ' '+m[1] : ''}`, file:file.name, tx };
+}
+const cleanDesc = s => String(s).replace(/\s+#?\d{3,}.*$/, '').replace(/\s+(ON|QC|BC|AB|MB|SK|NS|NB|NL|PE)$/i, '').replace(/\s{2,}/g, ' ').trim().toLowerCase();
+const CLASSIFY_SCHEMA = { type:'object', additionalProperties:false, required:['items'], properties:{ items:{ type:'array', items:{ type:'object', additionalProperties:false,
+  required:['key','name','category','transfer','recurring','repeat'], properties:{
+    key:{ type:'string' }, name:{ type:'string', description:'Short readable name, e.g. "Tim Hortons", "Rent", "MDG Finance loan"' },
+    category:{ type:'string', enum:ALL_CATS }, transfer:{ type:'boolean' },
+    recurring:{ type:'string', enum:['none','bill','subscription'] }, repeat:{ type:'string', enum:['monthly','biweekly','weekly','yearly','none'] } } } } } };
+async function classify(groups){
+  const list = groups.map(g => ({ key:g.key, type:g.type, description:g.sample, direction:g.kind==='income'?'in':'out', count:g.count, months:g.months.size, typical_amount:g.typical }));
+  const stream = ai.beta.messages.stream({
+    model: MODEL, max_tokens: 64000,
+    output_config: { effort:'medium', format:{ type:'json_schema', schema:CLASSIFY_SCHEMA } },
+    betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
+    messages: [{ role:'user', content:`These are the distinct payees from a household's Wealthsimple bank statements (Ontario, Canada; CAD). Return one item per key.
+- category: spending categories ${CATS.join(', ')}; money-in categories ${INC_CATS.join(', ')}. Employer direct deposits are Paycheque; insurance or benefit payouts are Refunds or Gifts & other income as fits; refunds are Refunds; interest is Interest; promos or giveaways are Gifts & other income.
+- Loan, line-of-credit, rent-advance, payday-loan and credit card payments are category Debt & loans (not transfers).
+- transfer: true only for moving money between the person's own accounts (transfers to or from their other Wealthsimple accounts, TFSA, savings, and e-Transfers to or from their own accounts at other banks such as Tangerine or TD, or to their own name). Rent, people, and bill payments are not transfers.
+- recurring: "bill" for regular obligations (rent, loans, insurance, phone, utilities, credit cards), "subscription" for streaming, apps, games, cloud storage, memberships; otherwise "none". Base it on the description and how many months it appears in. repeat is its usual cycle.
+Type codes: SPEND card purchase, SPEND_REFUND refund, AFT_IN direct deposit, AFT_OUT pre-authorized debit, OBP_OUT online bill payment, E_TRFIN/E_TRFOUT Interac e-Transfer, INT interest, CASHBACK reimbursement, GIVEAWAY promo.
+Payees (JSON): ${JSON.stringify(list)}` }]
+  });
+  const msg = await stream.finalMessage();
+  if (msg.stop_reason === 'refusal') throw new Error('The assistant could not sort these transactions.');
+  if (msg.stop_reason === 'max_tokens') throw new Error('Too many payees to sort at once. Try fewer months at a time.');
+  const map = {}; for (const it of JSON.parse(msg.content.filter(b => b.type==='text').map(b => b.text).join('')).items || []) map[it.key] = it;
+  return map;
+}
+const fpOf = (date, amount, kind, raw) => `${date}|${amount.toFixed(2)}|${kind}|${String(raw).toLowerCase().slice(0,60)}`;
 async function onStatement(e){
-  const file = e.target.files[0]; e.target.value = ''; if (!file || !ai) return;
-  openSheet('<h3>Reading your statement…</h3><p class="muted">The AI is sorting every transaction. This can take up to a minute for a busy month.</p>');
+  const files = [...e.target.files]; e.target.value = ''; if (!files.length || !ai) return;
+  openSheet(`<h3>Reading ${files.length>1?files.length+' statements':'your statement'}…</h3><p class="muted" id="impMsg">Opening files…</p>`);
+  const say = t => { const el = $('impMsg'); if (el) el.textContent = t; };
   try {
-    const j = await readStatement(file);
-    const used = new Set();
-    const rows = (j.transactions||[]).filter(t => /^\d{4}-\d{2}-\d{2}$/.test(t.date) && +t.amount > 0).map((t, i) => {
-      const kind = t.direction==='in' ? 'income' : 'expense', amount = Math.round(+t.amount*100)/100;
-      const dup = S.txns.find(x => !used.has(x.id) && x.kind===kind && Math.abs((+x.amount||0) - amount) < 0.01 && Math.abs(dayDiff(x.date, t.date)) <= 3);
-      if (dup) used.add(dup.id);
-      const bill = kind==='expense' ? openBills().find(b => Math.abs((+b.amount||0) - amount) <= Math.max(1, amount*0.03) && String(b.name).toLowerCase().split(/\s+/).some(w => w.length > 2 && t.description.toLowerCase().includes(w)) && dayDiff(t.date, b.due) <= 12) : null;
-      return { i, date:t.date, note:String(t.description||'').slice(0,80), amount, kind, category:ALL_CATS.includes(t.category) ? t.category : 'Other', transfer:!!t.transfer, dup:!!dup, bill:bill?.id || null, on:!dup && !t.transfer };
-    });
+    const parsed = [], other = [];
+    for (const f of files){ if (/\.(csv|txt)$/i.test(f.name) || /csv|text/.test(f.type)){ const p = parseWealthsimple(await f.text(), f); if (p) { parsed.push(p); continue; } } other.push(f); }
+    const rows = [], sources = []; let i = 0;
+    // Exact rows from Wealthsimple CSVs; the AI only sorts distinct payees.
+    if (parsed.length){
+      const groups = {};
+      for (const p of parsed) for (const t of p.tx){
+        const kind = t.value > 0 ? 'income' : 'expense', key = `${t.type}|${cleanDesc(t.raw)}|${kind}`;
+        const g = groups[key] ||= { key, type:t.type, sample:t.raw, kind, count:0, months:new Set(), amounts:[] };
+        g.count++; g.months.add(t.date.slice(0,7)); g.amounts.push(Math.abs(t.value));
+      }
+      Object.values(groups).forEach(g => { const a = g.amounts.slice().sort((x,y)=>x-y); g.typical = a[Math.floor(a.length/2)]; });
+      say(`Found ${parsed.reduce((n,p)=>n+p.tx.length,0)} transactions. Sorting ${Object.keys(groups).length} payees…`);
+      const map = await classify(Object.values(groups));
+      for (const p of parsed){
+        const src = { account:p.account, file:p.file, dates:[] }; sources.push(src);
+        for (const t of p.tx){
+          const kind = t.value > 0 ? 'income' : 'expense', key = `${t.type}|${cleanDesc(t.raw)}|${kind}`, c = map[key] || {};
+          const amount = Math.round(Math.abs(t.value)*100)/100; src.dates.push(t.date);
+          rows.push({ i:i++, src, date:t.date, note:String(c.name || t.raw).slice(0,80), raw:t.raw, amount, kind, key,
+            category:ALL_CATS.includes(c.category) ? c.category : (kind==='income' ? 'Gifts & other income' : 'Other'),
+            transfer:WS_TRANSFER.test(t.type) || !!c.transfer, fp:fpOf(t.date, amount, kind, t.raw), recurring:c.recurring||'none', repeat:c.repeat||'monthly' });
+        }
+      }
+    }
+    // PDFs and other formats: the AI reads the whole statement.
+    for (const f of other){
+      say(`Reading ${f.name}…`);
+      const j = await readStatement(f); const src = { account:String(j.account||'Statement').slice(0,60), file:f.name, dates:[] }; sources.push(src);
+      for (const t of j.transactions||[]){ if (!/^\d{4}-\d{2}-\d{2}$/.test(t.date) || !(+t.amount > 0)) continue;
+        const kind = t.direction==='in' ? 'income' : 'expense', amount = Math.round(+t.amount*100)/100; src.dates.push(t.date);
+        rows.push({ i:i++, src, date:t.date, note:String(t.description||'').slice(0,80), raw:t.description, amount, kind, key:'', category:ALL_CATS.includes(t.category) ? t.category : 'Other', transfer:!!t.transfer, fp:fpOf(t.date, amount, kind, t.description), recurring:'none', repeat:'monthly' }); }
+      for (const s of j.subscriptions||[]) rows.push({ i:i++, src, sub:s, skip:true });
+    }
+    // Duplicates: exact match with an earlier import, or a hand-entered item with the same amount within 3 days.
+    const fps = new Set(S.txns.map(x => x.fp).filter(Boolean)), used = new Set();
+    for (const r of rows){ if (r.skip) continue;
+      let dup = fps.has(r.fp);
+      if (!dup){ const m = S.txns.find(x => !used.has(x.id) && x.source!=='statement' && x.kind===r.kind && Math.abs((+x.amount||0)-r.amount) < 0.01 && Math.abs(dayDiff(x.date, r.date)) <= 3); if (m){ used.add(m.id); dup = true; } }
+      r.dup = dup;
+      r.bill = r.kind==='expense' ? (openBills().find(b => Math.abs((+b.amount||0)-r.amount) <= Math.max(1, r.amount*0.03) && String(b.name).toLowerCase().split(/\s+/).some(w => w.length > 2 && String(r.raw).toLowerCase().includes(w)) && Math.abs(dayDiff(r.date, b.due)) <= 12)?.id || null) : null;
+      r.on = !dup && !r.transfer;
+    }
+    // Recurring bills and subscriptions not already in the hub.
     const known = S.bills.map(b => String(b.name).toLowerCase());
-    const subs = (j.subscriptions||[]).filter(x => x.name && +x.amount > 0 && !known.some(k => k.includes(String(x.name).toLowerCase().split(' ')[0]))).map(x => ({ ...x, on:true }));
-    imp = { account:String(j.account||'Statement').slice(0,60), periodStart:j.period_start, periodEnd:j.period_end || (rows.map(r => r.date).sort().pop() || today()), rows, subs, file:file.name.slice(0,80) };
+    const isKnown = n => { const w = String(n).toLowerCase().split(/\s+/)[0]; return w.length > 2 && known.some(k => k.includes(w)); };
+    const rec = {};
+    for (const r of rows){ if (r.skip || r.kind!=='expense' || r.transfer || r.recurring==='none' || !r.key) continue;
+      const x = rec[r.key] ||= { name:r.note, type:r.recurring, repeat:r.repeat==='none'?'monthly':r.repeat, category:r.category, dates:[], last:null };
+      x.dates.push(r.date); if (!x.last || r.date >= x.last.date) x.last = r; }
+    const recs = Object.values(rec).filter(x => new Set(x.dates.map(d => d.slice(0,7))).size >= 2 || x.type==='subscription')
+      .map(x => ({ name:x.name, type:x.type, repeat:x.repeat, category:x.category, amount:x.last.amount, last_date:x.last.date }));
+    rows.filter(r => r.skip).forEach(r => recs.push({ name:r.sub.name, type:'subscription', repeat:r.sub.repeat, category:'Subscriptions', amount:+r.sub.amount, last_date:r.sub.last_date }));
+    const seen = new Set();
+    imp = { rows:rows.filter(r => !r.skip), sources, recs:recs.filter(x => x.name && x.amount > 0 && !isKnown(x.name) && !seen.has(x.name.toLowerCase()) && seen.add(x.name.toLowerCase())).map(x => ({ ...x, on:true })), open:new Set() };
     reviewImport();
   } catch (err){
-    openSheet(`<h3>Couldn’t import that statement</h3><p class="muted">${esc(err instanceof Anthropic.APIError || err instanceof Anthropic.APIConnectionError ? aiErr(err) : (err?.message || 'Try downloading the statement again as a PDF or CSV.'))}</p><div class="acts" style="justify-content:flex-end"><button class="btn" data-act="close">OK</button></div>`);
+    openSheet(`<h3>Couldn’t import that</h3><p class="muted">${esc(err instanceof Anthropic.APIError || err instanceof Anthropic.APIConnectionError ? aiErr(err) : (err?.message || 'Try downloading the statement again as a PDF or CSV.'))}</p><div class="acts" style="justify-content:flex-end"><button class="btn" data-act="close">OK</button></div>`);
   }
 }
+const monthName = k => pd(k+'-01').toLocaleDateString('en-CA',{month:'long',year:'numeric'});
 function reviewImport(){
-  const r = imp.rows, on = r.filter(x => x.on), out = on.filter(x => x.kind==='expense').reduce((a,x)=>a+x.amount,0), inc = on.filter(x => x.kind==='income').reduce((a,x)=>a+x.amount,0);
-  openSheet(`<h3>${esc(imp.account)}</h3><p class="muted" style="margin-top:-6px">${esc(short(imp.periodStart||imp.periodEnd))} to ${esc(short(imp.periodEnd))} · ${r.length} transactions found</p>
-  <div class="grid" style="margin-bottom:12px"><div class="stat"><span>Adding</span><b>${on.length}</b></div><div class="stat"><span>In / out</span><b style="font-size:17px">${fmt0(inc)} / ${fmt0(out)}</b></div></div>
-  <p class="muted">Unticked: ${r.filter(x => x.dup).length} already in the hub, ${r.filter(x => x.transfer).length} transfers between your accounts. Tap a category to change it.</p>
-  <div class="list">${r.map(x => `<div class="row" style="gap:10px"><input type="checkbox" data-imp="${x.i}" ${x.on?'checked':''} style="width:22px;height:22px;flex:none" aria-label="Include ${esc(x.note)}"><span class="main"><span class="t">${esc(x.note)}</span><span class="m">${esc(short(x.date))}${x.dup?' · already added':''}${x.transfer?' · transfer':''}${x.bill?' · pays '+esc(S.bills.find(b => b.id===x.bill)?.name||'bill'):''}</span>
-    <select data-impc="${x.i}" style="margin-top:4px;min-height:34px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:14px;max-width:100%">${(x.kind==='income' ? [...INC_CATS,'Income','Other'] : CATS).map(c => `<option ${c===x.category?'selected':''}>${esc(c)}</option>`).join('')}</select></span><span class="amt" style="${x.kind==='income'?'color:var(--ok)':''}">${x.kind==='income'?'+':''}${fmt(x.amount)}</span></div>`).join('')}</div>
-  ${imp.subs.length?`<h3 style="margin-top:16px">Subscriptions found</h3><p class="muted">Add them to your Subscriptions list so you can see what they cost per year.</p>${imp.subs.map((x,k) => `<label class="f c"><input type="checkbox" data-imps="${k}" ${x.on?'checked':''}><span>${esc(x.name)} · ${esc(fmt(x.amount))} ${esc(x.repeat)}</span></label>`).join('')}`:''}
+  const r = imp.rows, on = r.filter(x => x.on);
+  const sum = (xs, k) => xs.filter(x => x.kind===k).reduce((a,x)=>a+x.amount,0);
+  const months = [...new Set(r.map(x => x.date.slice(0,7)))].sort().reverse();
+  const rowHtml = x => `<div class="row" style="gap:10px"><input type="checkbox" data-imp="${x.i}" ${x.on?'checked':''} style="width:22px;height:22px;flex:none" aria-label="Include ${esc(x.note)}"><span class="main"><span class="t">${esc(x.note)}</span><span class="m">${esc(short(x.date))} · <button type="button" class="tag" data-impcat="${x.i}" style="border:0">${esc(x.category)}</button>${x.dup?' · already added':''}${x.transfer?' · transfer':''}${x.bill?' · pays '+esc(S.bills.find(b => b.id===x.bill)?.name||'bill'):''}</span></span><span class="amt" style="${x.kind==='income'?'color:var(--ok)':''}">${x.kind==='income'?'+':''}${fmt(x.amount)}</span></div>`;
+  openSheet(`<h3>Review import</h3><p class="muted" style="margin-top:-6px">${r.length} transactions from ${imp.sources.length} statement${imp.sources.length>1?'s':''}</p>
+  <div class="grid" style="margin-bottom:12px"><div class="stat"><span>Adding</span><b id="impN">${on.length}</b></div><div class="stat"><span>In / out</span><b style="font-size:17px" id="impIO">${fmt0(sum(on,'income'))} / ${fmt0(sum(on,'expense'))}</b></div></div>
+  <p class="muted">Left out: ${r.filter(x => x.dup).length} already in the hub, ${r.filter(x => x.transfer && !x.dup).length} transfers between your own accounts. Tap a month to check it, a category to change it.</p>
+  ${months.map(k => { const xs = r.filter(x => x.date.startsWith(k)), o = xs.filter(x => x.on); return `<details class="list" style="padding:0" data-m="${k}" ${imp.open.has(k)?'open':''}><summary class="row" style="cursor:pointer;list-style:none"><span class="main"><span class="t">${esc(monthName(k))}</span><span class="m">${o.length} of ${xs.length} · in ${fmt0(sum(o,'income'))} · out ${fmt0(sum(o,'expense'))}</span></span><span class="tag">View</span></summary><div data-mb="${k}">${imp.open.has(k) ? xs.map(rowHtml).join('') : ''}</div></details>`; }).join('')}
+  ${imp.recs.length?`<h3 style="margin-top:16px">Recurring payments found</h3><p class="muted">Add them to Bills and Subscriptions to get due-date reminders and see the yearly cost.</p>${imp.recs.map((x,k) => `<label class="f c"><input type="checkbox" data-imprec="${k}" ${x.on?'checked':''}><span>${esc(x.name)} · ${esc(fmt(x.amount))} ${esc(x.repeat)} · ${x.type==='subscription'?'subscription':'bill'}</span></label>`).join('')}`:''}
   <div class="acts" style="justify-content:flex-end;position:sticky;bottom:0;background:var(--card);padding-top:10px"><button type="button" class="btn ghost" data-act="close">Cancel</button><button type="button" class="btn" id="impGo">Add ${on.length} transactions</button></div>`);
-  $('sheet').querySelectorAll('[data-imp]').forEach(c => c.onchange = () => { imp.rows[+c.dataset.imp].on = c.checked; const n = imp.rows.filter(x => x.on).length; $('impGo').textContent = `Add ${n} transactions`; });
-  $('sheet').querySelectorAll('[data-impc]').forEach(c => c.onchange = () => { imp.rows[+c.dataset.impc].category = c.value; });
-  $('sheet').querySelectorAll('[data-imps]').forEach(c => c.onchange = () => { imp.subs[+c.dataset.imps].on = c.checked; });
+  const sh = $('sheet'), byI = {}; r.forEach(x => byI[x.i] = x);
+  const totals = () => { const o = r.filter(x => x.on); $('impN').textContent = o.length; $('impIO').textContent = `${fmt0(sum(o,'income'))} / ${fmt0(sum(o,'expense'))}`; $('impGo').textContent = `Add ${o.length} transactions`; };
+  sh.querySelectorAll('details[data-m]').forEach(d => d.addEventListener('toggle', () => { const k = d.dataset.m; if (d.open){ imp.open.add(k); const b = d.querySelector('[data-mb]'); if (!b.childElementCount) b.innerHTML = r.filter(x => x.date.startsWith(k)).map(rowHtml).join(''); } else imp.open.delete(k); }));
+  sh.onchange = ev => { const t = ev.target;
+    if (!imp) return;
+    if (t.dataset.imp !== undefined){ byI[t.dataset.imp].on = t.checked; totals(); }
+    else if (t.dataset.impsel !== undefined){ const x = byI[t.dataset.impsel]; x.category = t.value; // apply to the same payee everywhere in this import
+      if (x.key) r.filter(y => y.key===x.key).forEach(y => { y.category = t.value; }); const tag = document.createElement('button'); tag.type='button'; tag.className='tag'; tag.style.border='0'; tag.dataset.impcat = x.i; tag.textContent = t.value; t.replaceWith(tag); sh.querySelectorAll(`[data-impcat]`).forEach(b => { const y = byI[b.dataset.impcat]; if (y) b.textContent = y.category; }); }
+    else if (t.dataset.imprec !== undefined) imp.recs[+t.dataset.imprec].on = t.checked; };
+  sh.onclick = ev => { const b = ev.target.closest('[data-impcat]'); if (!b || !imp) return; ev.preventDefault(); const x = byI[b.dataset.impcat];
+    const sel = document.createElement('select'); sel.dataset.impsel = x.i; sel.style.cssText = 'min-height:34px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:14px';
+    (x.kind==='income' ? [...INC_CATS,'Income','Other'] : CATS).forEach(c => { const o = document.createElement('option'); o.textContent = c; if (c===x.category) o.selected = true; sel.appendChild(o); }); b.replaceWith(sel); sel.focus(); };
   $('impGo').onclick = saveImport;
 }
-function saveImport(){
-  const sid = newId(), rows = imp.rows.filter(x => x.on);
-  rows.forEach(x => put('txns', newId(), { date:x.date, amount:x.amount, kind:x.kind, category:x.category, note:x.note, source:'statement', statement:sid }));
+async function saveImport(){
+  const btn = $('impGo'); btn.disabled = true; btn.textContent = 'Saving…';
+  const rows = imp.rows.filter(x => x.on), writes = [];
+  const sids = new Map(imp.sources.map(s => [s, newId()]));
+  rows.forEach(x => writes.push(['txns', newId(), { date:x.date, amount:x.amount, kind:x.kind, category:x.category, note:x.note, source:'statement', statement:sids.get(x.src), fp:x.fp }]));
   const paid = new Set();
-  rows.filter(x => x.bill && !paid.has(x.bill)).forEach(x => { const b = S.bills.find(y => y.id===x.bill); if (!b) return; paid.add(b.id); put('bills', b.id, b.repeat && b.repeat!=='none' ? { ...b, due:nextDue(b.due, b.repeat), lastPaid:x.date } : { ...b, paidOn:x.date }); });
-  imp.subs.filter(x => x.on).forEach(x => { let due = /^\d{4}-\d{2}-\d{2}$/.test(x.last_date) ? x.last_date : today(); while (due < today()) due = nextDue(due, x.repeat); put('bills', newId(), { name:String(x.name).slice(0,60), type:'subscription', amount:Math.round(+x.amount*100)/100, due, repeat:x.repeat, category:'Subscriptions', autopay:true }); });
-  put('statements', sid, { account:imp.account, periodStart:imp.periodStart||'', periodEnd:imp.periodEnd, count:rows.length, file:imp.file, at:Date.now() });
-  closeSheet(); toast(`Added ${rows.length} transactions${paid.size?`, ${paid.size} bill${paid.size>1?'s':''} marked paid`:''}`); imp = null;
+  rows.filter(x => x.bill).sort((a,b) => a.date.localeCompare(b.date)).forEach(x => { if (paid.has(x.bill)) return; const b = S.bills.find(y => y.id===x.bill); if (!b) return; paid.add(b.id); writes.push(['bills', b.id, b.repeat && b.repeat!=='none' ? { ...b, due:nextDue(b.due, b.repeat), lastPaid:x.date } : { ...b, paidOn:x.date }]); });
+  imp.recs.filter(x => x.on).forEach(x => { let due = /^\d{4}-\d{2}-\d{2}$/.test(x.last_date) ? x.last_date : today(); for (let n = 0; due < today() && n < 400; n++) due = nextDue(due, x.repeat); writes.push(['bills', newId(), { name:String(x.name).slice(0,60), type:x.type==='subscription'?'subscription':'bill', amount:Math.round(+x.amount*100)/100, due, repeat:x.repeat, category:x.category || (x.type==='subscription'?'Subscriptions':'Other'), autopay:true }]); });
+  for (const [s, sid] of sids){ const d = s.dates.slice().sort(); if (!d.length) continue; writes.push(['statements', sid, { account:s.account, periodStart:d[0], periodEnd:d[d.length-1], count:rows.filter(x => x.src===s).length, file:String(s.file).slice(0,80), at:Date.now() }]); }
+  try { await putMany(writes); closeSheet(); toast(`Added ${rows.length} transactions${paid.size?`, ${paid.size} bill${paid.size>1?'s':''} marked paid`:''}`); imp = null; }
+  catch (e){ btn.disabled = false; btn.textContent = 'Try again'; toast('Could not save everything. Check your connection and try again.'); }
 }
 
 // ---------- phone reminders ----------
@@ -594,7 +711,7 @@ function openHub(id){
   const timer = setTimeout(() => { if (!navigator.onLine) sync('off'); }, 10000);
   unsubs.push(onSnapshot(doc(fs,'households',hid), { includeMetadataChanges:true }, s => { S.home = s.exists() ? s.data() : {}; if (!s.metadata.fromCache){ clearTimeout(timer); sync('live'); } render(); }, () => sync('off')));
   for (const c of COLLS){
-    const q = c==='txns' ? query(collection(fs,'households',hid,c), orderBy('date','desc'), limit(1500)) : collection(fs,'households',hid,c);
+    const q = c==='txns' ? query(collection(fs,'households',hid,c), orderBy('date','desc'), limit(8000)) : collection(fs,'households',hid,c);
     unsubs.push(onSnapshot(q, { includeMetadataChanges:false }, s => { S[c] = s.docs.map(d => ({ id:d.id, ...d.data() })); render(); }, () => sync('off')));
   }
   unsubs.push(onSnapshot(doc(fs,'households',hid,'private','ai'), s => { aiKey = s.exists() ? String(s.data().key||'') : ''; ai = aiKey ? new Anthropic({ apiKey:aiKey, dangerouslyAllowBrowser:true }) : null; render(); }, () => {}));
