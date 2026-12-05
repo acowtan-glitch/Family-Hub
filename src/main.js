@@ -97,6 +97,11 @@ function dedupeBills(){
     const k = `${b.type||'bill'}|${payeeKey(b.name)}`, o = seen.get(k);
     if (o && Math.abs((+o.amount||0)-(+b.amount||0)) <= Math.max(0.5, (+o.amount||0)*0.02)) extra.push(b.id); else if (!o) seen.set(k, b);
   }
+  // Names changed in later versions (only touches the exact old auto-names).
+  const OLD = { 'FCU loan':'Car payment (FCU)' }, ren = [];
+  for (const b of S.bills) if (OLD[b.name] && !extra.includes(b.id)) ren.push(['bills', b.id, { ...b, name:OLD[b.name] }]);
+  for (const t of S.txns) if (OLD[t.note]) ren.push(['txns', t.id, { ...t, note:OLD[t.note] }]);
+  if (ren.length) putMany(ren).catch(() => {});
   if (!extra.length) return;
   S.bills = S.bills.filter(b => !extra.includes(b.id)); extra.forEach(id => w('bills', id, null));
   for (const b of seen.values()){ const n = canonName(b.name); if (n && n!==b.name && !extra.includes(b.id)) { const { id, ...body } = b; put('bills', id, { ...body, name:n }); } }
@@ -574,7 +579,7 @@ function ruleClassify(groups){
 const CANON = [
   [/chatgpt|openai/, 'ChatGPT'], [/claude/, 'Claude'], [/^anthropic$/, 'Anthropic API'], [/grok/, 'Grok'],
   [/landlord|rent pay|e-transfer.*\brent\b/, 'Rent'], [/borrowell/, 'Borrowell rent advance'],
-  [/\bfcu\b/, 'FCU loan'], [/mdg finance/, 'MDG Finance loan'], [/easyfinancial/, 'easyfinancial loan'], [/icash/, 'iCash loan'],
+  [/\bfcu\b/, 'Car payment (FCU)'], [/mdg finance/, 'MDG Finance loan'], [/easyfinancial/, 'easyfinancial loan'], [/icash/, 'iCash loan'],
   [/american express|\bamex\b/, 'Amex card payment'], [/visa - toronto|td visa/, 'TD Visa payment'],
   [/economical/, 'Economical Insurance'], [/bell mobility/, 'Bell Mobility'], [/virgin plus/, 'Virgin Plus'], [/enova/, 'Enova Power (hydro)'], [/kitchener.*util/, 'Kitchener Utilities'],
   [/youtube/, 'YouTube Premium'], [/google one/, 'Google One'], [/xbox game pa|game pass/, 'Xbox Game Pass'], [/prime video/, 'Prime Video'], [/onedrive/, 'Microsoft OneDrive'],
@@ -787,7 +792,7 @@ function openHub(id){
   unsubs.push(onSnapshot(doc(fs,'households',hid), { includeMetadataChanges:true }, s => { S.home = s.exists() ? s.data() : {}; if (!s.metadata.fromCache){ clearTimeout(timer); sync('live'); } render(); }, () => sync('off')));
   for (const c of COLLS){
     const q = c==='txns' ? query(collection(fs,'households',hid,c), orderBy('date','desc'), limit(8000)) : collection(fs,'households',hid,c);
-    unsubs.push(onSnapshot(q, { includeMetadataChanges:false }, s => { S[c] = s.docs.map(d => ({ id:d.id, ...d.data() })); if (c==='bills' && !s.metadata.fromCache) dedupeBills(); render(); }, () => sync('off')));
+    unsubs.push(onSnapshot(q, { includeMetadataChanges:false }, s => { S[c] = s.docs.map(d => ({ id:d.id, ...d.data() })); if ((c==='bills' || c==='txns') && !s.metadata.fromCache) dedupeBills(); render(); }, () => sync('off')));
   }
   unsubs.push(onSnapshot(doc(fs,'households',hid,'private','ai'), s => { aiKey = s.exists() ? String(s.data().key||'') : ''; ai = aiKey ? new Anthropic({ apiKey:aiKey, dangerouslyAllowBrowser:true }) : null; render(); }, () => {}));
   if (ls.get('fh-notif', true)) askNotif();
