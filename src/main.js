@@ -607,6 +607,7 @@ function openFree(){
 }
 
 // ---------- paycheque checker ----------
+const otAfter = () => +S.home.otAfter || 44;
 const stubs = () => S.paystubs.slice().sort((a,b) => String(b.payDate).localeCompare(a.payDate));
 function stubChecks(s){
   const out = [], r2 = x => Math.round(x*100)/100, g = +s.gross||0, rh = +s.regHours||0, rr = +s.regRate||0, oh = +s.otHours||0, orr = +s.otRate||0;
@@ -615,7 +616,8 @@ function stubChecks(s){
     else if (d > 1) out.push({ t:`Gross includes ${fmt(d)} on top of hours × rate (vacation pay, shift premium or a bonus?).` });
     else out.push({ ok:true, t:`Hours × rate add up to the gross (${fmt(g)}).` }); }
   if (oh && rr && orr < rr*1.5 - 0.01) out.push({ bad:true, t:`Overtime was paid at ${fmt(orr)}/h, less than time-and-a-half (${fmt(rr*1.5)}).` });
-  if (rh > 44 && !oh) out.push({ bad:true, t:`${rh} regular hours and no overtime. In Ontario overtime starts after 44 hours a week unless your agreement says otherwise.` });
+  const lim = otAfter() * (payRep()==='biweekly' ? 2 : 1), mine = S.home.otAfter ? 'at your shop' : 'in Ontario';
+  if (rh > lim + 0.01) out.push({ bad:true, t:`${rh} regular hours: ${mine} overtime starts after ${lim} hours${payRep()==='biweekly'?' per two weeks':' a week'}, so ${Math.round((rh-lim)*100)/100} of those hours should be paid as overtime.` });
   const ded = ['cpp','ei','tax','union','rrsp','other'].reduce((a,k) => a+(+s[k]||0), 0);
   if (g && +s.net){ const d = r2(g - ded - (+s.net)); out.push(Math.abs(d) <= 1 ? { ok:true, t:'Deductions and take-home add up.' } : { bad:true, t:`Gross minus deductions is ${fmt(g-ded)}, but take-home says ${fmt(s.net)} (${fmt(Math.abs(d))} apart).` }); }
   if (g && +s.cpp && s.cpp/g > 0.065) out.push({ bad:true, t:`CPP is ${(s.cpp/g*100).toFixed(1)}% of gross, higher than usual (about 6%).` });
@@ -637,7 +639,8 @@ function openStubs(){
   const xs = stubs(), s = xs[0], y = String(FM_YEAR()), ty = xs.filter(x => String(x.payDate).startsWith(y));
   const ot = ty.reduce((a,x) => a+(+x.otHours||0), 0), otPay = ty.reduce((a,x) => a+(+x.otHours||0)*(+x.otRate||0), 0), hrs = ty.reduce((a,x) => a+(+x.regHours||0)+(+x.otHours||0), 0), gross = ty.reduce((a,x) => a+(+x.gross||0), 0);
   openSheet(`<h3>Paycheque checker</h3>
-  <p class="muted" style="margin:0 0 10px">Payroll mistakes happen more than people think. Snap each paystub and the hub checks it against your hours, Ontario overtime rules and your bank deposit.</p>
+  <p class="muted" style="margin:0 0 10px">Payroll mistakes happen more than people think. Snap each paystub and the hub checks it against your hours, your overtime rule and your bank deposit.</p>
+  <form class="ask" data-form="otafter" style="margin-bottom:10px"><span class="muted" style="white-space:nowrap">Overtime after</span><input name="h" inputmode="decimal" value="${otAfter()}" aria-label="Overtime starts after this many hours a week" style="max-width:60px;text-align:center"><span class="muted" style="white-space:nowrap;flex:1">hours a week</span><button class="btn sm ghost">Save</button></form>
   <div class="acts" style="margin-top:0"><button class="btn sm" data-act="stubscan" ${noScan()?'disabled':''}>📷 Snap a paystub</button><button class="btn sm ghost" data-act="new" data-c="paystubs">Enter by hand</button></div>
   ${s ? `<p style="margin:14px 0 6px"><b>Latest: ${esc(short(s.payDate))}</b> <span class="muted">${esc(fmt(s.gross))} gross · ${esc(fmt(s.net))} take-home</span></p>
   <div class="list">${stubChecks(s).map(c => `<div class="row"><span class="main"><span class="t" style="font-weight:500;${c.bad?'color:var(--warn)':''}">${c.bad?'⚠':c.ok?'✓':'ℹ'} ${esc(c.t)}</span></span></div>`).join('')}</div>
@@ -1032,6 +1035,8 @@ document.addEventListener('submit', async e => {
     const base = id ? S[c].find(x => x.id===id) : {};
     if (c==='paystubs') setTimeout(openStubs, 50);
     put(c, id||newId(), { ...clean(c, fd, base), ...(base?.source==='bank' ? { edited:true, generic:false } : {}), ...(c==='debts' && !id && debtBill ? { billName:debtBill } : {}) }); debtBill = null; closeSheet();
+  } else if (k==='otafter'){
+    const h = Math.round((parseFloat(f.elements.h.value)||0)*10)/10; if (h >= 20 && h <= 60){ await saveHome({ otAfter:h }); openStubs(); toast(`Overtime after ${h} hours saved`); }
   } else if (k==='kid'){
     const e = f.elements; if (!/^\d{4}-\d\d-\d\d$/.test(e.born.value)) return; const fm2 = fam(); fm2.kids = [...fm2.kids, { name:e.name.value.trim().slice(0,40), born:e.born.value }].sort((a,b) => a.born.localeCompare(b.born)); saveFam(fm2); openFamily(); toast('Added');
   } else if (k==='due'){
