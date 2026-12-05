@@ -1,6 +1,6 @@
 // Push notifications through Firebase Cloud Messaging (free). Each phone registers itself in households/{hid}/devices;
 // who gets what is set per person in Settings (households/{hid}.push[uid]).
-export const KINDS = { chat:true, bank:true, ideas:true, alerts:true };
+export const KINDS = { chat:true, bank:true, ideas:true, alerts:true, payday:true };
 export const BANK_MIN = 25;
 const want = (home, uid, kind) => (home?.push?.[uid]?.[kind] ?? KINDS[kind]) !== false;
 

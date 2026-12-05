@@ -22,6 +22,9 @@ async function addUsage(env, fs, n){
 const neuronsOf = u => (u?.prompt_tokens || 0) * NEURONS_IN + (u?.completion_tokens || 0) * NEURONS_OUT;
 
 // One model call. messages/tools are OpenAI chat format. Throws a friendly error when the day's allowance is spent.
+export const RECEIPT_SCHEMA = { type:'object', additionalProperties:false, required:['store','date','total','category','items'], properties:{
+  store:{ type:'string' }, date:{ type:'string', description:'YYYY-MM-DD or empty' }, total:{ type:'number' }, category:{ type:'string' },
+  items:{ type:'array', items:{ type:'object', additionalProperties:false, required:['name','qty'], properties:{ name:{ type:'string' }, qty:{ type:'number' } } } } } };
 export async function run(env, fs, { messages, tools, json, think = false, max = 1500, cap = CHAT_CAP }){
   const used = await usedToday(env, fs.getDoc);
   if (used >= cap){ const e = new Error('The free AI allowance for today is used up. It resets at 7pm (8pm in summer). The built-in reader still works for quick-adds.'); e.status = 429; e.code = 'AI_DAILY_LIMIT'; throw e; }

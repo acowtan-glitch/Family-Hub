@@ -2,6 +2,7 @@
 // Plaid keys and bank access tokens live only here and in a Firestore collection the app can't read.
 import * as AI from './ai.js';
 import * as Push from './push.js';
+import { paydayPlan, debtNow } from '../../src/plan.js';
 import { ALL_CATS, ruleCategory, canonName, titleCase, payeeKey, PAY_RE, nextDue, dayDiff, ymd } from '../../src/shared.js';
 
 const J = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' } });
@@ -181,7 +182,11 @@ async function syncItem(env, item){
   await commit(env, writes);
   // Tell the family about new money moving (each person picks what they hear about in Settings).
   // Skipped on the first sync of a new bank, which brings months of history.
-  if (news.length && start) for (const m of Push.bankMessage(news)) await Push.send(env, FS, hid, { ...m, except:item.quiet }).catch(() => {});
+  if (news.length && start){
+    const pay = news.filter(t => t.kind === 'income' && (t.category === 'Paycheque' || PAY_RE.test(t.note || '')));
+    for (const m of Push.bankMessage(news.filter(t => !pay.includes(t)))) await Push.send(env, FS, hid, { ...m, except:item.quiet }).catch(() => {});
+    for (const t of pay) await paydayPush(env, hid, t).catch(() => {});
+  }
   return { added:count, removed:removed.length, billsPaid:billWrites.size };
 }
 const itemsOf = (env, hid) => runQuery(env, '', { from:[{ collectionId:'plaidItems' }], where:{ fieldFilter:{ field:{ fieldPath:'hid' }, op:'EQUAL', value:{ stringValue:hid } } } });
@@ -192,6 +197,38 @@ async function syncAll(env, items, quiet){
   return out;
 }
 
+// A paycheque landed: work out where it goes and tell the family.
+const REPS = { weekly:1, biweekly:1, monthly:1 };
+async function paydayPush(env, hid, t){
+  const home = await getDoc(env, `households/${hid}`); if (!home) return;
+  const today = ymd(new Date()), ps = home.pays || [{ name:'Egar Tool & Die', repeat:'weekly' }];
+  const p = ps.find(x => payeeKey(x.name) === payeeKey(t.note)) || ps[0] || { repeat:'weekly' }, repeat = REPS[p.repeat] ? p.repeat : 'weekly';
+  const q = c => runQuery(env, `households/${hid}`, { from:[{ collectionId:c }] }).catch(() => []);
+  const [bills, debts, goals, gifts] = await Promise.all([q('bills'), q('debts'), q('goals'), q('gifts')]);
+  const since = debts.reduce((m, d) => d.asOf && d.asOf < m ? d.asOf : m, today);
+  const txns = debts.length ? await runQuery(env, `households/${hid}`, { from:[{ collectionId:'txns' }], where:{ fieldFilter:{ field:{ fieldPath:'date' }, op:'GREATER_THAN', value:{ stringValue:since } } } }).catch(() => []) : [];
+  const caps = debts.map(d => ({ keys:[payeeKey(d.name), d.billName ? payeeKey(d.billName) : ''].filter(Boolean), left:debtNow(d, txns, today) }));
+  const plan = paydayPlan({ amount:+t.amount, paid:t.date, next:nextDue(t.date, repeat), repeat, bills, caps, goals:goals.filter(g => +g.per > 0 && (+g.saved || 0) < (+g.target || 0)), extras:giftExtras(home, gifts, today), today });
+  const $ = n => '$' + Math.round(n).toLocaleString('en-CA');
+  const body = plan.left >= 0 ? `Bills before next payday ${$(plan.due)} · set aside ${$(plan.save + plan.goals)} · safe to spend ${$(plan.left)} (about ${$(plan.perDay)} a day)`
+    : `Bills and set-asides need ${$(plan.total)}, ${$(-plan.left)} more than this cheque. Open the plan to see what can wait.`;
+  await Push.send(env, FS, hid, { kind:'payday', tab:'today', tag:'payday', title:`Payday: $${(+t.amount).toFixed(2)} from ${t.note}`, body });
+}
+// Gifts still to buy, as planned spending before each occasion.
+function giftExtras(home, gifts, today){
+  const by = {};
+  for (const g of gifts){ const o = g.occasion || 'Christmas'; (by[o] ||= []).push(g); }
+  return Object.entries(by).map(([o, gs]) => {
+    const due = occasionDate(o, gs, today), bought = gs.filter(g => g.bought).reduce((a, g) => a + (+g.price || 0), 0);
+    const todo = gs.filter(g => !g.bought).reduce((a, g) => a + (+g.price || 0), 0), budget = +(home.giftBudget || {})[o] || 0;
+    return { label:`${o} gifts`, amount:Math.max(todo, budget - bought, 0), due };
+  }).filter(e => e.due && e.due >= today && e.amount > 0);
+}
+function occasionDate(o, gs, today){
+  const d = gs.map(g => g.when).filter(Boolean).sort()[0]; if (d) return d;
+  if (/christmas/i.test(o)){ const y = (o.match(/20\d\d/) || [])[0] || today.slice(0, 4); return `${y}-12-25`; }
+  return '';
+}
 // The daily review, then a push for anything new: alerts first (they can cost money), then the ideas.
 async function reviewAndTell(env, hid, only){
   const r = await AI.reviewHousehold(env, FS, hid); if (!r) return r;
@@ -251,6 +288,13 @@ async function handle(req, env, ctx){
     const text = String(body.text||'').slice(0, 240); if (!text) throw new Fail('Nothing to send');
     const h = await getDoc(env, `households/${hid}`), name = String(h?.names?.[uid] || 'Your partner').split(' ')[0];
     return J({ ok:true, ...(await Push.send(env, FS, hid, { kind:'chat', tab:'ask', tag:'chat', title:`${name} in Ask AI`, body:text, except:uid })) });
+  }
+  // Free receipt reading: Gemma 4 on Workers AI can read photos.
+  if (path === '/receipt'){
+    const img = String(body.image || ''); if (!/^[A-Za-z0-9+/=]{100,}$/.test(img) || img.length > 2_500_000) throw new Fail('That photo is too big or not an image.');
+    const r = await AI.run(env, FS, { messages:[{ role:'user', content:[{ type:'text', text:String(body.prompt || 'Read this store receipt.').slice(0, 2000) }, { type:'image_url', image_url:{ url:`data:image/jpeg;base64,${img}` } }] }], json:AI.RECEIPT_SCHEMA, max:2000 });
+    let out = {}; try { out = JSON.parse(r.message.content || '{}'); } catch { throw new Fail('Couldn’t read that receipt. Try a clearer photo.'); }
+    return J({ ok:true, receipt:out, left:r.left });
   }
   if (path === '/push-test') return J({ ok:true, ...(await Push.send(env, FS, hid, { kind:'test', title:'Family Hub', body:'Notifications are working on this phone.', only:uid })) });
   if (path === '/relinked'){ const it = await getDoc(env, `plaidItems/${body.item}`); if (!it || it.hid !== hid) throw new Fail('Bank not found', 404); return J({ ok:true, ...(await syncAll(env, [it])) }); }

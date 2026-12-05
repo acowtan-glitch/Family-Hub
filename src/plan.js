@@ -16,8 +16,10 @@ const repeatOf = dates => {
 // ---------- 30-day cash forecast ----------
 // start: today's cash. Bills come out on their due dates, paycheques arrive on their usual rhythm,
 // and everyday spending is spread evenly using the last 60 days.
-export function forecast({ start, bills, txns, today, days = 30, pays = [], caps = [] }) {
+export function forecast({ start, bills, txns, today, days = 30, pays = [], caps = [], extra = [] }) {
   const end = addDays(today, days), events = [];
+  // Planned one-off spending (e.g. Christmas gifts still to buy).
+  for (const e of extra) if (+e.amount > 0 && e.date && e.date <= end) events.push({ date: e.date < today ? today : e.date, amount: -r2(+e.amount), label: e.label, kind: 'bill' });
   for (const b of bills) {
     if (b.paidOn || !(+b.amount > 0) || !b.due) continue;
     let due = b.due < today ? today : b.due, n = 0;
@@ -171,4 +173,51 @@ export function goalPace({ target, have, by, repeat = 'weekly', per = 0, today }
   if (by && by > today) { const n = Math.max(1, Math.floor(dayDiff(today, by) / step)); out.perPay = Math.ceil(left / n); out.pays = n; }
   if (per > 0) { const n = Math.ceil(left / per); out.at = addDays(today, Math.round(n * step)); out.paysAt = n; }
   return out;
+}
+
+// ---------- payday plan ----------
+// Gives every paycheque a job. Each upcoming bill is split across the paydays left before it's due, so big ones
+// (rent, yearly insurance, Christmas) are set aside a little at a time; bills due before the next payday are paid in full.
+// paid: this paycheque's date; next: the payday after it. extras: [{ label, amount, due }] for planned spending.
+export function paydayPlan({ amount, paid, next, repeat = 'weekly', bills = [], caps = [], goals = [], extras = [], today }) {
+  const horizon = addDays(today, 366), days = [paid];
+  for (let d = next, n = 0; d && d <= horizon && n < 80; n++, d = nextDue(d, PER_MONTH[repeat] ? repeat : 'weekly')) days.push(d);
+  const items = [], left = new Map(caps.map(c => [c, c.left]));
+  const add = (label, total, due, extra = {}) => {
+    if (!(total > 0.5) || !due || due > horizon) return;
+    const n = Math.max(1, days.filter(p => p <= due).length), share = n === 1 ? r2(total) : Math.ceil(total / n);
+    items.push({ label, amount: share, total: r2(total), due, n, kind: n === 1 ? 'due' : 'save', ...extra });
+  };
+  for (const b of bills) {
+    if (b.paidOn || !(+b.amount > 0) || !b.due) continue;
+    const cap = caps.find(c => c.keys.includes(payeeKey(b.name)));
+    const amt = cap ? Math.min(+b.amount, left.get(cap)) : +b.amount; if (cap) left.set(cap, r2(left.get(cap) - amt));
+    add(b.name, amt, b.due < today ? today : b.due, { yearly: b.type === 'planned' || b.repeat === 'yearly', late: b.due < today });
+  }
+  for (const e of extras) add(e.label, +e.amount, e.due < today ? today : e.due, { yearly: true });
+  for (const g of goals) if (+g.per > 0 && !g.done) items.push({ label: g.name, amount: r2(+g.per), kind: 'goal' });
+  const order = { due: 0, save: 1, goal: 2 };
+  items.sort((a, b) => order[a.kind] - order[b.kind] || (a.kind === 'due' ? a.due.localeCompare(b.due) : b.amount - a.amount));
+  const total = r2(items.reduce((a, i) => a + i.amount, 0)), rest = r2(amount - total);
+  const span = Math.max(1, dayDiff(paid > today ? paid : today, next || addDays(today, 7)));
+  return { amount: r2(amount), paid, next, items, total, left: rest, perDay: r2(Math.max(0, rest) / span), days: span,
+    due: r2(items.filter(i => i.kind === 'due').reduce((a, i) => a + i.amount, 0)),
+    save: r2(items.filter(i => i.kind === 'save').reduce((a, i) => a + i.amount, 0)),
+    goals: r2(items.filter(i => i.kind === 'goal').reduce((a, i) => a + i.amount, 0)) };
+}
+
+// ---------- tax folder ----------
+export const TAX_TYPES = { medical: 'Medical', donation: 'Donations', childcare: 'Childcare', work: 'Work & union dues', other: 'Other tax receipts' };
+const TAX_RE = [
+  ['medical', /pharma|drug ?mart|shoppers drug|rexall|guardian|dental|dentist|denture|orthodont|optom|optic|eye ?care|vision|physio|chiro|massage therap|clinic|hospital|medical|hearing|lifelabs|naturopath|psycholog|counsel/i],
+  ['donation', /donat|canadahelps|red cross|united way|salvation army|charit|food ?bank|sickkids|foundation|church|parish|mosque|temple|world vision|unicef/i],
+  ['childcare', /daycare|day care|child ?care|montessori|nanny|babysit|day camp|summer camp|ymca|before ?school|after ?school/i],
+  ['work', /union|local \d+|ua local|unifor|iam\b|snap-?on|mac tools|matco|safety boots|work boots|mark'?s work/i]
+];
+// Best guess at whether a transaction belongs in the tax folder (null = probably not).
+export function taxGuess(t) {
+  if (t.kind === 'income' || t.tax) return null;
+  const s = `${t.note || ''} ${t.desc || ''}`;
+  for (const [k, re] of TAX_RE) if (re.test(s)) return k;
+  return t.category === 'Health' ? 'medical' : null;
 }
