@@ -1576,16 +1576,16 @@ async function confirmHeld(id, yes){
 async function askAI(text){
   if (!chatOn() || busy || !me || !hid) return; busy = true; tab = 'ask';
   const th = thread(), who = nm(me.uid), now = Date.now();
-  // Short history (last 3 exchanges, last 12 hours, long answers cut) so follow-ups make sense but old answers are not copied.
-  const history = threadMsgs().filter(m => m.text && m.status!=='thinking' && m.status!=='error' && now - (+m.at||0) < 12*3600e3).slice(-6)
-    .map(m => m.role==='user' ? { role:'user', content:`${nm(m.by)}: ${m.text}` } : { role:'assistant', content:String(m.text).length > 400 ? String(m.text).slice(0, 400) + ' […]' : m.text });
-  // The API wants turns to alternate; merge back-to-back messages from the same side.
-  const msgs = []; for (const m of history){ const l = msgs.at(-1); if (l && l.role===m.role) l.content += '\n\n'+m.content; else msgs.push({ ...m }); }
-  if (msgs[0]?.role==='assistant') msgs.shift();
-  const snap = t => `Household snapshot (look everything else up with the tools; earlier answers in this chat may be wrong):\n${snapshot()}\n\n${t}`;
-  const q = { role:'user', content:snap(`${who}: ${text}`) };
-  if (msgs.at(-1)?.role==='user'){ const l = msgs.pop(); q.content = snap(`${l.content}\n\n${who}: ${text}`); }
-  msgs.push(q);
+  // History: only the last few questions (12 h), not the assistant's answers, so it re-checks instead of copying an old
+  // (possibly wrong) answer. A reply like "yes, add those" gets the last answer too, since it refers to that proposal.
+  const recent = threadMsgs().filter(m => m.text && m.status!=='thinking' && now - (+m.at||0) < 12*3600e3);
+  const asked = recent.filter(m => m.role==='user').slice(-4).map(m => `${nm(m.by)}: ${m.text}`);
+  const lastA = recent.filter(m => m.role==='assistant' && m.status!=='error').at(-1);
+  const refers = /^\s*(yes|yeah|yep|yup|ok(ay)?|sure|please|do it|do that|go ahead|sounds good|perfect|great|add (them|those|it|that)|that one|the (first|second|third|last) one|both)\b/i.test(text);
+  const msgs = [{ role:'user', content:`Household snapshot (look everything else up with the tools):\n${snapshot()}\n\n`
+    + (asked.length ? `Earlier questions in this chat, oldest first (context only; look the facts up again):\n${asked.join('\n')}\n\n` : '')
+    + (refers && lastA ? `Your last answer, which this message replies to:\n${String(lastA.text).slice(0, 1500)}\n\n` : '')
+    + `Now: ${who}: ${text}` }];
   const uid = newId(), aid = newId();
   await Promise.all([ w('chat', uid, { thread:th, role:'user', text, by:me.uid, at:now }), w('chat', aid, { thread:th, role:'assistant', text:'', status:'thinking', by:me.uid, at:now+1 }) ]).catch(() => {});
   if (hubOn() && members().length > 1) bankCall('/notify-chat', { text }).catch(() => {});
