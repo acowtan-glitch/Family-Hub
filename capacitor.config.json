@@ -10,6 +10,5 @@
       "smallIcon": "ic_stat_hub",
       "iconColor": "#ff6b4a"
     }
-  },
-  "loggingBehavior": "production"
+  }
 }
