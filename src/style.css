@@ -101,3 +101,5 @@ body.noapp{padding-bottom:0}
 .msg .who{font-size:12px;font-weight:700;opacity:.75;margin-bottom:2px}
 .tab.new{position:relative}
 .tab.new::after{content:'';position:absolute;top:6px;right:calc(50% - 16px);width:9px;height:9px;border-radius:50%;background:var(--warn)}
+.sheet pre.dbg{white-space:pre-wrap;word-break:break-word;font:11px/1.35 ui-monospace,monospace;background:var(--bg);border-radius:8px;padding:6px 8px;margin:2px 0}
+.sheet h4{margin:12px 0 4px;font-size:13px}

@@ -959,6 +959,8 @@ function openSettings(){
    <p class="muted" style="margin:0 0 8px">${ai ? 'Using your Claude key.' : hubOn() ? 'Family Hub AI is on: Google’s Gemma 4 running free on your own Cloudflare account. It has a free daily allowance; when that’s used up it pauses until 7pm.' : 'Connect your bank to turn on the free Family Hub AI.'}</p>
    ${(S.home.memory||[]).length ? `<p style="margin:8px 0 4px"><b>What it remembers</b></p><div class="list">${(S.home.memory||[]).map((m,i) => `<div class="row"><span class="main"><span class="t" style="font-weight:500">${esc(m)}</span></span><button type="button" class="btn sm ghost" data-act="memx" data-i="${i}">Forget</button></div>`).join('')}</div>` : ''}
    ${hubOn() ? '<div class="acts"><button type="button" class="btn sm ghost" data-act="rerun">Run the money review now</button></div>' : ''}
+   <div class="acts"><button type="button" class="btn sm ghost" data-act="aidbg">AI debug: ${aiDbgOn?'on':'off'}</button>${aiDbgOn?'<button type="button" class="btn sm ghost" data-act="aidbgview">Open AI debug</button>':''}</div>
+   <p class="muted" style="margin:0 0 8px;font-size:12px">AI debug keeps the last 10 assistant exchanges (prompt, tool calls, replies, timing) in memory on this phone only.</p>
    <label class="f"><span>Optional: Claude key (platform.claude.com, paid) — used instead of the free AI, and for receipt scanning</span><input name="aikey" type="password" autocomplete="off" placeholder="${aiKey?'Saved. Paste a new key to replace it':'sk-ant-…'}"></label>
    <h3 style="margin-top:6px">Notifications</h3>
    <label class="f c"><input type="checkbox" name="notif" ${notif?'checked':''}><span>Reminders on this phone (bills, events, to-dos)</span></label>
@@ -1024,7 +1026,10 @@ document.addEventListener('click', e => {
     mic:()=>listen(t.dataset.for),
     chip:()=>askAI(t.textContent), qchip:()=>quick(t.textContent), newchat:()=>{ saveHome({ chatThread:newId() }); },
     pushtest:async ()=>{ toast('Sending…'); try { const r = await bankCall('/push-test'); toast(r.sent ? 'Sent. It should appear in a few seconds.' : r.results?.[0]?.error ? 'Google refused it: ' + String(r.results[0].error).replace(/\s+/g,' ').slice(0, 120) : 'This phone isn’t registered for notifications yet.'); } catch (e){ toast(e.message); } },
-    copy:()=>copy(hid), copyapk:()=>copy(APK_URL), signout:async ()=>{ closeSheet(); if (pushDoc) await w('devices', pushDoc, null).catch(() => {}); signOut(auth); }
+    copy:()=>copy(hid), copyapk:()=>copy(APK_URL),
+    aidbg:()=>{ aiDbgOn = !aiDbgOn; ls.set('fh-aidebug', aiDbgOn); if (!aiDbgOn) aiTrace.length = 0; openSettings(); },
+    aidbgview:()=>openAiDebug(), aidbgone:()=>openAiDebug(t.dataset.v), aidbgclear:()=>{ aiTrace.length = 0; openAiDebug(); },
+    aidbgcopy:()=>{ const x = aiTrace[+t.dataset.v]; if (x) copy(traceText(x)); }, signout:async ()=>{ closeSheet(); if (pushDoc) await w('devices', pushDoc, null).catch(() => {}); signOut(auth); }
   }[a];
   if (act) act();
 });
@@ -1265,25 +1270,63 @@ async function runTool(name, input, log = []){
 const AI_DEBUG = import.meta.env.VITE_AI_DEBUG === '1';
 function aiLog(tag, o){ try { console.log(`[ai] ${tag} ${JSON.stringify(o)}`); } catch {} }
 function aiDump(body){ if (!AI_DEBUG) return; const s = JSON.stringify(body); for (let i = 0; i < s.length; i += 3000) console.log(`[ai-dump ${Math.floor(i/3000)}] ${s.slice(i, i+3000)}`); }
+// AI debug view (Settings > AI debug, off by default): the last 10 exchanges kept in memory on this phone only, never uploaded.
+let aiDbgOn = ls.get('fh-aidebug', false);
+const aiTrace = [];
+function traceStart(system, messages){
+  if (!aiDbgOn) return null;
+  const last = messages.at(-1)?.content, q = typeof last === 'string' ? last.trim().split('\n').at(-1).slice(0, 160) : '(image or tool data)';
+  const t = { at:Date.now(), q, system:String(system||''), input:JSON.stringify(messages, null, 1), steps:[], ms:0, error:'' };
+  aiTrace.unshift(t); if (aiTrace.length > 10) aiTrace.length = 10; return t;
+}
+const traceQ = t => t.q;
+function openAiDebug(i){
+  const chunks = (s, n = 1500) => { s = String(s||''); const out = []; for (let k = 0; k < s.length; k += n) out.push(`<pre class="dbg">${esc(s.slice(k, k+n))}</pre>`); return out.join('') || '<pre class="dbg">(empty)</pre>'; };
+  if (i == null){
+    openSheet(`<h3>AI debug <small>${aiTrace.length} of 10, this phone only</small></h3>
+      <div class="list">${aiTrace.map((t, k) => `<div class="row" data-act="aidbgone" data-v="${k}" role="button"><span class="main"><span class="t">${esc(new Date(t.at).toLocaleTimeString())} · ${(t.ms/1000).toFixed(1)} s · ${t.steps.length} step${t.steps.length===1?'':'s'}${t.error?' · ERROR':''}</span><span class="m">${esc(traceQ(t))}</span><span class="m">tools: ${esc(t.steps.flatMap(s => s.calls.map(c => c.name)).join(', ') || 'none')}</span></span></div>`).join('') || '<div class="card muted">Nothing yet. Ask the assistant something.</div>'}</div>
+      <div class="acts"><button class="btn ghost" data-act="aidbgclear">Clear</button><button class="btn ghost" id="oNo">Close</button></div>`);
+    $('oNo').onclick = closeSheet; return;
+  }
+  const t = aiTrace[+i]; if (!t) return;
+  openSheet(`<h3>Exchange ${new Date(t.at).toLocaleTimeString()} · ${(t.ms/1000).toFixed(1)} s</h3>
+    <div class="acts"><button class="btn sm ghost" data-act="aidbgcopy" data-v="${i}">Copy all</button><button class="btn sm ghost" data-act="aidbgview">Back to list</button></div>
+    ${t.error?`<h4>Error</h4>${chunks(t.error)}`:''}
+    ${t.steps.map((s, k) => `<h4>Step ${k+1} · ${(s.ms/1000).toFixed(1)} s · ${s.chars} chars sent · finish ${esc(s.finish||'')}</h4>
+      <p class="muted">Model reply:</p>${chunks(s.reply)}
+      ${s.calls.map(c => `<p class="muted">Tool ${esc(c.name)}(${esc(c.args)}) returned:</p>${chunks(c.result)}`).join('')}`).join('')}
+    <h4>Messages sent (history + this question)</h4>${chunks(t.input)}
+    <h4>System prompt</h4>${chunks(t.system)}`);
+}
+const traceText = t => `${new Date(t.at).toISOString()} ${t.ms} ms${t.error ? '\nERROR ' + t.error : ''}\n` + t.steps.map((s, k) => `--- step ${k+1} ${s.ms} ms ${s.chars} chars finish=${s.finish}\nREPLY ${s.reply}\n` + s.calls.map(c => `TOOL ${c.name}(${c.args})\n=> ${c.result}`).join('\n')).join('\n') + `\n--- MESSAGES\n${t.input}\n--- SYSTEM\n${t.system}`;
 // Runs one assistant turn: calls the model, runs any tool calls, repeats until it finishes.
 // With a Claude key the household's Claude account is used; otherwise the free Family Hub AI on your Cloudflare server.
-async function converse(system, messages, { tools = true, maxSteps = 8, log = [], max } = {}){
+async function converse(system, messages, opts = {}){
+  const tr = traceStart(system, messages), t0 = Date.now();
+  try { return await converse1(system, messages, opts, tr); }
+  catch (e){ if (tr) tr.error = String(e?.message || e); throw e; }
+  finally { if (tr) tr.ms = Date.now() - t0; }
+}
+async function converse1(system, messages, { tools = true, maxSteps = 8, log = [], max } = {}, tr = null){
   if (ai){
     for (let step = 0; step < maxSteps; step++){
+      const st = { ms:0, chars:JSON.stringify(messages).length + String(system||'').length, finish:'', reply:'', calls:[] }, s0 = Date.now(); tr?.steps.push(st);
       const r = await ai.beta.messages.create({
         model: MODEL, max_tokens: 16000, system, messages,
         output_config: { effort: 'medium' },
         betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
         ...(tools ? { tools: TOOLS } : {})
       });
+      st.ms = Date.now() - s0; st.finish = r.stop_reason;
       if (r.stop_reason === 'refusal') return 'Sorry, I can’t help with that one.';
       messages.push({ role:'assistant', content:r.content });
-      const text = r.content.filter(b => b.type==='text').map(b => b.text).join('').trim();
+      const text = r.content.filter(b => b.type==='text').map(b => b.text).join('').trim(); st.reply = text;
       if (r.stop_reason !== 'tool_use') return text || 'Done.';
       const results = [];
       for (const b of r.content.filter(b => b.type==='tool_use')){
-        try { results.push({ type:'tool_result', tool_use_id:b.id, content:await runTool(b.name, b.input, log) }); }
-        catch (err){ results.push({ type:'tool_result', tool_use_id:b.id, content:String(err.message||err), is_error:true }); }
+        let res; try { res = { type:'tool_result', tool_use_id:b.id, content:await runTool(b.name, b.input, log) }; }
+        catch (err){ res = { type:'tool_result', tool_use_id:b.id, content:String(err.message||err), is_error:true }; }
+        results.push(res); st.calls.push({ name:b.name, args:JSON.stringify(b.input), result:String(res.content) });
       }
       messages.push({ role:'user', content:results });
     }
@@ -1293,17 +1336,21 @@ async function converse(system, messages, { tools = true, maxSteps = 8, log = []
   for (let step = 0; step < maxSteps; step++){
     const body = { messages:[{ role:'system', content:system }, ...messages], ...(tools ? { tools:HUB_TOOLS } : {}), ...(max ? { max } : {}) };
     const chars = JSON.stringify(body).length, t0 = Date.now(); aiDump(body);
-    let j; try { j = await bankCall('/ai', body); } catch (e){ aiLog('error', { step, chars, ms:Date.now()-t0, error:String(e?.message||e).slice(0, 300) }); throw e; }
-    aiLog('call', { step, chars, estTokens:Math.round(chars/4), ms:Date.now()-t0, finish:j.finish, tools:(j.message?.tool_calls||[]).map(t => t.function?.name), left:j.left });
+    const st = { ms:0, chars, finish:'', reply:'', calls:[] }; tr?.steps.push(st);
+    let j; try { j = await bankCall('/ai', body); } catch (e){ st.ms = Date.now()-t0; aiLog('error', { step, chars, ms:st.ms, error:String(e?.message||e).slice(0, 300) }); throw e; }
+    st.ms = Date.now()-t0; st.finish = j.finish || '';
+    aiLog('call', { step, chars, estTokens:Math.round(chars/4), ms:st.ms, finish:j.finish, tools:(j.message?.tool_calls||[]).map(t => t.function?.name), left:j.left });
     aiLeft = j.left; const m = j.message || { role:'assistant', content:'' };
-    messages.push(m);
-    if (AI_DEBUG) aiLog('reply', { text:String(m.content||'').slice(0, 2000) });
+    messages.push(m); st.reply = String(m.content||'');
+    if (AI_DEBUG) aiLog('reply', { text:st.reply.slice(0, 2000) });
     if (!m.tool_calls?.length) return String(m.content||'').trim() || 'Done.';
     for (const tc of m.tool_calls){
       let args = {}, out;
       try { args = JSON.parse(tc.function?.arguments || '{}'); } catch { out = 'Error: the arguments were not valid JSON. Try again.'; }
       if (!out){ try { out = await runTool(tc.function?.name, args, log); } catch (err){ out = `Error: ${err.message||err}`; } }
-      messages.push({ role:'tool', tool_call_id:tc.id, content:String(out).slice(0, 12000) });
+      const sent = String(out).slice(0, 12000);
+      st.calls.push({ name:tc.function?.name || '?', args:tc.function?.arguments || '', result:sent });
+      messages.push({ role:'tool', tool_call_id:tc.id, content:sent });
     }
   }
   return 'Done.';
