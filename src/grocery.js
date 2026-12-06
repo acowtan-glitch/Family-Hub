@@ -33,8 +33,13 @@ export function fineCategory(name){
   return 'other';
 }
 // a flyer item is the same kind of thing as what was searched (no deli slices for "chicken breasts")
+const DERIVED = /\b(bites?|chips?|bars?|juice|dried|frozen|iqf|bread|muffins?|cakes?|yogu?rt|candy|flavou?r(?:ed)?|smoothies?|puree|sauce|jam|pies?|snacks?|cookies?|cereal|syrup)\b/g;
 export function sameKind(query, item){
-  const a = fineCategory(query); if (a === 'other') return true;
+  const a = fineCategory(query);
+  if (a === 'other'){ // fresh produce: no Banana Bites for bananas, no frozen case for strawberries
+    if (classify(query)?.cat !== 'Produce') return true;
+    const q = norm(query); return !(norm(item).match(DERIVED) || []).some(w => !q.includes(w.replace(/s$/, '')));
+  }
   const b = fineCategory(item), groups = Object.values(KM.groups || {});
   return a === b || groups.some(g => Array.isArray(g) && g.includes(a) && g.includes(b));
 }
@@ -50,7 +55,7 @@ export function classify(name, learned = {}){
 // package size from a product name: "2 x 1.89 L", "500 g", "12 pack", "1.160kg"
 export function parsePackage(name){
   const n = String(name || '').toLowerCase().replace(/,/g, '.');
-  const packs = +(n.match(/(\d+)\s*(?:x|×)\s*\d/)?.[1] || n.match(/(\d+)\s*[- ]?(?:pack|pk|ct|count|pcs?|pieces?|rolls?)\b/)?.[1] || 1);
+  const packs = +(n.match(/(\d+)\s*(?:x|×)\s*\d/)?.[1] || n.match(/\b(?:pack|box|case|carton|bag) of (\d+)/)?.[1] || n.match(/(\d+)\s*[- ]?(?:pack|pk|ct|count|pcs?|pieces?|rolls?)\b/)?.[1] || 1);
   const m = n.match(/(\d+(?:\.\d+)?)\s*(kg|g|lb|lbs|ml|l)\b/);
   if (!m) return { qty:null, unit:null, packs };
   const v = +m[1], u = m[2];
