@@ -1641,16 +1641,17 @@ async function askAI(text){
     + (refers && lastA ? `Your last answer, which this message replies to:\n${String(lastA.text).slice(0, 1500)}\n\n` : '')
     + `Now: ${who}: ${text}` }];
   const uid = newId(), aid = newId();
-  await Promise.all([ w('chat', uid, { thread:th, role:'user', text, by:me.uid, at:now }), w('chat', aid, { thread:th, role:'assistant', text:'', status:'thinking', by:me.uid, at:now+1 }) ]).catch(() => {});
+  // not awaited: offline, Firestore keeps the write in its local cache and only confirms when back online
+  Promise.all([ w('chat', uid, { thread:th, role:'user', text, by:me.uid, at:now }), w('chat', aid, { thread:th, role:'assistant', text:'', status:'thinking', by:me.uid, at:now+1 }) ]).catch(() => {});
   if (hubOn() && members().length > 1) bankCall('/notify-chat', { text }).catch(() => {});
   render();
   const log = [], held = []; let out = { status:'done' };
   try { out.text = plainText(await converse(RULES()+SHARED()+CHAT_RULES, msgs, { log, confirm:held })); }
-  catch (e){ out = { status:'error', text:aiErr(e) }; }
+  catch (e){ out = { status:'error', text:!navigator.onLine || /failed to fetch|network|load failed|internet/i.test(String(e?.message||e)) ? 'No internet connection, so I could not answer. Ask again when you are back online.' : aiErr(e) }; }
   if (log.length){ out.changes = log.map(l => l.label); chatUndo[aid] = log.map(l => l.undo); }
   if (held.length && out.status==='done' && !/confirm/i.test(out.text||'')) out.text = `Tap Confirm to make ${held.length > 1 ? 'these changes' : 'this change'}, or Cancel.`;
   if (held.length){ out.pending = held.slice(0, 10).map(p => ({ name:p.name, args:JSON.stringify(p.args).slice(0, 4000), label:String(p.label).slice(0, 200) })); out.pendingState = 'waiting'; }
-  await w('chat', aid, { thread:th, role:'assistant', by:me.uid, at:now+1, ...out, text:String(out.text||'Done.').slice(0, 8000) }).catch(() => {});
+  w('chat', aid, { thread:th, role:'assistant', by:me.uid, at:now+1, ...out, text:String(out.text||'Done.').slice(0, 8000) }).catch(() => {});
   busy = false; render();
 }
 async function getBrief(btn){
