@@ -4,7 +4,7 @@ import { getAuth, connectAuthEmulator, onAuthStateChanged, createUserWithEmailAn
 import { initializeFirestore, connectFirestoreEmulator, persistentLocalCache, persistentSingleTabManager, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, onSnapshot, query, orderBy, limit, arrayUnion, writeBatch } from 'firebase/firestore';
 import Anthropic from '@anthropic-ai/sdk';
 import { readOrderFile, productKey, mergeProduct, priceMove, restockDue, GROCERY_CATS, CAT_LOC, SORT_SCHEMA, ORDER_SCHEMA } from './orders.js';
-import { classify, learnKey, sameKind, unitPrice } from './grocery.js';
+import { classify as classifyGrocery, learnKey, sameKind, unitPrice } from './grocery.js';
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { PushNotifications } from '@capacitor/push-notifications';
@@ -1522,7 +1522,7 @@ async function onOrderFile(e){
 async function saveOrder(o, addItems, logExpense){
   const { id, text, ...order } = o, writes = [['orders', id, { ...order, importedAt:Date.now() }]], fresh = [], merged = new Map();
   for (const it of o.items){ const k = productKey(o.store, it.name); merged.set(k, mergeProduct(merged.get(k) || S.products.find(p => p.id === k), it, o)); }
-  for (const [k, p] of merged){ if (!p.cat){ const c = classify(p.name, S.home.learned); if (c){ p.cat = c.cat; if (c.short) p.short = c.short; } }
+  for (const [k, p] of merged){ if (!p.cat){ const c = classifyGrocery(p.name, S.home.learned); if (c){ p.cat = c.cat; if (c.short) p.short = c.short; } }
     writes.push(['products', k, p]); if (!p.short) fresh.push(k); }
   if (addItems) for (const it of o.items){
     const name = String(it.name).split(',')[0].slice(0, 60), ex = S.items.find(x => String(x.name).toLowerCase() === name.toLowerCase());
