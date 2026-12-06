@@ -305,6 +305,28 @@ async function handle(req, env, ctx){
     return J({ ok:true, ...r });
   }
   if (path === '/ai-usage') return J({ ok:true, used:Math.round(await AI.usedToday(env, getDoc)), daily:AI.DAILY });
+  // This week's flyer prices (Flipp's public search) for the household's postal code; cached 6 h per search.
+  if (path === '/flyers'){
+    const postal = String(body.postal||'').toUpperCase().replace(/\s+/g, '');
+    if (!/^[A-Z]\d[A-Z]\d[A-Z]\d$/.test(postal)) throw new Fail('Add a valid postal code first.', 400);
+    const terms = [...new Set((Array.isArray(body.terms) ? body.terms : []).map(t => String(t).trim().toLowerCase().slice(0, 40)).filter(Boolean))].slice(0, 15);
+    const results = await Promise.all(terms.map(async q => {
+      const u = `https://backflipp.wishabi.com/flipp/items/search?locale=en-ca&postal_code=${postal}&q=${encodeURIComponent(q)}`;
+      let r = await caches.default.match(u);
+      if (!r){
+        const f = await fetch(u, { headers:{ 'user-agent':'Mozilla/5.0 (FamilyHub)' } }).catch(() => null);
+        if (!f?.ok) return { q, deals:[] };
+        r = new Response(f.body, f); r.headers.set('cache-control', 'max-age=21600'); ctx.waitUntil(caches.default.put(u, r.clone()));
+      }
+      const words = q.split(/\s+/).map(w => w.replace(/s$/, '')).filter(w => w.length > 2);
+      const all = ((await r.json().catch(() => ({}))).items || []).filter(x => +x.current_price > 0).map(x => ({ name:String(x.name||'').slice(0, 90),
+        store:String(x.merchant_name||'').slice(0, 40), price:+x.current_price, unit:String(x.post_price_text||'').replace(/^\//, '').slice(0, 12),
+        story:String(x.sale_story||'').slice(0, 40), until:String(x.valid_to||'').slice(0, 10) }));
+      const hit = all.filter(x => words.every(w => x.name.toLowerCase().includes(w)));
+      return { q, deals:(hit.length ? hit : all).sort((a, b) => a.price - b.price).slice(0, 4) };
+    }));
+    return J({ ok:true, at:Date.now(), results });
+  }
   if (path === '/web') return J({ ok:true, ...(await AI.readPage(body.url)) });
   if (path === '/review'){ const h = await getDoc(env, `households/${hid}`); if (h?.review?.date) await commit(env, [mergeW(env, `households/${hid}`, { review:{ ...h.review, date:'' } })]); const r = await reviewAndTell(env, hid, uid) || {}; return J({ ok:true, ideas:r.ideas, alerts:r.alerts }); }
   if (path === '/sync') return J({ ok:true, ...(await syncAll(env, await itemsOf(env, hid), uid)) });

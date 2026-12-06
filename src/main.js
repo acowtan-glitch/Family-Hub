@@ -31,8 +31,8 @@ const newId = () => Date.now().toString(36)+Math.random().toString(36).slice(2,7
 const ls = { get(k,d){ try{ const v = localStorage.getItem(k); return v===null?d:JSON.parse(v); }catch(e){ return d; } }, set(k,v){ try{ localStorage.setItem(k,JSON.stringify(v)); }catch(e){} } };
 
 // ---------- state ----------
-const S = { bills:[], txns:[], items:[], events:[], tasks:[], statements:[], banks:[], debts:[], goals:[], gifts:[], paystubs:[], binder:[], orders:[], products:[], home:{} };
-const COLLS = ['bills','txns','items','events','tasks','statements','banks','debts','goals','gifts','paystubs','binder','orders','products'];
+const S = { bills:[], txns:[], items:[], events:[], tasks:[], statements:[], banks:[], debts:[], goals:[], gifts:[], paystubs:[], binder:[], orders:[], products:[], recipes:[], home:{} };
+const COLLS = ['bills','txns','items','events','tasks','statements','banks','debts','goals','gifts','paystubs','binder','orders','products','recipes'];
 let fb = null, auth = null, fs = null, me = null, hid = null, unsubs = [], aiKey = '', ai = null;
 let tab = 'today', pSeg = 'list', mSeg = 'month', debtBill = null, payEdit = null, mOff = 0, busy = false, undoFn = null, brief = (ls.get('fh-brief',{})[today()] || '');
 let chatMsgs = [], chatUndo = {}, chatSeen = +(localStorage.getItem('fh-chatseen')||0), update = null;
@@ -1004,7 +1004,7 @@ document.addEventListener('click', e => {
     payedit:()=>{ payEdit = t.dataset.i === '' ? null : t.dataset.i; render(); },
     payrm:()=>{ const ps = pays().slice(); ps.splice(+t.dataset.i, 1); payEdit = null; saveHome({ pays:ps }); },
     fcacct:()=>{ if (goalAccts().has(t.dataset.v)) return; const n = t.dataset.v, skip = new Set(S.home.fcSkip||[]); skip.has(n) ? skip.delete(n) : skip.add(n); saveHome({ fcSkip:[...skip] }); }, mnext:()=>{ mOff = Math.min(0,mOff+1); render(); },
-    budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), order:()=>$('orderFile').click(), orderview:()=>showOrder(t.dataset.id), restock:()=>restock(t.dataset.id), stmt:()=>$('stmtFile').click(), bank:()=>connectBank(), banksync:()=>bankSync(true), relink:()=>connectBank(id), unbank:()=>removeBank(id), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
+    budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), order:()=>$('orderFile').click(), flyers:()=>checkFlyers(), orderview:()=>showOrder(t.dataset.id), restock:()=>restock(t.dataset.id), stmt:()=>$('stmtFile').click(), bank:()=>connectBank(), banksync:()=>bankSync(true), relink:()=>connectBank(id), unbank:()=>removeBank(id), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
     family:()=>openFamily(), baby:()=>openBaby(),
     babydo:()=>{ const f = fam(); f.done = { ...f.done, [t.dataset.k]:!f.done[t.dataset.k] }; saveFam(f); openBaby(); },
     babyhere:()=>{ const f = fam(); f.kids = [...f.kids, { name:f.babyName || '', born:today() }]; f.due = today(); saveFam(f); closeSheet(); toast('Congratulations! 🎉 Check the “after she’s born” list'); },
@@ -1112,7 +1112,7 @@ function outlook(m, p){
 }
 function ctx(){
   const m = month(ym0()); const d = new Date(); d.setDate(1); d.setMonth(d.getMonth()-1); const p = month(`${d.getFullYear()}-${pad(d.getMonth()+1)}`);
-  return JSON.stringify({ today:today(), groceryPrices:priceContext(), weekday:new Date().toLocaleDateString('en-CA',{weekday:'long'}), time:new Date().toTimeString().slice(0,5),
+  return JSON.stringify({ today:today(), groceryPrices:priceContext(), recipes:S.recipes.slice(0, 40).map(r => ({ name:r.name, mins:r.mins, kid:r.kid, uses:(r.ingredients||[]).slice(0, 8) })), weekday:new Date().toLocaleDateString('en-CA',{weekday:'long'}), time:new Date().toTimeString().slice(0,5),
     members:members().map(id => ({ id, name:(S.home.names||{})[id]||'Someone', isMe:id===me.uid })), budget:S.home.budget||{},
     thisMonth:{ income:m.inc, spent:m.out, byCategory:m.by }, lastMonth:{ income:p.inc, spent:p.out, byCategory:p.by }, monthOutlook:outlook(m, p),
     bills:openBills().map(({id,name,type,amount,due,repeat,category,autopay}) => ({id,name,type:type||'bill',amount,due,repeat,category,autopay,perMonth:Math.round(perMonth({amount,repeat})*100)/100})),
@@ -1395,13 +1395,61 @@ async function onReceipt(e){
   } catch (err){ openSheet(`<h3>Couldn’t read that receipt</h3><p class="muted">${esc(err instanceof Anthropic.APIError || err instanceof Anthropic.APIConnectionError || err?.message?.includes('allowance') ? aiErr(err) : 'Try a clearer, well-lit photo of the whole receipt.')}</p><div class="acts" style="justify-content:flex-end"><button class="btn" data-act="close">OK</button></div>`); }
 }
 
+// ---------- flyer deals (Flipp, through the Worker) and the kitchen_manager import ----------
+let flyerBusy = false;
+const lbKg = (price, unit) => /^lb$/i.test(unit) ? price * 2.20462 : /^kg$/i.test(unit) ? price : /^100 ?g$/i.test(unit) ? price * 10 : null; // $/kg
+function flyerTerms(){
+  const want = [...listItems().map(i => i.name), ...restockDue(S.products, today()).map(x => pname(x.p)),
+    ...[...S.products].sort((a,b) => (b.count||0) - (a.count||0)).slice(0, 6).map(pname), ...(S.home.snacks||[]).filter(s => s.fav).map(s => s.search || s.name)];
+  return [...new Set(want.map(w => String(w).toLowerCase().trim()).filter(Boolean))].slice(0, 15);
+}
+async function checkFlyers(){
+  if (flyerBusy) return;
+  const v = String($('postalI')?.value || '').toUpperCase().replace(/\s+/g, '');
+  if (v && v !== S.home.postal) await saveHome({ postal:v });
+  if (!S.home.postal){ toast('Add your postal code first'); return; }
+  const terms = flyerTerms(); if (!terms.length){ toast('Add things to the shopping list first'); return; }
+  flyerBusy = true; render();
+  try { const j = await bankCall('/flyers', { postal:S.home.postal, terms }); await saveHome({ flyers:{ at:j.at, results:j.results } }); }
+  catch (e){ toast(e?.message || 'Could not check the flyers'); }
+  flyerBusy = false; render();
+}
+function flyerRows(){
+  const F = S.home.flyers, base = S.home.baselines || {};
+  return (F?.results || []).filter(r => r.deals?.length).map(r => {
+    const d = r.deals[0], p = S.products.find(x => pname(x).toLowerCase() === r.q), b = base[r.q];
+    const kg = lbKg(d.price, d.unit), notes = [];
+    if (p){ const mine = p.unit && p.unit !== 'each' ? lbKg(p.lastPrice, p.unit.replace('/', '')) : null; const cmp = mine && kg ? [kg, mine] : (!mine && !kg ? [d.price, p.lastPrice] : null);
+      if (cmp) notes.push(cmp[0] < cmp[1] ? `<b style="color:#2e9d6a">below the ${esc(fmt(p.lastPrice))} you paid</b>` : `you paid ${esc(fmt(p.lastPrice))}`); }
+    if (b?.kg && kg) notes.push(kg <= b.low * 1.02 ? '<b style="color:#2e9d6a">lowest seen</b>' : kg < b.kg ? `typical ${esc(fmt(b.kg))}/kg` : `typical ${esc(fmt(b.kg))}/kg (not a deal)`);
+    return `<div class="row"><span class="main"><span class="t">${esc(r.q)}: ${esc(fmt(d.price))}${d.unit?`/${esc(d.unit)}`:''} at ${esc(d.store)}</span><span class="m">${esc(d.name)}${d.story?` · ${esc(d.story)}`:''}${d.until?` · until ${esc(short(d.until))}`:''}${notes.length?` · ${notes.join(' · ')}`:''}${r.deals[1]?` · also ${esc(r.deals[1].store)} ${esc(fmt(r.deals[1].price))}`:''}</span></span></div>`;
+  }).join('');
+}
+async function importKitchen(j){
+  const writes = [];
+  for (const it of j.pantry || []){
+    const name = String(it.name||'').slice(0, 60); if (!name) continue;
+    const ex = S.items.find(x => String(x.name).toLowerCase() === name.toLowerCase());
+    writes.push(ex ? ['items', ex.id, { ...ex, qty:Math.max(+ex.qty||0, +it.qty||0), low:it.keep ? Math.max(1, +ex.low||0) : (+ex.low||0) }]
+      : ['items', newId(), { name, qty:+it.qty||0, low:it.keep ? 1 : 0, location:LOCS.includes(it.location) ? it.location : 'Pantry', onList:false }]);
+  }
+  for (const r of j.recipes || []) if (r?.name) writes.push(['recipes', productKey('recipe', r.name), r]);
+  await putMany(writes);
+  await saveHome({ baselines:j.baselines || {}, snacks:j.snacks || [] });
+  toast(`Imported ${(j.pantry||[]).length} pantry items, ${(j.recipes||[]).length} recipes and ${Object.keys(j.baselines||{}).length} price baselines`);
+}
+
 // ---------- grocery orders: exact import of saved order pages, price book, restock ----------
 const pname = p => p.short || String(p.name).split(',')[0].slice(0, 60);
 const per = u => u && u !== 'each' ? `<small>${esc(u)}</small>` : '';
 function vPrices(){
   const P = S.products, due = restockDue(P, today()), O = [...S.orders].sort((a,b) => String(b.date).localeCompare(String(a.date)));
   const moves = P.map(p => [p, priceMove(p)]).filter(x => x[1]).sort((a,b) => String(b[0].lastDate).localeCompare(String(a[0].lastDate))).slice(0, 12);
-  return `<div class="acts"><button class="btn sm" data-act="order">Import order</button></div>
+  const F = S.home.flyers;
+  return `<h2>Flyer deals this week ${F?.at?`<small>checked ${esc(ago(F.at))}</small>`:''}</h2>
+  <div class="acts" style="margin-top:0"><input id="postalI" placeholder="Postal code" value="${esc(S.home.postal||'')}" autocomplete="postal-code" aria-label="Postal code for flyer deals" style="max-width:130px"><button class="btn sm" data-act="flyers" ${flyerBusy||!hubOn()?'disabled':''}>${flyerBusy?'Checking…':'Check flyers'}</button></div>
+  ${F?.results?.length?`<div class="list">${flyerRows() || '<div class="card muted">No flyer prices found for your items this week.</div>'}</div>`:'<p class="muted" style="margin:4px">Checks this week\'s flyers near you for your list, restock items and what you buy most.</p>'}
+  <div class="acts"><button class="btn sm" data-act="order">Import order</button></div>
   <p class="muted" style="margin:6px 4px 10px">Walmart: open the order on walmart.ca, save the page (.mht or .html) and pick it here. Items and prices are read exactly from the page; Gemma sorts them into categories.</p>
   ${due.length?`<h2>Time to restock <small>from how often you buy</small></h2><div class="list">${due.map(({p}) => `<div class="row"><span class="main"><span class="t">${esc(pname(p))}</span><span class="m">every ~${p.every} days · last ${esc(short(p.lastDate))} · ${esc(fmt(p.lastPrice))}${p.unit&&p.unit!=='each'?esc(p.unit):''}</span></span><button class="btn sm ghost" data-act="restock" data-id="${esc(p.id)}">Add to list</button></div>`).join('')}</div>`:''}
   ${moves.length?`<h2>Price changes</h2><div class="list">${moves.map(([p,m]) => `<div class="row"><span class="main"><span class="t">${esc(pname(p))}</span><span class="m">${esc(fmt(m.from))} → ${esc(fmt(m.to))}${p.unit&&p.unit!=='each'?esc(p.unit):''}</span></span><b style="color:${m.to>m.from?'var(--warn)':'#2e9d6a'}">${m.to>m.from?'▲':'▼'} ${Math.abs(Math.round(m.pct*100))}%</b></div>`).join('')}</div>`:''}
@@ -1411,6 +1459,11 @@ function vPrices(){
 }
 async function onOrderFile(e){
   const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+  if (/\.json$/i.test(file.name)){ // the one-time kitchen_manager export
+    try { const j = JSON.parse(await file.text()); if (j.format !== 'kitchen-manager-v1') throw new Error('Not a kitchen_manager export.'); await importKitchen(j); }
+    catch (err){ toast(err?.message || 'Could not import that file'); }
+    return;
+  }
   openSheet('<h3>Reading order…</h3>');
   try {
     let o = await readOrderFile(file);
