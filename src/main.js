@@ -1197,7 +1197,7 @@ function searchRecords({ collection, text, category, from, to, limit } = {}){
 // fruit or vegetable, decided by the app (not the model): only fresh, canned or frozen produce, never fruit-flavoured snacks or baking
 const FRUIT_RE = /\b(banana|apple|orange|clementine|mandarin|grape|pear|peach|plum|cherry|cherrie|berry|berrie|strawberr\w*|blueberr\w*|raspberr\w*|blackberr\w*|cranberr\w*|melon|watermelon|cantaloupe|mango|pineapple|kiwi|lemon|lime|grapefruit|apricot|nectarine|pomegranate|avocado|papaya|fruit)s?\b/;
 const VEG_RE = /\b(potato|potatoe|onion|carrot|lettuce|spinach|tomato|tomatoe|pepper|cucumber|broccoli|celery|mushroom|kale|cabbage|corn|bean|pea|garlic|squash|zucchini|cauliflower|asparagus|beet|radish|turnip|yam|salad|greens|vegetable|veggie)s?\b/;
-const NOT_PRODUCE = /\b(bars?|cereal|turnovers?|pies?|cakes?|muffins?|tarts?|pop-?tarts?|cookies?|candy|gumm\w*|juice|jam|jelly|yogh?urt|chips|crisps|sauce|soup|flavou?r\w*|drink|pastry|danish|loaf|bread)\b/;
+const NOT_PRODUCE = /\b(bars?|cereal|turnovers?|pies?|cakes?|muffins?|tarts?|pop-?tarts?|cookies?|candy|gumm\w*|jam|jelly|yogh?urt|chips|crisps|sauce|soup|flavou?r\w*|drink|pastry|danish|loaf|bread|perog\w*|pierog\w*|pizza|dumplings?|meals?|bacon|cheese|chicken|beef|noodles?)\b/;
 function produceKind(name, cat){
   if (!['Produce','Pantry','Frozen'].includes(cat)) return null;
   const n = String(name||'').toLowerCase(); if (NOT_PRODUCE.test(n)) return null;
@@ -1205,8 +1205,11 @@ function produceKind(name, cat){
 }
 // every line of one order, nothing filtered: what was bought, how much, by weight or by count, and the category
 function orderItems({ order = 'last' } = {}){
-  const k = String(order||'last').toLowerCase(), O = [...S.orders].sort((a,b) => String(b.date).localeCompare(String(a.date)));
-  const o = k==='last' ? lastOrder() : O.find(x => x.id===order || x.date===order || String(x.number||'')===order) || O.find(x => String(x.store||'').toLowerCase().includes(k));
+  // accepts "last", "2026-12-04", "Walmart", "last Walmart order", "Walmart on 2026-12-04", an order number or id
+  const k = String(order||'last').toLowerCase(), O = [...S.orders].sort((a,b) => String(b.date).localeCompare(String(a.date))), dt = k.match(/\d{4}-\d{2}-\d{2}/)?.[0];
+  const st = O.filter(x => x.store && k.includes(String(x.store).toLowerCase()));
+  const o = O.find(x => x.id===order || (x.number && String(x.number)===order)) || (dt && O.find(x => x.date===dt && (!st.length || st.includes(x))))
+    || (st.length ? st[0] : null) || (!dt && /^\s*(the\s+)?(last|latest|recent|most recent|newest)?\s*(grocery\s+)?(order)?\s*$/.test(k) ? lastOrder() : null);
   if (!o) return S.orders.length ? `No order matches "${order}". Orders: ${O.map(x => `${x.date} ${x.store}`).join('; ')}` : 'No grocery orders have been imported yet.';
   const lines = (o.items||[]).map(it => { const p = S.products.find(x => x.id === productKey(o.store, it.name));
     return { name:p ? pname(p) : String(it.name).split(',')[0], fullName:it.name, category:p?.cat || 'Uncategorized', qty:it.qty,
