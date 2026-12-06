@@ -1228,6 +1228,18 @@ function spendingSummary({ from, to, category } = {}){
   return JSON.stringify({ from:f, to:t, transactions:tx.length, spent:r(out.reduce((a,x) => a+(+x.amount||0), 0)), income:r(tx.filter(x => x.kind==='income').reduce((a,x) => a+(+x.amount||0), 0)),
     byCategory:Object.fromEntries(Object.entries(by).sort((a,b) => b[1]-a[1]).map(([k,v]) => [k, r(v)])), budget:S.home.budget || {} });
 }
+// "who" from the model can be a name, "me" or "us": store a member id or "both"
+function whoId(v){
+  const s = String(v||'').trim().toLowerCase(); if (!s || ['both','everyone','us','we','all'].includes(s)) return 'both';
+  if (members().includes(v)) return v; if (['me','i','myself'].includes(s)) return me.uid;
+  return members().find(id => String((S.home.names||{})[id]||'').toLowerCase().split(' ')[0] === s.split(' ')[0]) || 'both';
+}
+function fixArgs(name, a){
+  if (!a || typeof a !== 'object') return a || {};
+  if ((name==='add_task' || name==='add_event') && 'who' in a) a.who = whoId(a.who);
+  if ((name==='add_record' || name==='update_record') && ['tasks','events'].includes(a.collection) && a.data && 'who' in a.data) a.data.who = whoId(a.data.who);
+  return a;
+}
 // In the chat, changes wait for the user's Confirm tap; this says what each one will do.
 const WRITE_TOOLS = new Set(['add_record','update_record','delete_record','pay_bill','set_category_for_payee','update_settings','add_to_list','add_task','add_event','mark_done']);
 function writeLabel(name, a = {}){
@@ -1327,7 +1339,7 @@ function moneyView(v){
 }
 // Runs one tool. Every change is logged with a way to undo it.
 async function runTool(name, input, log = []){
-  const inp = input && typeof input==='object' ? input : {};
+  const inp = fixArgs(name, input && typeof input==='object' ? input : {});
   const coll = inp.collection;
   if (['add_record','update_record','delete_record'].includes(name) && !COLL_ENUM.includes(coll)) throw new Error(`collection must be one of ${COLL_ENUM.join(', ')}`);
   if (name==='search_records') return searchRecords(inp);
@@ -1488,7 +1500,7 @@ async function converse1(system, messages, { tools = true, maxSteps = 8, log = [
       if (r.stop_reason !== 'tool_use') return text || 'Done.';
       const results = [];
       for (const b of r.content.filter(b => b.type==='tool_use')){
-        let res; if (confirm && WRITE_TOOLS.has(b.name)){ confirm.push({ name:b.name, args:b.input||{}, label:writeLabel(b.name, b.input||{}) }); res = { type:'tool_result', tool_use_id:b.id, content:HELD }; }
+        let res; if (confirm && WRITE_TOOLS.has(b.name)){ const a = fixArgs(b.name, b.input||{}); confirm.push({ name:b.name, args:a, label:writeLabel(b.name, a) }); res = { type:'tool_result', tool_use_id:b.id, content:HELD }; }
         else try { res = { type:'tool_result', tool_use_id:b.id, content:await runTool(b.name, b.input, log) }; }
         catch (err){ res = { type:'tool_result', tool_use_id:b.id, content:String(err.message||err), is_error:true }; }
         results.push(res); st.calls.push({ name:b.name, args:JSON.stringify(b.input), result:String(res.content) });
@@ -1512,7 +1524,7 @@ async function converse1(system, messages, { tools = true, maxSteps = 8, log = [
     for (const tc of m.tool_calls){
       let args = {}, out;
       try { args = JSON.parse(tc.function?.arguments || '{}'); } catch { out = 'Error: the arguments were not valid JSON. Try again.'; }
-      if (!out && confirm && WRITE_TOOLS.has(tc.function?.name)){ confirm.push({ name:tc.function.name, args, label:writeLabel(tc.function.name, args) }); out = HELD; }
+      if (!out && confirm && WRITE_TOOLS.has(tc.function?.name)){ fixArgs(tc.function.name, args); confirm.push({ name:tc.function.name, args, label:writeLabel(tc.function.name, args) }); out = HELD; }
       if (!out){ try { out = await runTool(tc.function?.name, args, log); } catch (err){ out = `Error: ${err.message||err}`; } }
       const sent = String(out).slice(0, 12000);
       st.calls.push({ name:tc.function?.name || '?', args:tc.function?.arguments || '', result:sent });
@@ -1605,6 +1617,7 @@ async function askAI(text){
   try { out.text = plainText(await converse(RULES()+SHARED()+CHAT_RULES, msgs, { log, confirm:held })); }
   catch (e){ out = { status:'error', text:aiErr(e) }; }
   if (log.length){ out.changes = log.map(l => l.label); chatUndo[aid] = log.map(l => l.undo); }
+  if (held.length && out.status==='done' && !/confirm/i.test(out.text||'')) out.text = `Tap Confirm to make ${held.length > 1 ? 'these changes' : 'this change'}, or Cancel.`;
   if (held.length){ out.pending = held.slice(0, 10).map(p => ({ name:p.name, args:JSON.stringify(p.args).slice(0, 4000), label:String(p.label).slice(0, 200) })); out.pendingState = 'waiting'; }
   await w('chat', aid, { thread:th, role:'assistant', by:me.uid, at:now+1, ...out, text:String(out.text||'Done.').slice(0, 8000) }).catch(() => {});
   busy = false; render();
