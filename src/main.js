@@ -280,11 +280,12 @@ function chatRow(c){
   let text = c.text;
   if (c.status==='thinking') text = Date.now()-(+c.at||0) > STALE ? 'No answer: the app closed before the assistant finished. Ask again.' : (c.by===me.uid ? 'Thinking…' : `Thinking… (asked from ${nm(c.by)}’s phone)`);
   const chg = c.changes?.length ? `<div class="chg">${c.changes.map(x => `<div>✓ ${esc(x)}</div>`).join('')}${c.undone?'<div class="muted">Undone</div>':chatUndo[c.id]?`<button class="btn sm ghost" data-act="cundo" data-id="${esc(c.id)}">Undo</button>`:''}</div>` : '';
-  return `<div class="msg ${c.role==='user'?(mine?'u':'u p'):'a'}">${who}${esc(text)}${chg}</div>`;
+  const ps = c.pendingState, pend = c.pending?.length ? `<div class="chg">${c.pending.map(p => `<div>${ps==='confirmed'?'✓':ps==='cancelled'?'✗':'•'} ${esc(p.label)}</div>`).join('')}${ps==='waiting' ? `<div class="acts" style="margin-top:6px"><button class="btn sm" data-act="cok" data-id="${esc(c.id)}">Confirm</button><button class="btn sm ghost" data-act="cno" data-id="${esc(c.id)}">Cancel</button></div>` : `<div class="muted">${ps==='confirmed'?'Confirmed':ps==='running'?'Working…':'Cancelled'}${c.pendingErr?` · ${esc(c.pendingErr)}`:''}</div>`}</div>` : '';
+  return `<div class="msg ${c.role==='user'?(mine?'u':'u p'):'a'}">${who}${esc(text)}${pend}${chg}</div>`;
 }
 function vAsk(){
   const ms = threadMsgs(), two = members().length>1;
-  return `<h2 style="margin-top:4px">Ask your hub ${ms.length?'<button class="btn sm ghost" data-act="newchat">New chat</button>':''}</h2>
+  return `<h2 style="margin-top:4px">Ask your hub ${aiDbgOn?'<button class="btn sm ghost" data-act="aidbgview">Debug</button>':''}${ms.length?'<button class="btn sm ghost" data-act="newchat">New chat</button>':''}</h2>
   <div class="chips">${['How are we doing on budget this month?','Plan dinners for this week from what we have','What bills are coming up?','Which bills could we cut or lower?','Make a shopping list for tacos','What does our week look like?'].map(q => `<button data-act="chip">${esc(q)}</button>`).join('')}</div>
   <div class="chat" id="chat">${ms.map(chatRow).join('') || `<div class="card muted">${noAI()?'The assistant needs the hub server (bank connection) or a Claude key in Settings.':`Tell me what happened or what you need, and I’ll update the hub: “bought shoes for $50”, “we switched to Freedom Mobile at $45 a month”, “plan dinners for the week”. Every change shows here with an Undo.${two?` This chat is shared: ${esc(members().map(nm).join(' and '))} both see it live, so you can plan together from anywhere.`:''}`}</div>`}</div>
   ${!ai && hubOn() && aiLeft!==null ? `<p class="muted" style="margin:4px 4px 0;font-size:12px">Free AI left today: about ${Math.round(aiLeft/100)}%</p>` : ''}
@@ -305,7 +306,7 @@ function render(){
 }
 
 // ---------- sheets ----------
-function openSheet(html){ $('sheet').innerHTML = html; $('sheetBg').classList.add('on'); }
+function openSheet(html){ $('sheet').innerHTML = html; $('sheet').scrollTop = 0; $('sheetBg').classList.add('on'); }
 function closeSheet(){ $('sheetBg')?.classList.remove('on'); }
 // Android Back (MainActivity calls this): close a sheet, then return to Today; false lets the app go to the background.
 window.fhBack = () => { if ($('sheetBg')?.classList.contains('on')){ closeSheet(); return true; } if (tab !== 'today'){ tab = 'today'; render(); scrollTo(0,0); return true; } return false; };
@@ -1000,6 +1001,7 @@ document.addEventListener('click', e => {
     addgoal:()=>{ openForm('goals'); const f = $('sheet').querySelector('form'); f.elements.name.value = t.dataset.n; f.elements.target.value = t.dataset.t; const home = bankAccts().find(a => /savings/i.test(a.subtype||'') || /home|save/i.test(a.name)); if (home && /emergency/i.test(t.dataset.n)) f.elements.account.value = home.name; (t.dataset.n ? f.elements.target : f.elements.name).focus(); },
     checkin:()=>{ openSheet(checkinHtml()); },
     checkdone:()=>{ saveHome({ checkins:{ ...(S.home.checkins||{}), [weekId()]:{ by:me.uid, at:Date.now() } } }); closeSheet(); toast('Nice work. See you next week'); },
+    cok:()=>confirmHeld(t.dataset.id, true), cno:()=>confirmHeld(t.dataset.id, false),
     cundo:()=>{ const id = t.dataset.id, fs2 = chatUndo[id]; if (fs2){ fs2.slice().reverse().forEach(f => f()); delete chatUndo[id]; const m = chatMsgs.find(x => x.id===id); if (m){ const { id:_, ...rest } = m; m.undone = true; w('chat', id, { ...rest, undone:true }); render(); } toast('Undone'); } },
     qa:()=>openQA(), qskip:()=>{ const x = questions()[0]; if (x){ put('txns', x.t.id, { ...x.t, asked:'skip' }); dropAsk(x.t.id); } openQA(); },
     qcat:()=>{ document.querySelectorAll('#sheet [data-act=qcat]').forEach(b => b.classList.toggle('on', b===t)); const f = $('sheet').querySelector('form'); if (f) f.elements.cat.value = t.dataset.v; },
@@ -1131,6 +1133,113 @@ function ctx(){
     events:Object.entries(agenda(today(),30)).flatMap(([dd,xs]) => xs.filter(x => x.k==='event').map(x => ({ id:x.r.id, date:dd, time:x.r.time, title:x.r.title, who:x.r.who, repeat:x.r.repeat }))),
     openTasks:S.tasks.filter(t => !t.done).map(({id,title,who,due,repeat}) => ({id,title,who,due,repeat})) });
 }
+// ---------- assistant: a compact snapshot in every chat request; everything else is looked up with read tools ----------
+const lastOrder = () => [...S.orders].sort((a,b) => String(b.date).localeCompare(String(a.date)) || (+b.importedAt||0) - (+a.importedAt||0))[0];
+function snapshot(){
+  const td = today(), ag = agenda(td, 8), m = month(ym0()), bud = S.home.budget || {}, day = Object.entries(ag);
+  const evs = day.flatMap(([d, xs]) => xs.filter(x => x.k==='event').map(x => `${d}${x.r.time?' '+x.r.time:''} ${x.r.title}${x.r.who&&x.r.who!=='both'?` (${nm(x.r.who)})`:''}`));
+  const bills = day.flatMap(([d, xs]) => xs.filter(x => x.k==='bill').map(x => `${d} ${x.r.name} ${fmt(x.r.amount)}${x.r.autopay?' autopay':''}`));
+  const tasks = S.tasks.filter(t => !t.done).sort((a,b) => String(a.due||'9').localeCompare(String(b.due||'9'))).slice(0, 10)
+    .map(t => `${t.title}${t.due?` (due ${t.due}${t.due<td?', overdue':''})`:''}${t.who&&t.who!=='both'?` [${nm(t.who)}]`:''}`);
+  const low = S.items.filter(i => +i.low>0 && +i.qty<=+i.low).map(i => i.name), budTot = Object.values(bud).reduce((a,b) => a+(+b||0), 0);
+  const over = Object.entries(bud).filter(([c,v]) => +v>0 && (m.by[c]||0) > +v).map(([c,v]) => `${c} ${fmt0(m.by[c])} of ${fmt0(v)}`);
+  const meals = evs.filter(e => /\b(dinner|lunch|breakfast|meal)\b/i.test(e)), lo = lastOrder(), due = restockDue(S.products, td).slice(0, 8).map(x => pname(x.p));
+  return [`Today is ${td} (${new Date().toLocaleDateString('en-CA',{weekday:'long'})}), ${new Date().toTimeString().slice(0,5)}. Household: ${members().map(id => `${nm(id)} (id ${id})`).join(', ') || 'one person'}.`,
+    `Events, next 7 days: ${evs.slice(0, 12).join('; ') || 'none'}.`,
+    `Meal plan: ${meals.join('; ') || 'nothing planned'}.`,
+    `Open to-dos (${S.tasks.filter(t => !t.done).length}): ${tasks.join('; ') || 'none'}.`,
+    `Bills due in 7 days: ${bills.slice(0, 10).join('; ') || 'none'}.`,
+    `Shopping list (${listItems().length}): ${listItems().map(i => i.name).slice(0, 25).join(', ') || 'empty'}.`,
+    `In the house: ${S.items.filter(i => +i.qty>0).length} items; running low: ${low.slice(0, 12).join(', ') || 'nothing'}.`,
+    `Restock due (from buying habits): ${due.join(', ') || 'nothing'}.`,
+    `This month so far: spent ${fmt0(m.out)}, income ${fmt0(m.inc)}${budTot?`, budget ${fmt0(budTot)}`:', no budget set'}${over.length?`; over budget: ${over.join(', ')}`:''}.`,
+    `Last grocery order: ${lo ? `${lo.store} on ${lo.date}, ${(lo.items||[]).length} lines, total ${fmt(lo.total)} (use order_items for the lines)` : 'none imported'}.`,
+    (S.home.memory||[]).length ? `Remembered notes: ${(S.home.memory||[]).map((x,i) => `${i+1}. ${x}`).join(' ').slice(0, 600)}` : ''
+  ].filter(Boolean).join('\n');
+}
+// everyday words -> app categories (grocery products, spending)
+const CAT_WORDS = [[/^(fruits?|veg|veggies|vegetables?|produce)$/, 'Produce'], [/^(meat|chicken|beef|pork|fish|seafood)$/, 'Meat & fish'], [/^(dairy|milk|cheese|eggs?|yogh?urt)$/, 'Dairy & eggs'],
+  [/^(bread|bakery|baked)$/, 'Bakery'], [/^(snacks?|chips|cookies|candy)$/, 'Snacks'], [/^(drinks?|beverages?|juice|water|pop)$/, 'Drinks'], [/^(frozen)$/, 'Frozen'], [/^(cleaning|household|paper)$/, 'Household'], [/^(baby|diapers?)$/, 'Baby']];
+const catWord = c => { const k = String(c||'').toLowerCase().trim(); return (CAT_WORDS.find(([re]) => re.test(k)) || [])[1] || c; };
+const iso = t => t ? new Date(+t).toISOString().slice(0, 10) : undefined;
+const FIND = {
+  bills:{ d:'due', c:'category', t:['name','category'], b:r => ({ id:r.id, name:r.name, type:r.type||'bill', amount:r.amount, due:r.due, repeat:r.repeat, category:r.category, autopay:!!r.autopay, paidOn:r.paidOn }) },
+  txns:{ d:'date', c:'category', t:['note','category','account'], b:txnBrief },
+  items:{ d:'expires', c:'location', t:['name','location','unit'], b:r => ({ id:r.id, name:r.name, qty:r.qty, unit:r.unit, low:r.low, location:r.location, onList:!!r.onList, expires:r.expires }) },
+  events:{ d:'date', c:'who', t:['title','notes'], b:r => ({ id:r.id, title:r.title, date:r.date, time:r.time, who:r.who, repeat:r.repeat, notes:r.notes ? String(r.notes).slice(0, 120) : undefined }) },
+  tasks:{ d:'due', c:'who', t:['title'], b:r => ({ id:r.id, title:r.title, who:r.who, due:r.due, repeat:r.repeat, done:!!r.done, doneOn:r.doneOn }) },
+  statements:{ d:'periodEnd', c:'account', t:['account','file'], b:r => ({ id:r.id, account:r.account, from:r.periodStart, to:r.periodEnd, transactions:r.count }) },
+  banks:{ d:null, c:'status', t:['institution'], b:r => ({ id:r.id, institution:r.institution, status:r.status, lastSync:iso(r.lastSync), accounts:(r.balances||[]).map(a => ({ name:a.name, type:a.subtype||a.type, current:a.current, available:a.available })) }) },
+  debts:{ d:'next', c:'repeat', t:['name'], b:r => ({ id:r.id, name:r.name, balance:r.balance, apr:r.apr, payment:r.payment, repeat:r.repeat, next:r.next }) },
+  goals:{ d:'by', c:'account', t:['name','account'], b:r => ({ id:r.id, name:r.name, target:r.target, saved:r.saved, per:r.per, by:r.by }) },
+  gifts:{ d:'when', c:'occasion', t:['person','idea','occasion'], b:r => ({ id:r.id, person:r.person, idea:r.idea, price:r.price, bought:!!r.bought, occasion:r.occasion, when:r.when }) },
+  paystubs:{ d:'payDate', c:'employer', t:['employer'], b:r => ({ id:r.id, payDate:r.payDate, employer:r.employer, gross:r.gross, net:r.net, regHours:r.regHours, otHours:r.otHours }) },
+  binder:{ d:null, c:'section', t:['section','title','details'], b:r => ({ id:r.id, section:r.section, title:r.title, details:String(r.details||'').slice(0, 300) }) },
+  orders:{ d:'date', c:'store', t:['store','number'], b:r => ({ id:r.id, store:r.store, date:r.date, lines:(r.items||[]).length, total:r.total, savings:r.savings }) },
+  products:{ d:'lastDate', c:'cat', t:['name','short','cat','store'], b:r => ({ name:pname(r), fullName:r.name, category:r.cat, store:r.store, lastPrice:r.lastPrice, unit:r.unit, lastBought:r.lastDate, timesBought:r.count, everyDays:r.every }) },
+  recipes:{ d:null, c:'kid', t:['name','ingredients'], b:r => ({ name:r.name, mins:r.mins, kidFriendly:r.kid, ingredients:(r.ingredients||[]).slice(0, 15) }) }
+};
+const words = s => String(s||'').toLowerCase().split(/[^a-z0-9%$.]+/).filter(w => w.length > 1).map(w => w.replace(/(ies)$/, 'y').replace(/([^s])s$/, '$1'));
+function searchRecords({ collection, text, category, from, to, limit } = {}){
+  const F = FIND[collection]; if (!F) throw new Error(`collection must be one of ${Object.keys(FIND).join(', ')}`);
+  const want = words(text), cat = category ? String(catWord(category)).toLowerCase() : '', n = Math.min(40, Math.max(1, +limit || 15));
+  let rows = (S[collection] || []).filter(r => {
+    if (want.length){ const hay = words(F.t.map(k => Array.isArray(r[k]) ? r[k].join(' ') : r[k]).join(' ')).join(' '); if (!want.every(w => hay.includes(w))) return false; }
+    if (cat && !String(r[F.c] ?? '').toLowerCase().includes(cat)) return false;
+    const d = F.d ? String(r[F.d]||'') : ''; if (from && (!d || d < from)) return false; if (to && (!d || d > to)) return false;
+    return true;
+  });
+  const asc = ['events','bills','tasks','debts'].includes(collection) && (!from || from >= today());
+  if (F.d) rows = rows.sort((a,b) => asc ? String(a[F.d]||'9').localeCompare(String(b[F.d]||'9')) : String(b[F.d]||'').localeCompare(String(a[F.d]||'')));
+  const strip = o => Object.fromEntries(Object.entries(o).filter(([,v]) => v !== undefined && v !== '' && v !== null));
+  return JSON.stringify({ collection, matches:rows.length, shown:Math.min(n, rows.length), ...(collection==='txns' ? { total:Math.round(rows.reduce((a,t) => a + (t.kind==='income' ? 0 : +t.amount||0), 0)*100)/100 } : {}), rows:rows.slice(0, n).map(r => strip(F.b(r))) });
+}
+// every line of one order, nothing filtered: what was bought, how much, by weight or by count, and the category
+function orderItems({ order = 'last' } = {}){
+  const k = String(order||'last').toLowerCase(), O = [...S.orders].sort((a,b) => String(b.date).localeCompare(String(a.date)));
+  const o = k==='last' ? lastOrder() : O.find(x => x.id===order || x.date===order || String(x.number||'')===order) || O.find(x => String(x.store||'').toLowerCase().includes(k));
+  if (!o) return S.orders.length ? `No order matches "${order}". Orders: ${O.map(x => `${x.date} ${x.store}`).join('; ')}` : 'No grocery orders have been imported yet.';
+  const lines = (o.items||[]).map(it => { const p = S.products.find(x => x.id === productKey(o.store, it.name));
+    return { name:p ? pname(p) : String(it.name).split(',')[0], fullName:it.name, category:p?.cat || 'Uncategorized', qty:it.qty,
+      ...(it.weight ? { weighed:true, weightKg:it.unit==='/kg' ? it.weight : undefined, weight:`${it.weight} ${String(it.unit||'').slice(1)}`, pricePerUnit:`${fmt(it.each)}${it.unit}` } : { each:it.each }), paid:it.price, ...(it.status ? { status:it.status } : {}) }; });
+  const byCat = {}; lines.forEach(l => byCat[l.category] = (byCat[l.category]||0) + 1);
+  return JSON.stringify({ store:o.store, date:o.date, number:o.number || undefined, lineCount:lines.length, total:o.total, subtotal:o.subtotal || undefined, savings:o.savings || undefined, taxes:o.taxes || undefined,
+    linesPerCategory:byCat, weighedItems:lines.filter(l => l.weighed).map(l => l.name), lines });
+}
+function spendingSummary({ from, to, category } = {}){
+  const f = from || ym0()+'-01', t = to || today(), cat = category ? String(catWord(category)).toLowerCase() : '';
+  const tx = S.txns.filter(x => String(x.date) >= f && String(x.date) <= t && (!cat || String(x.category||'').toLowerCase().includes(cat)));
+  const out = tx.filter(x => x.kind!=='income'), by = {}; out.forEach(x => by[x.category||'Other'] = (by[x.category||'Other']||0) + (+x.amount||0));
+  const r = v => Math.round(v*100)/100;
+  return JSON.stringify({ from:f, to:t, transactions:tx.length, spent:r(out.reduce((a,x) => a+(+x.amount||0), 0)), income:r(tx.filter(x => x.kind==='income').reduce((a,x) => a+(+x.amount||0), 0)),
+    byCategory:Object.fromEntries(Object.entries(by).sort((a,b) => b[1]-a[1]).map(([k,v]) => [k, r(v)])), budget:S.home.budget || {} });
+}
+// In the chat, changes wait for the user's Confirm tap; this says what each one will do.
+const WRITE_TOOLS = new Set(['add_record','update_record','delete_record','pay_bill','set_category_for_payee','update_settings','add_to_list','add_task','add_event','mark_done']);
+function writeLabel(name, a = {}){
+  const rec = (c, id) => (S[c]||[]).find(x => x.id===id);
+  if (name==='add_to_list') return `Add to the shopping list: ${(a.items||[]).join(', ')}`;
+  if (name==='add_task') return `New to-do: ${a.title||''}${a.due?`, due ${a.due}`:''}${a.who&&a.who!=='both'?` (${nm(a.who)})`:''}`;
+  if (name==='add_event') return `New event: ${a.title||''}, ${a.date||''}${a.time?' '+a.time:''}`;
+  if (name==='mark_done'){ const c = a.kind==='bill' ? 'bills' : a.kind==='list_item' ? 'items' : 'tasks', r = rec(c, a.id) || (S[c]||[]).find(x => String(x.title||x.name||'').toLowerCase()===String(a.name||'').toLowerCase());
+    return `Mark done: ${r ? (r.title || r.name) : a.name || a.id}${c==='bills'?' (bill paid)':c==='items'?' (bought)':''}`; }
+  if (name==='add_record') return `Add ${SPEC[a.collection]?.label || a.collection}: ${recLabel(a.collection, a.data||{})}`;
+  if (name==='update_record'){ const r = rec(a.collection, a.id); return `Change ${r ? recLabel(a.collection, r) : a.id}: ${Object.entries(a.data||{}).map(([k,v]) => `${k} ${v}`).join(', ')}`; }
+  if (name==='delete_record'){ const r = rec(a.collection, a.id); return `Delete ${r ? recLabel(a.collection, r) : a.id}`; }
+  if (name==='pay_bill'){ const r = rec('bills', a.id); return `Mark bill paid: ${r ? `${r.name} ${fmt(r.amount)}` : a.id}`; }
+  if (name==='set_category_for_payee') return `File every "${a.payee}" transaction under ${a.category}${a.name?` as ${a.name}`:''}`;
+  if (name==='update_settings') return `Change settings: ${Object.keys(a).join(', ')}`;
+  return name;
+}
+const CHAT_RULES = `
+How to answer in this chat (most important rules):
+- The message gives a short snapshot of the household. For anything else, and for every count, list, total, price, date or "what did we buy", call a tool for THIS question (search_records, order_items, price_check, spending_summary, find_transactions, money_view) and answer only from its result. Never count or list from memory or from earlier answers in the chat: they can be wrong or out of date.
+- Follow-ups and corrections ("no?", "what about bananas?", "are you sure?", the same question again): call the tools again and answer from the fresh result. If your earlier answer was wrong, say so and give the full corrected answer.
+- If the tools return nothing, say you don't have that in the app. Never guess or invent amounts, dates, quantities or package sizes.
+- Everyday words: fruit and vegetables are category Produce (canned or packaged fruit like peach slices is fruit too, filed under Pantry); meat, chicken, fish = Meat & fish; milk, cheese, eggs, yogurt = Dairy & eggs; bread = Bakery; chips, cookies, bars = Snacks; juice, water, pop = Drinks. Weighed items (sold per kg, like bananas or potatoes) are normal lines: always include them, and give what was paid plus the per-kg price.
+- "Our last order" or "what we bought": call order_items (order "last"); it returns every line with its category.
+- Changes (add, change, delete, mark done, pay): call the tool. The app shows the change with Confirm and Cancel buttons and nothing happens until someone taps Confirm. Say in one short line what will happen after they confirm; never say it is already done.
+- Plain text only: no markdown, no asterisks, no bullet symbols. Short lines.`;
 const RULES = () => `You are the assistant inside a couple's shared Family Hub phone app (Ontario, Canada; money in CAD). Today is ${today()} (${new Date().toLocaleDateString('en-CA',{weekday:'long'})}).
 You run the hub for them: when the user states a fact ("bought shoes for $50", "we switched to Freedom at $45", "dentist Friday 3pm") or asks for a change, make it with the tools right away, then confirm in one short line what you changed. Do several tool calls if one message implies several changes (e.g. a new phone plan: update the bill, and note the old one is cancelled).
 Be warm, brief and practical. Plain text only, no markdown symbols. Never invent data: use the household data in each message, and find_transactions or money_view for anything not shown. If something is genuinely unclear (which bill? what amount?), ask one short question instead of guessing. Ask before deleting anything unless the user clearly asked for it. Never claim you moved money or contacted a company: you can only change the hub and read web pages.
@@ -1153,6 +1262,13 @@ When family.babyDue is set, keep the new baby in mind (leave, Canada Child Benef
 Offer general guidance, not professional financial advice.`;
 const COLL_ENUM = ['txns','bills','items','events','tasks','debts','goals','gifts'];
 const TOOL_DEFS = [
+  { name:'search_records', description:'Look up anything stored in the app. collection: bills, txns (bank and cash transactions), items (pantry and shopping list), events (calendar), tasks (to-dos and chores), statements, banks (accounts and balances), debts, goals, gifts, paystubs, binder (family documents and contacts), orders (grocery orders), products (price book), recipes. Optional filters: text (words in the name or note), category (for products: Produce, Dairy & eggs...; for txns: spending category; for items: location; for events and tasks: who), from and to (YYYY-MM-DD on the main date). Returns the number of matches and the top rows.', parameters:{ type:'object', properties:{ collection:{ type:'string', enum:Object.keys(FIND) }, text:{ type:'string' }, category:{ type:'string' }, from:{ type:'string' }, to:{ type:'string' }, limit:{ type:'integer', description:'Rows to return, default 15, max 40' } }, required:['collection'] } },
+  { name:'order_items', description:'Every line of one grocery order, nothing filtered: name, category, quantity, weight for items sold by weight (like bananas), price and what was paid, plus line counts per category and the order total. Use for any question about what was bought in an order.', parameters:{ type:'object', properties:{ order:{ type:'string', description:'"last" (default), an order date YYYY-MM-DD, or a store name' } } } },
+  { name:'spending_summary', description:'Money totals for a date range: spent, income, and spending by category (default: this month so far). Use for budget and "how much did we spend" questions; use find_transactions only when they ask for the individual transactions.', parameters:{ type:'object', properties:{ from:{ type:'string' }, to:{ type:'string' }, category:{ type:'string' } } } },
+  { name:'add_to_list', description:'Put grocery items on the shopping list (needs the user to tap Confirm).', parameters:{ type:'object', properties:{ items:{ type:'array', items:{ type:'string' } } }, required:['items'] } },
+  { name:'add_task', description:'Add a to-do or chore (needs the user to tap Confirm). who: a member id or "both".', parameters:{ type:'object', properties:{ title:{ type:'string' }, who:{ type:'string' }, due:{ type:'string', description:'YYYY-MM-DD, optional' }, repeat:{ type:'string', enum:['none','daily','weekly','monthly'] } }, required:['title'] } },
+  { name:'add_event', description:'Add a calendar event (needs the user to tap Confirm).', parameters:{ type:'object', properties:{ title:{ type:'string' }, date:{ type:'string', description:'YYYY-MM-DD' }, time:{ type:'string', description:'HH:MM 24h, optional' }, who:{ type:'string' }, notes:{ type:'string' } }, required:['title','date'] } },
+  { name:'mark_done', description:'Mark a to-do done, a bill paid, or a shopping-list item bought (needs the user to tap Confirm). Give the id from search_records, or the exact name.', parameters:{ type:'object', properties:{ kind:{ type:'string', enum:['task','bill','list_item'] }, id:{ type:'string' }, name:{ type:'string' } }, required:['kind'] } },
   { name:'price_check', description:'What the family last paid for grocery items (price book from imported orders) and the best matching deal in the latest flyer check. Always call it for questions like "what did we pay for eggs" or "is milk on sale", before looking at bank transactions.', parameters:{ type:'object', properties:{ items:{ type:'array', items:{ type:'string' } } }, required:['items'] } },
   { name:'add_record', description:'Create a new record. Put the fields in data, using the field names listed for that collection.', parameters:{ type:'object', properties:{ collection:{ type:'string', enum:COLL_ENUM }, data:{ type:'object', description:'Field values for the new record.' } }, required:['collection','data'] } },
   { name:'update_record', description:'Change fields on an existing record, found by its id.', parameters:{ type:'object', properties:{ collection:{ type:'string', enum:COLL_ENUM }, id:{ type:'string' }, data:{ type:'object', description:'Only the fields to change.' } }, required:['collection','id','data'] } },
@@ -1194,6 +1310,28 @@ async function runTool(name, input, log = []){
   const inp = input && typeof input==='object' ? input : {};
   const coll = inp.collection;
   if (['add_record','update_record','delete_record'].includes(name) && !COLL_ENUM.includes(coll)) throw new Error(`collection must be one of ${COLL_ENUM.join(', ')}`);
+  if (name==='search_records') return searchRecords(inp);
+  if (name==='order_items') return orderItems(inp);
+  if (name==='spending_summary') return spendingSummary(inp);
+  if (name==='add_to_list'){
+    const names = (Array.isArray(inp.items) ? inp.items : [inp.items]).map(x => String(x||'').trim().slice(0, 60)).filter(Boolean); if (!names.length) throw new Error('items is required');
+    for (const n of names){ const ex = S.items.find(i => String(i.name).toLowerCase()===n.toLowerCase());
+      if (ex){ const before = { ...ex }; put('items', ex.id, { ...ex, onList:true }); log.push({ label:`${ex.name} on the list`, undo:() => put('items', before.id, before) }); }
+      else { const id = newId(); put('items', id, clean('items', { name:n, qty:0, location:'Other', onList:true })); log.push({ label:`${n} on the list`, undo:() => del2('items', id) }); } }
+    return `Added ${names.length} to the shopping list.`;
+  }
+  if (name==='add_task' || name==='add_event'){
+    const c = name==='add_task' ? 'tasks' : 'events', id = newId(), rec = clean(c, { ...SPEC[c].def(), ...inp }); put(c, id, rec);
+    log.push({ label:`Added ${recLabel(c, rec)}`, undo:() => del2(c, id) }); return `Created ${c} record ${id}.`;
+  }
+  if (name==='mark_done'){
+    const c = inp.kind==='bill' ? 'bills' : inp.kind==='list_item' ? 'items' : 'tasks';
+    const r = S[c].find(x => x.id===inp.id) || S[c].find(x => String(x.title||x.name||'').toLowerCase()===String(inp.name||'').toLowerCase()); if (!r) throw new Error(`No ${inp.kind||'task'} with that id or name.`);
+    if (c==='bills') return runTool('pay_bill', { id:r.id }, log);
+    const before = { ...r };
+    if (c==='tasks') doneTask(r.id); else bought(r.id);
+    log.push({ label:c==='tasks' ? `Done: ${r.title}` : `Bought: ${r.name}`, undo:() => put(c, before.id, before) }); return 'Done.';
+  }
   if (name==='add_record'){
     if (!inp.data || typeof inp.data!=='object') throw new Error('data is required');
     const id = newId(), rec = clean(coll, { ...SPEC[coll].def(), ...inp.data }); put(coll, id, rec);
@@ -1254,9 +1392,12 @@ async function runTool(name, input, log = []){
   if (name==='price_check'){
     const F = S.home.flyers?.results || [];
     return (Array.isArray(inp.items) ? inp.items : []).slice(0, 15).map(q => {
-      const k = String(q).toLowerCase(), p = S.products.find(x => pname(x).toLowerCase().includes(k) || String(x.name).toLowerCase().includes(k));
+      const k = String(q).toLowerCase().trim(), ks = words(k).join(' '), p = S.products.find(x => pname(x).toLowerCase().includes(k) || String(x.name).toLowerCase().includes(k))
+        || (ks && S.products.find(x => words(`${pname(x)} ${x.name}`).join(' ').includes(ks)));
       const f = F.find(r => r.q.includes(k) || k.includes(r.q)), d = f?.deals?.find(x => sameKind(f.q, x.name));
-      return `${q}: ${p ? `last paid ${fmt(p.lastPrice)}${p.unit&&p.unit!=='each'?p.unit:''} at ${p.store} on ${p.lastDate} (bought ${p.count}x)` : 'not in the price book'}; ${d ? `flyer: ${fmt(d.price)}${d.unit?'/'+d.unit:''} at ${d.store}${d.until?' until '+d.until:''}` : 'no flyer deal found (run Check flyers)'}`;
+      const line = p && p.unit && p.unit!=='each' ? (S.orders.find(o => o.date===p.lastDate && o.store===p.store)?.items||[]).find(it => productKey(p.store, it.name)===p.id) : null;
+      const paid = line?.weight ? ` (paid ${fmt(line.price)} for ${line.weight} ${String(p.unit).slice(1)})` : '';
+      return `${q}: ${p ? `last paid ${fmt(p.lastPrice)}${p.unit&&p.unit!=='each'?p.unit:''}${paid} at ${p.store} on ${p.lastDate} (bought ${p.count}x)` : 'not in the price book'}; ${d ? `flyer: ${fmt(d.price)}${d.unit?'/'+d.unit:''} at ${d.store}${d.until?' until '+d.until:''}` : 'no flyer deal found (run Check flyers)'}`;
     }).join('\n') || 'No items given.';
   }
   if (name==='read_web_page'){
@@ -1302,12 +1443,13 @@ const traceText = t => `${new Date(t.at).toISOString()} ${t.ms} ms${t.error ? '\
 // Runs one assistant turn: calls the model, runs any tool calls, repeats until it finishes.
 // With a Claude key the household's Claude account is used; otherwise the free Family Hub AI on your Cloudflare server.
 async function converse(system, messages, opts = {}){
-  const tr = traceStart(system, messages), t0 = Date.now();
+  const tr = traceStart(system, messages) || { steps:[] }, t0 = Date.now();
   try { return await converse1(system, messages, opts, tr); }
-  catch (e){ if (tr) tr.error = String(e?.message || e); throw e; }
-  finally { if (tr) tr.ms = Date.now() - t0; }
+  catch (e){ tr.error = String(e?.message || e); throw e; }
+  finally { tr.ms = Date.now() - t0; aiLog('done', { ms:tr.ms, steps:tr.steps.length, tools:tr.steps.flatMap(s => s.calls.map(c => c.name)), held:(opts.confirm||[]).length, error:tr.error ? tr.error.slice(0, 200) : undefined }); }
 }
-async function converse1(system, messages, { tools = true, maxSteps = 8, log = [], max } = {}, tr = null){
+const HELD = 'Not done yet: the app shows this change to the user with Confirm and Cancel buttons. Tell them in one short line what will happen when they tap Confirm.';
+async function converse1(system, messages, { tools = true, maxSteps = 8, log = [], max, confirm = null } = {}, tr = null){
   if (ai){
     for (let step = 0; step < maxSteps; step++){
       const st = { ms:0, chars:JSON.stringify(messages).length + String(system||'').length, finish:'', reply:'', calls:[] }, s0 = Date.now(); tr?.steps.push(st);
@@ -1324,7 +1466,8 @@ async function converse1(system, messages, { tools = true, maxSteps = 8, log = [
       if (r.stop_reason !== 'tool_use') return text || 'Done.';
       const results = [];
       for (const b of r.content.filter(b => b.type==='tool_use')){
-        let res; try { res = { type:'tool_result', tool_use_id:b.id, content:await runTool(b.name, b.input, log) }; }
+        let res; if (confirm && WRITE_TOOLS.has(b.name)){ confirm.push({ name:b.name, args:b.input||{}, label:writeLabel(b.name, b.input||{}) }); res = { type:'tool_result', tool_use_id:b.id, content:HELD }; }
+        else try { res = { type:'tool_result', tool_use_id:b.id, content:await runTool(b.name, b.input, log) }; }
         catch (err){ res = { type:'tool_result', tool_use_id:b.id, content:String(err.message||err), is_error:true }; }
         results.push(res); st.calls.push({ name:b.name, args:JSON.stringify(b.input), result:String(res.content) });
       }
@@ -1347,6 +1490,7 @@ async function converse1(system, messages, { tools = true, maxSteps = 8, log = [
     for (const tc of m.tool_calls){
       let args = {}, out;
       try { args = JSON.parse(tc.function?.arguments || '{}'); } catch { out = 'Error: the arguments were not valid JSON. Try again.'; }
+      if (!out && confirm && WRITE_TOOLS.has(tc.function?.name)){ confirm.push({ name:tc.function.name, args, label:writeLabel(tc.function.name, args) }); out = HELD; }
       if (!out){ try { out = await runTool(tc.function?.name, args, log); } catch (err){ out = `Error: ${err.message||err}`; } }
       const sent = String(out).slice(0, 12000);
       st.calls.push({ name:tc.function?.name || '?', args:tc.function?.arguments || '', result:sent });
@@ -1401,25 +1545,43 @@ async function quick(text){
 function seeChat(){ const t = Math.max(0, ...threadMsgs().map(m => +m.at||0)); if (t > chatSeen){ chatSeen = t; localStorage.setItem('fh-chatseen', String(t)); } }
 const SHARED = () => `\nThis chat is shared by the household: both partners see it live on their phones and can both write. Each user message starts with the sender's name, like "Natalie: ...". Address people by name when it helps, keep track of what each one said, and when they are planning together (meals, a weekend, a budget), pull their ideas together, point out where they disagree, and suggest a plan they can both say yes to.
 Meal plans: when they agree on dinners, add each one to the schedule as an event titled "Dinner: <meal>" on its day at 17:30 for "both", and put ingredients they don't have (check pantry) on the shopping list (items with onList true), updating existing items instead of adding duplicates.`;
+// Confirm / Cancel on changes the assistant proposed in the chat: only Confirm runs them (with Undo after).
+async function confirmHeld(id, yes){
+  const m = chatMsgs.find(x => x.id===id); if (!m || m.pendingState!=='waiting') return;
+  const { id:_, ...rest } = m;
+  if (!yes){ m.pendingState = 'cancelled'; render(); await w('chat', id, { ...rest, pendingState:'cancelled' }).catch(() => {}); aiLog('confirm', { id, result:'cancelled' }); return; }
+  m.pendingState = 'running'; render();
+  const log = [], errs = [];
+  for (const p of m.pending){ let a = {}; try { a = JSON.parse(p.args||'{}'); } catch {} try { await runTool(p.name, a, log); } catch (e){ errs.push(`${p.label}: ${e?.message||e}`); } }
+  if (log.length) chatUndo[id] = log.map(l => l.undo);
+  const upd = { ...rest, pendingState:'confirmed', changes:[...(m.changes||[]), ...log.map(l => l.label)], ...(errs.length ? { pendingErr:errs.join('; ').slice(0, 300) } : {}) };
+  Object.assign(m, upd); render(); await w('chat', id, upd).catch(() => {});
+  aiLog('confirm', { id, result:'confirmed', ran:log.length, errors:errs.length });
+  toast(errs.length ? 'Some changes failed' : 'Done', !!log.length);
+  if (log.length) undoFn = () => log.slice().reverse().forEach(l => l.undo());
+}
 async function askAI(text){
   if (!chatOn() || busy || !me || !hid) return; busy = true; tab = 'ask';
   const th = thread(), who = nm(me.uid), now = Date.now();
-  const history = threadMsgs().filter(m => m.text && m.status!=='thinking' && m.status!=='error').slice(-20)
-    .map(m => m.role==='user' ? { role:'user', content:`${nm(m.by)}: ${m.text}` } : { role:'assistant', content:m.text });
+  // Short history (last 3 exchanges, last 12 hours, long answers cut) so follow-ups make sense but old answers are not copied.
+  const history = threadMsgs().filter(m => m.text && m.status!=='thinking' && m.status!=='error' && now - (+m.at||0) < 12*3600e3).slice(-6)
+    .map(m => m.role==='user' ? { role:'user', content:`${nm(m.by)}: ${m.text}` } : { role:'assistant', content:String(m.text).length > 400 ? String(m.text).slice(0, 400) + ' […]' : m.text });
   // The API wants turns to alternate; merge back-to-back messages from the same side.
   const msgs = []; for (const m of history){ const l = msgs.at(-1); if (l && l.role===m.role) l.content += '\n\n'+m.content; else msgs.push({ ...m }); }
   if (msgs[0]?.role==='assistant') msgs.shift();
-  const q = { role:'user', content:dataMsg(`${who}: ${text}`) };
-  if (msgs.at(-1)?.role==='user'){ const l = msgs.pop(); q.content = dataMsg(`${l.content}\n\n${who}: ${text}`); }
+  const snap = t => `Household snapshot (look everything else up with the tools; earlier answers in this chat may be wrong):\n${snapshot()}\n\n${t}`;
+  const q = { role:'user', content:snap(`${who}: ${text}`) };
+  if (msgs.at(-1)?.role==='user'){ const l = msgs.pop(); q.content = snap(`${l.content}\n\n${who}: ${text}`); }
   msgs.push(q);
   const uid = newId(), aid = newId();
   await Promise.all([ w('chat', uid, { thread:th, role:'user', text, by:me.uid, at:now }), w('chat', aid, { thread:th, role:'assistant', text:'', status:'thinking', by:me.uid, at:now+1 }) ]).catch(() => {});
   if (hubOn() && members().length > 1) bankCall('/notify-chat', { text }).catch(() => {});
   render();
-  const log = []; let out = { status:'done' };
-  try { out.text = await converse(RULES()+SHARED(), msgs, { log }); }
+  const log = [], held = []; let out = { status:'done' };
+  try { out.text = await converse(RULES()+SHARED()+CHAT_RULES, msgs, { log, confirm:held }); }
   catch (e){ out = { status:'error', text:aiErr(e) }; }
   if (log.length){ out.changes = log.map(l => l.label); chatUndo[aid] = log.map(l => l.undo); }
+  if (held.length){ out.pending = held.slice(0, 10).map(p => ({ name:p.name, args:JSON.stringify(p.args).slice(0, 4000), label:String(p.label).slice(0, 200) })); out.pendingState = 'waiting'; }
   await w('chat', aid, { thread:th, role:'assistant', by:me.uid, at:now+1, ...out, text:String(out.text||'Done.').slice(0, 8000) }).catch(() => {});
   busy = false; render();
 }
