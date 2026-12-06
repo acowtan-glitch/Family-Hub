@@ -1235,9 +1235,14 @@ function orderItems({ order = 'last' } = {}){
       ...(!it.weight && upOf({ unit:it.unit, lastPrice:it.each, name:it.name }) ? { unitPrice:`${fmt(upOf({ unit:it.unit, lastPrice:it.each, name:it.name }).per)}/${upOf({ unit:it.unit, lastPrice:it.each, name:it.name }).unit}` } : {}),
       ...(it.weight ? { weighed:true, weightKg:it.unit==='/kg' ? it.weight : undefined, weight:`${it.weight} ${String(it.unit||'').slice(1)}`, pricePerUnit:`${fmt(it.each)}${it.unit}` } : { each:it.each }), paid:it.price, ...(it.status ? { status:it.status } : {}) }; });
   const byCat = {}; lines.forEach(l => { byCat[l.category] = (byCat[l.category]||0) + 1; const k = produceKind(l.fullName, l.category); if (k) l.kind = k; });
-  return JSON.stringify({ store:o.store, date:o.date, number:o.number || undefined, lineCount:lines.length, total:o.total, subtotal:o.subtotal || undefined, savings:o.savings || undefined, taxes:o.taxes || undefined,
-    linesPerCategory:byCat, fruitLines:lines.filter(l => l.kind==='fruit').map(l => l.name), vegetableLines:lines.filter(l => l.kind==='vegetable').map(l => l.name),
-    weighedItems:lines.filter(l => l.weighed).map(l => l.name), lines });
+  // compact text (fewer tokens than JSON): one line per item
+  const head = `${o.store} order ${o.date}${o.number ? ` #${o.number}` : ''}: ${lines.length} lines, total ${fmt(o.total)}${o.subtotal ? `, subtotal ${fmt(o.subtotal)}` : ''}${o.savings ? `, savings ${fmt(o.savings)}` : ''}${o.taxes ? `, taxes ${fmt(o.taxes)}` : ''}`;
+  const L = (l, i) => `${i+1}. ${l.name} | ${l.category} | ${l.weighed ? `${l.weight} at ${l.pricePerUnit}` : `qty ${l.qty}, ${fmt(l.each)} each${l.unitPrice ? ` (${l.unitPrice})` : ''}`} | paid ${fmt(l.paid)}${l.kind ? ` | ${l.kind}` : ''}${l.status ? ` | ${l.status}` : ''}`;
+  return [head, `Lines per category: ${Object.entries(byCat).map(([c,n]) => `${c} ${n}`).join(', ')}`,
+    `Fruit lines (decided by the app): ${lines.filter(l => l.kind==='fruit').map(l => l.name).join(', ') || 'none'}`,
+    `Vegetable lines: ${lines.filter(l => l.kind==='vegetable').map(l => l.name).join(', ') || 'none'}`,
+    `Weighed items: ${lines.filter(l => l.weighed).map(l => l.name).join(', ') || 'none'}`,
+    'Lines (name | category | quantity and price | paid | kind):', ...lines.map(L)].join('\n');
 }
 function spendingSummary({ from, to, category } = {}){
   const f = from || ym0()+'-01', t = to || today(), cat = category ? String(catWord(category)).toLowerCase() : '';
