@@ -1425,6 +1425,19 @@ function flyerRows(){
     return `<div class="row"><span class="main"><span class="t">${esc(r.q)}: ${esc(fmt(d.price))}${d.unit?`/${esc(d.unit)}`:''} at ${esc(d.store)}</span><span class="m">${esc(d.name)}${d.story?` · ${esc(d.story)}`:''}${d.until?` · until ${esc(short(d.until))}`:''}${notes.length?` · ${notes.join(' · ')}`:''}${r.deals[1]?` · also ${esc(r.deals[1].store)} ${esc(fmt(r.deals[1].price))}`:''}</span></span></div>`;
   }).join('');
 }
+// In the house items named like the export's pantry list, except anything that came from an order
+function kitchenItems(j){
+  const names = new Set((j.pantry||[]).map(x => String(x.name||'').toLowerCase()));
+  const fromOrders = new Set([...S.orders.flatMap(o => (o.items||[]).map(i => String(i.name).split(',')[0].slice(0, 60).toLowerCase())),
+    ...S.products.map(p => String(p.short||'').toLowerCase()).filter(Boolean)]);
+  return S.items.filter(i => names.has(String(i.name).toLowerCase()) && !fromOrders.has(String(i.name).toLowerCase()));
+}
+function removeKitchen(list){
+  const ids = new Set(list.map(i => i.id));
+  for (const i of list) w('items', i.id, null);
+  S.items = S.items.filter(i => !ids.has(i.id)); render();
+  toast(`Removed ${list.length} pantry items`);
+}
 async function importKitchen(j){
   const writes = [];
   for (const it of j.pantry || []){
@@ -1459,9 +1472,16 @@ function vPrices(){
 }
 async function onOrderFile(e){
   const file = e.target.files[0]; e.target.value = ''; if (!file) return;
-  if (/\.json$/i.test(file.name)){ // the one-time kitchen_manager export
-    try { const j = JSON.parse(await file.text()); if (j.format !== 'kitchen-manager-v1') throw new Error('Not a kitchen_manager export.'); await importKitchen(j); }
-    catch (err){ toast(err?.message || 'Could not import that file'); }
+  if (/\.json$/i.test(file.name)){ // the kitchen_manager export: import it, or remove the pantry items it added
+    try {
+      const j = JSON.parse(await file.text()); if (j.format !== 'kitchen-manager-v1') throw new Error('Not a kitchen_manager export.');
+      const added = kitchenItems(j);
+      openSheet(`<h3>kitchen_manager export</h3><p class="muted" style="margin-top:0">${(j.pantry||[]).length} pantry items, ${(j.recipes||[]).length} recipes, ${(j.snacks||[]).length} snacks.${added.length?` ${added.length} of its pantry items are in the house now; items from your orders are never removed.`:''}</p>
+        <div class="acts"><button class="btn" id="kImp">Import</button>${added.length?`<button class="btn ghost" id="kDel">Remove its ${added.length} pantry items</button>`:''}<button class="btn ghost" id="oNo">Cancel</button></div>`);
+      $('oNo').onclick = closeSheet;
+      $('kImp').onclick = () => { closeSheet(); importKitchen(j); };
+      if ($('kDel')) $('kDel').onclick = () => { closeSheet(); removeKitchen(added); };
+    } catch (err){ toast(err?.message || 'Could not read that file'); }
     return;
   }
   openSheet('<h3>Reading order…</h3>');
