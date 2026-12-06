@@ -1093,7 +1093,7 @@ document.addEventListener('submit', async e => {
     closeSheet(); toast('Settings saved');
   } else if (k==='addList'){ addToList($('addList').value); $('addList').value=''; }
   else if (k==='quick'){ const v = $('quick').value.trim(); if (v){ $('quick').value=''; quick(v); } }
-  else if (k==='ask'){ const v = $('askI').value.trim(); if (v){ $('askI').value = ''; askAI(v); } }
+  else if (k==='ask'){ const v = $('askI').value.trim(); if (v && busy){ toast('Still answering the last question. Send this one in a moment.'); return; } if (v){ $('askI').value = ''; askAI(v); } }
 });
 let tt; function toast(msg, undo){ const el = $('toast'); if (!el) return; $('toastT').textContent = msg; $('toastU').hidden = !undo; el.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => el.classList.remove('on'), undo?6000:3500); }
 
@@ -1182,8 +1182,12 @@ const FIND = {
 const words = s => String(s||'').toLowerCase().split(/[^a-z0-9%$.]+/).filter(w => w.length > 1).map(w => w.replace(/(ies)$/, 'y').replace(/([^s])s$/, '$1'));
 function searchRecords({ collection, text, category, from, to, limit } = {}){
   const F = FIND[collection]; if (!F) throw new Error(`collection must be one of ${Object.keys(FIND).join(', ')}`);
+  // items: "shopping list" / "onList" in category or text means what is on the list
+  const listOnly = collection==='items' && /list|onlist/i.test(`${category||''} ${text||''}`);
+  if (listOnly){ text = String(text||'').replace(/on\s*list\s*:?\s*(true)?|shopping|list/gi, ''); category = /list/i.test(category||'') ? '' : category; }
   const want = words(text), cat = category ? String(catWord(category)).toLowerCase() : '', n = Math.min(40, Math.max(1, +limit || 15));
   let rows = (S[collection] || []).filter(r => {
+    if (listOnly && !r.onList) return false;
     if (want.length){ const hay = words(F.t.map(k => Array.isArray(r[k]) ? r[k].join(' ') : r[k]).join(' ')).join(' '); if (!want.every(w => hay.includes(w))) return false; }
     if (cat && !String(r[F.c] ?? '').toLowerCase().includes(cat)) return false;
     const d = F.d ? String(r[F.d]||'') : ''; if (from && (!d || d < from)) return false; if (to && (!d || d > to)) return false;
@@ -1441,6 +1445,19 @@ async function runTool(name, input, log = []){
   }
   throw new Error('Unknown tool');
 }
+// Tool-call arguments: one JSON object, several glued together ("{..}{..}"), or null when unreadable.
+function splitArgs(s){
+  s = String(s ?? '').trim(); if (!s) return [{}];
+  try { const v = JSON.parse(s); return [v && typeof v === 'object' && !Array.isArray(v) ? v : {}]; } catch {}
+  const out = []; let depth = 0, start = -1, str = false, esc2 = false;
+  for (let i = 0; i < s.length; i++){
+    const c = s[i];
+    if (str){ if (esc2) esc2 = false; else if (c === '\\') esc2 = true; else if (c === '"') str = false; continue; }
+    if (c === '"') str = true; else if (c === '{'){ if (!depth) start = i; depth++; }
+    else if (c === '}'){ depth--; if (!depth && start >= 0){ try { out.push(JSON.parse(s.slice(start, i+1))); } catch { return null; } start = -1; } if (depth < 0) return null; }
+  }
+  return out.length && !depth ? out : null;
+}
 // AI request log, console (logcat) only: size, time, tools, errors. Test builds (VITE_AI_DEBUG) also dump the full request.
 const AI_DEBUG = import.meta.env.VITE_AI_DEBUG === '1';
 function aiLog(tag, o){ try { console.log(`[ai] ${tag} ${JSON.stringify(o)}`); } catch {} }
@@ -1518,12 +1535,26 @@ async function converse1(system, messages, { tools = true, maxSteps = 8, log = [
     st.ms = Date.now()-t0; st.finish = j.finish || '';
     aiLog('call', { step, chars, estTokens:Math.round(chars/4), ms:st.ms, finish:j.finish, tools:(j.message?.tool_calls||[]).map(t => t.function?.name), left:j.left });
     aiLeft = j.left; const m = j.message || { role:'assistant', content:'' };
+    // Gemma sometimes glues several calls into one ("{...}{...}"): split them into separate calls, and never send
+    // unreadable arguments back (Workers AI rejects the whole request with 8007 "arguments must be valid JSON").
+    if (m.tool_calls?.length){
+      const fixed = [];
+      for (const tc of m.tool_calls){
+        const fn = tc.function?.name || '?', parts = splitArgs(tc.function?.arguments);
+        if (!parts){ fixed.push({ id:tc.id, type:'function', function:{ name:fn, arguments:'{}' }, bad:String(tc.function?.arguments||'').slice(0, 300) }); continue; }
+        parts.forEach((a, i) => fixed.push({ id:i ? `${tc.id}_${i}` : tc.id, type:'function', function:{ name:fn, arguments:JSON.stringify(a) } }));
+      }
+      if (fixed.length !== m.tool_calls.length || fixed.some(f => f.bad)) aiLog('fixed-calls', { from:m.tool_calls.length, to:fixed.length, bad:fixed.filter(f => f.bad).length });
+      m.tool_calls = fixed.slice(0, 10);
+    }
+    const bad = new Map((m.tool_calls||[]).filter(t => t.bad).map(t => [t.id, t.bad])); (m.tool_calls||[]).forEach(t => delete t.bad);
     messages.push(m); st.reply = String(m.content||'');
     if (AI_DEBUG) aiLog('reply', { text:st.reply.slice(0, 2000) });
     if (!m.tool_calls?.length) return String(m.content||'').trim() || 'Done.';
     for (const tc of m.tool_calls){
       let args = {}, out;
-      try { args = JSON.parse(tc.function?.arguments || '{}'); } catch { out = 'Error: the arguments were not valid JSON. Try again.'; }
+      if (bad.has(tc.id)) out = 'Error: the arguments were not valid JSON. Call the tool again with one JSON object.';
+      else try { args = JSON.parse(tc.function?.arguments || '{}'); } catch { out = 'Error: the arguments were not valid JSON. Try again.'; }
       if (!out && confirm && WRITE_TOOLS.has(tc.function?.name)){ fixArgs(tc.function.name, args); confirm.push({ name:tc.function.name, args, label:writeLabel(tc.function.name, args) }); out = HELD; }
       if (!out){ try { out = await runTool(tc.function?.name, args, log); } catch (err){ out = `Error: ${err.message||err}`; } }
       const sent = String(out).slice(0, 12000);
