@@ -76,6 +76,7 @@ const ref = (coll,id) => doc(fs,'households',hid,coll,id);
 function w(coll,id,body){
   const key = coll+'/'+id;
   Q[key] = (Q[key]||Promise.resolve()).then(() => body===null ? deleteDoc(ref(coll,id)) : setDoc(ref(coll,id), body))
+    .then(() => console.log(`[sync] server confirmed ${body===null?'delete':'write'} ${coll}`)) // resolves only when Firestore's server has it
     .catch(e => toast(e?.code==='permission-denied' ? 'You don’t have access to change this hub.' : 'Could not save. It will retry when you’re back online.'));
   return Q[key];
 }
@@ -1808,7 +1809,7 @@ async function onOrderFile(e){
     openSheet(`<h3>${esc(o.store)} order · ${esc(short(o.date))}</h3>
       <p class="muted" style="margin-top:0">${o.items.length} items · total ${esc(fmt(o.total))}${o.savings?` · saved ${esc(fmt(o.savings))}`:''}${o.number?` · #${esc(o.number)}`:''}${dup?' · <b>already imported, will update it</b>':''}</p>
       ${changes.length?`<p style="margin:0 0 8px"><b>${changes.length} price change${changes.length>1?'s':''}</b> since last time: ${changes.slice(0,4).map(c => `${esc(pname(c.it))} ${esc(fmt(c.from))}→${esc(fmt(c.it.each))}`).join(', ')}${changes.length>4?'…':''}</p>`:''}
-      <label class="f c"><input type="checkbox" id="oI" checked><span>Add the items to “In the house”</span></label>
+      <label class="f c"><input type="checkbox" id="oI" ${dup?'':'checked'}><span>Add the items to “In the house”${dup?' (already added the first time)':''}</span></label>
       <label class="f c"><input type="checkbox" id="oT" ${S.banks.length?'':'checked'}><span>Log a ${esc(fmt(o.total))} grocery expense${S.banks.length?' (your bank connection usually adds it already)':''}</span></label>
       <div class="acts"><button class="btn" id="oGo">Save order</button><button class="btn ghost" id="oNo">Cancel</button></div>`);
     $('oNo').onclick = closeSheet;
