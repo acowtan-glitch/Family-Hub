@@ -14,7 +14,8 @@
 5. Every push to `main` deploys the Cloudflare Worker and builds + publishes a signed APK release (`vN`).
    A broken build ships nothing: check the Actions run (see HANDOFF §5) and fix forward.
 6. Before you finish a session:
-   - `npm run build` must succeed locally (catches duplicate declarations / syntax errors before CI),
+   - this PC has no Node/npm: syntax-check changed files with `node --check` if Node exists, otherwise push and watch
+     the Actions run until the APK release appears (fix forward on failure),
    - update `HANDOFF.md` (keep it under ~200 lines; replace stale text instead of appending),
    - append any decision that changes data model, security, AI provider or sync to `HANDOFF.md` §8 "Decisions",
    - update the private `LOCAL_NOTES.md` if device details changed,

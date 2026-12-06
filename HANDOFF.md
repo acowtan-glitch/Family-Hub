@@ -41,7 +41,7 @@ the household doc, not the repo), Sort & tidy with Gemma, kitchen_manager JSON i
   `assembleRelease` signed -> GitHub release `v<run number>` with `FamilyHub.apk`. The app offers updates itself.
 - Check CI without auth: `https://api.github.com/repos/acowtan-glitch/Family-Hub/actions/runs?per_page=3`, then
   `.../runs/<id>/jobs` and `.../check-runs/<job id>/annotations` for the error line (full logs need auth).
-- Local check before pushing: `npm ci` (once) then `npm run build`.
+- No Node/npm on the user's PC: CI is the build check. After pushing, poll the runs API until success.
 - Install on a phone: download `https://github.com/acowtan-glitch/Family-Hub/releases/latest/download/FamilyHub.apk`
   and either let the user tap it, or `adb install -r` (see §6).
 
