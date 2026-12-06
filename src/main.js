@@ -1693,7 +1693,10 @@ async function askAI(text){
   try { out.text = plainText(await converse(RULES()+SHARED()+CHAT_RULES, msgs, { log, confirm:held })); }
   catch (e){ out = { status:'error', text:!navigator.onLine || /failed to fetch|network|load failed|internet/i.test(String(e?.message||e)) ? 'No internet connection, so I could not answer. Ask again when you are back online.' : aiErr(e) }; }
   if (log.length){ out.changes = log.map(l => l.label); chatUndo[aid] = log.map(l => l.undo); }
-  if (held.length && out.status==='done' && !/confirm/i.test(out.text||'')) out.text = `${out.text ? out.text + '\n\n' : ''}Tap Confirm to make ${held.length > 1 ? 'these changes' : 'this change'}, or Cancel.`;
+  // keep the model's answer and add the Confirm hint; drop only a sentence that claims the change already happened
+  if (held.length && out.status==='done' && !/confirm/i.test(out.text||'')){
+    const kept = String(out.text||'').split(/(?<=[.!?])\s+/).filter(x => !/\b(i('ve| have)|i just|has been|have been|is now|are now|done)\b/i.test(x)).join(' ').trim();
+    out.text = `${kept ? kept + '\n\n' : ''}Tap Confirm to make ${held.length > 1 ? 'these changes' : 'this change'}, or Cancel.`; }
   if (held.length){ out.pending = held.map(p => ({ name:p.name, args:JSON.stringify(p.args), label:String(p.label).slice(0, 200) })); out.pendingState = 'waiting'; }
   wNow('chat', aid, { thread:th, role:'assistant', by:me.uid, at:now+1, ...out, text:String(out.text||'Done.').slice(0, 8000) }).catch(() => {});
   busy = false; render();

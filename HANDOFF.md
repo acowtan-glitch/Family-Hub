@@ -6,12 +6,17 @@ Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\L
 ## 1. Current state (update every session)
 - **main = release v49** (v48 code). The user tested v48 by hand: all good except Ask AI (wrong answers).
 - **Branch `ai/ask-ai-overhaul` (not merged, waiting for the user's approval + `/code-review ultra`):** Ask AI rebuilt
-  (see §9), stress-tested on the S26 Ultra with test builds v50-v62 (prereleases, never offered as updates).
+  (see §9), stress-tested on the S26 Ultra with test builds v50-v64 (prereleases, never offered as updates).
 - **Before merging the branch:** `capacitor.config.json` `loggingBehavior` is already reverted on the branch (it was
   "production" for testing). Then merge, push, watch the release, install it, update this file and LOCAL_NOTES.
 - The "AI is not responding" bug was found and fixed on the branch: Gemma glued several tool calls into one
   arguments string; the app sent it back and Workers AI rejected the request (8007). Now split/sanitised.
 - A to-do "Sync test from Claude (delete me)" was left for the user to check sync on the S25.
+- `/code-review ultra` findings fixed on the branch (v64+): chat changes are checked before they are shown for Confirm
+  (bad id/name/category goes back to the model), Confirm is claimed in a Firestore transaction (runs once across both
+  phones; needs internet), the model's answer is kept with the Confirm hint, up to 25 changes, the offline answer is
+  written at once (`wNow`), test branches have their own CI queue. Confirm re-tested on v64; AI questions re-test after
+  the free quota resets.
 
 ## 2. Stack
 - Web app: Vite + plain JS (`src/main.js` ~2,000 lines, `plan.js`, `shared.js`, `orders.js`, `grocery.js`),
