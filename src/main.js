@@ -1629,7 +1629,9 @@ async function converse1(system, messages, { tools = true, maxSteps = 8, log = [
   return 'Done.';
 }
 // every free AI provider used up: say until when (local time)
-const restingText = until => `AI is resting until ${until ? new Date(+until).toLocaleTimeString('en-CA', { hour:'numeric', minute:'2-digit' }) : 'later today'}: every free AI service has used today's allowance. Quick-add and everything else still work.`;
+const restingText = until => { const t = until ? new Date(+until).toLocaleTimeString('en-CA', { hour:'numeric', minute:'2-digit' }) : '';
+  return until && +until - Date.now() < 15*60e3 ? `The free AI services are busy for a moment. Try again at ${t}.` // per-minute limits
+    : `AI is resting until ${t || 'later today'}: every free AI service has used today's allowance. Quick-add and everything else still work.`; };
 function aiErr(e){
   if (e?.code==='AI_RESTING') return restingText(e.until);
   if (!(e instanceof Anthropic.APIError) && !(e instanceof Anthropic.APIConnectionError) && e?.message) return e.message;
