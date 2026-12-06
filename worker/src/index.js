@@ -300,11 +300,16 @@ async function handle(req, env, ctx){
   // Family Hub AI: the app runs the conversation and makes the changes itself; this relays model calls
   // (so the model and allowance stay on your Cloudflare account) and reads web pages for it.
   if (path === '/ai'){
-    const r = await AI.run(env, FS, { messages:AI.cleanMessages(body.messages), tools:Array.isArray(body.tools) ? body.tools.slice(0, 30) : undefined,
-      json:body.json && typeof body.json === 'object' ? body.json : undefined, think:!!body.think, max:Math.min(4000, Math.max(200, +body.max || 1500)) });
-    return J({ ok:true, ...r });
+    // force / fail: testing switches (answer with one provider only / treat some as rate-limited to check failover)
+    const ids = new Set(AI.PROVIDERS.map(p => p.id));
+    try {
+      const r = await AI.run(env, FS, { messages:AI.cleanMessages(body.messages), tools:Array.isArray(body.tools) ? body.tools.slice(0, 30) : undefined,
+        json:body.json && typeof body.json === 'object' ? body.json : undefined, think:!!body.think, max:Math.min(4000, Math.max(200, +body.max || 1500)),
+        force:ids.has(body.force) ? body.force : undefined, fail:Array.isArray(body.fail) ? body.fail.filter(x => ids.has(x)) : [] });
+      return J({ ok:true, ...r });
+    } catch (e){ if (e.code === 'AI_RESTING' || e.code === 'AI_DOWN') return J({ error:e.message, code:e.code, until:e.until, tried:e.tried }, e.status); throw e; }
   }
-  if (path === '/ai-usage') return J({ ok:true, used:Math.round(await AI.usedToday(env, getDoc)), daily:AI.DAILY });
+  if (path === '/ai-usage') return J({ ok:true, used:Math.round(await AI.usedToday(env, getDoc)), daily:AI.DAILY, ...(await AI.usage(env, FS)) });
   // This week's flyer prices (Flipp's public search) for the household's postal code; cached 6 h per search.
   if (path === '/flyers'){
     const postal = String(body.postal||'').toUpperCase().replace(/\s+/g, '');

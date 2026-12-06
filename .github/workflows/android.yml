@@ -49,6 +49,9 @@ jobs:
           PLAID_CLIENT_ID: ${{ secrets.PLAID_CLIENT_ID }}
           PLAID_SECRET: ${{ secrets.PLAID_SECRET }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          # free AI providers for Ask AI (optional: a provider without a key is skipped)
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$PLAID_SECRET" ] || [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then
             echo "::warning::Bank sync secrets missing; building the app without it."; echo "url=" >> "$GITHUB_OUTPUT"; exit 0
@@ -59,17 +62,16 @@ jobs:
             SUB="familyhub-${CLOUDFLARE_ACCOUNT_ID:0:6}"
             curl -s -X PUT -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"subdomain\":\"$SUB\"}" | jq -c '{success, errors}'
           fi
-          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "Test branch: the Worker is not deployed, only its address is read."
-          else
-          npx --yes wrangler@4 deploy
+          # main deploys the live Worker; test branches deploy the separate test copy (wrangler.toml [env.test], no schedule)
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then ENVARG="--env test"; NAME="family-hub-bank-test"; else ENVARG=""; NAME="family-hub-bank"; fi
+          npx --yes wrangler@4 deploy $ENVARG
           umask 077
-          jq -n --arg a "$PLAID_CLIENT_ID" --arg b "$PLAID_SECRET" --arg c "$FIREBASE_SERVICE_ACCOUNT" \
-            '{PLAID_CLIENT_ID:$a, PLAID_SECRET:$b, FIREBASE_SERVICE_ACCOUNT:$c}' > "$RUNNER_TEMP/secrets.json"
-          npx --yes wrangler@4 secret bulk "$RUNNER_TEMP/secrets.json"
+          # empty optional keys are left out (a provider without a key is skipped)
+          jq -n --arg a "$PLAID_CLIENT_ID" --arg b "$PLAID_SECRET" --arg c "$FIREBASE_SERVICE_ACCOUNT" --arg g "$GROQ_API_KEY" --arg o "$OPENROUTER_API_KEY" \
+            '{PLAID_CLIENT_ID:$a, PLAID_SECRET:$b, FIREBASE_SERVICE_ACCOUNT:$c, GROQ_API_KEY:$g, OPENROUTER_API_KEY:$o} | with_entries(select(.value != ""))' > "$RUNNER_TEMP/secrets.json"
+          npx --yes wrangler@4 secret bulk "$RUNNER_TEMP/secrets.json" $ENVARG
           rm -f "$RUNNER_TEMP/secrets.json"
-          fi
-          URL="https://family-hub-bank.$SUB.workers.dev"
+          URL="https://$NAME.$SUB.workers.dev"
           echo "url=$URL" >> "$GITHUB_OUTPUT"
           for i in 1 2 3 4 5 6; do curl -sf "$URL/" && break; sleep 10; done || echo "::warning::Worker not answering yet (new workers.dev addresses can take a few minutes)."
 
