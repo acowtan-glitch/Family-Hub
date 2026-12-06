@@ -274,11 +274,11 @@ function vPlan(){
 // The chat lives in Firestore, so it survives closing the app and shows live on both phones.
 const thread = () => S.home.chatThread || 'main';
 const threadMsgs = () => chatMsgs.filter(m => (m.thread||'main')===thread());
-const STALE = 3*60*1000;
+const STALE = 3*60*1000, APP_START = Date.now(); // a question from this phone before the app restarted has no one answering it
 function chatRow(c){
   const mine = c.role==='user' && c.by===me.uid, who = c.role==='user' && !mine ? `<div class="who">${esc(nm(c.by))}</div>` : '';
   let text = c.text;
-  if (c.status==='thinking') text = Date.now()-(+c.at||0) > STALE ? 'No answer: the app closed before the assistant finished. Ask again.' : (c.by===me.uid ? 'Thinking…' : `Thinking… (asked from ${nm(c.by)}’s phone)`);
+  if (c.status==='thinking') text = Date.now()-(+c.at||0) > STALE || (c.by===me.uid && (+c.at||0) < APP_START) ? 'No answer: the app closed before the assistant finished. Ask again.' : (c.by===me.uid ? 'Thinking…' : `Thinking… (asked from ${nm(c.by)}’s phone)`);
   const chg = c.changes?.length ? `<div class="chg">${c.changes.map(x => `<div>✓ ${esc(x)}</div>`).join('')}${c.undone?'<div class="muted">Undone</div>':chatUndo[c.id]?`<button class="btn sm ghost" data-act="cundo" data-id="${esc(c.id)}">Undo</button>`:''}</div>` : '';
   const ps = c.pendingState, pend = c.pending?.length ? `<div class="chg">${c.pending.map(p => `<div>${ps==='confirmed'?'✓':ps==='cancelled'?'✗':'•'} ${esc(p.label)}</div>`).join('')}${ps==='waiting' ? `<div class="acts" style="margin-top:6px"><button class="btn sm" data-act="cok" data-id="${esc(c.id)}">Confirm</button><button class="btn sm ghost" data-act="cno" data-id="${esc(c.id)}">Cancel</button></div>` : `<div class="muted">${ps==='confirmed'?'Confirmed':ps==='running'?'Working…':'Cancelled'}${c.pendingErr?` · ${esc(c.pendingErr)}`:''}</div>`}</div>` : '';
   return `<div class="msg ${c.role==='user'?(mine?'u':'u p'):'a'}">${who}${esc(text)}${pend}${chg}</div>`;
