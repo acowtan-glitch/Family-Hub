@@ -4,15 +4,17 @@ Read this first (rules: `AGENTS.md`). Keep under ~200 lines; replace stale text 
 Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md` (local, private).
 
 ## 1. Current state (update every session)
-- **2026-12-06: release v44** (commit 50b934e) installed on the S26 Ultra. Both phones (S26 Ultra + S25) sync live
-  through Firestore; no home network needed.
-- v44 = grocery toolbox + learning loop: local classifier (kitchen_manager rules in `src/grocery-rules.json`),
-  strict flyer matching (`sameKind`), package/unit prices, tap a Price-book product to correct it (teaches both
-  phones via `home.learned` and Gemma via few-shot), `price_check` tool in Ask AI.
-- **Not yet verified on the phone:** correction sheet, price_check, flyers, unit prices, "Remove its N pantry items"
-  for the kitchen_manager JSON import (user wanted to start fresh from the first Walmart order).
-- **Open bug:** free AI sometimes says "AI is not responding"; `worker/src/ai.js` now returns the model's reason —
-  ask the user for the exact message.
+- **2026-12-06: release v48** (commit 5724c37) installed on the S26 Ultra and verified over adb. Both phones (S26 Ultra
+  + S25) sync live through Firestore. Pantry was reset: kitchen_manager items removed, "In the house" = the 20 items
+  of the first Walmart order.
+- **Verified on the phone (v47/v48):** Price book correction sheet (saves, survives restart, renames the In the house
+  item too), unit prices on Price book rows ($/kg, $/L, "pack of 24" parsed), Check flyers (produce no longer matches
+  Banana Bites / frozen cases), Ask AI price_check (works; note: if the exact same question is already in the chat,
+  Gemma tends to copy its old answer), kitchen_manager "Remove its 46 pantry items", Android Back button
+  (closes sheet -> Today -> background).
+- **Waiting on the user:** hands-on check of the above and feedback before the next feature.
+- **Open bug:** free AI sometimes says "AI is not responding" (not seen in ~6 calls this session); `worker/src/ai.js`
+  returns the model's reason, ask the user for the exact message.
 
 ## 2. Stack
 - Web app: Vite + plain JS (`src/main.js` ~2,000 lines, `plan.js`, `shared.js`, `orders.js`, `grocery.js`),
@@ -57,6 +59,11 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
    `adb shell dumpsys package com.familyhub.app | grep versionName`, `adb shell uiautomator dump` + read the XML.
    Screenshots only when layout itself matters, and downscale them.
 5. Web console errors of the app: `adb logcat -d -s Capacitor/Console`.
+7. Driving the UI: tap only after a fresh uiautomator dump and after checking `dumpsys activity activities |
+   grep topResumedActivity` is com.familyhub.app (otherwise taps land in other apps). Lists scroll, so re-dump
+   right before each tap. Keyevent 111 (Esc) and 4 (Back) now trigger `window.fhBack` (close sheet / go to Today).
+   The off-screen postal input reports EditText bounds [0,0][0,0]: skip it. With the keyboard up, sheets move above it.
+   Chat with the AI shares one thread with the other phone: don't press "New chat" while testing.
 6. Test files (order pages, exports) go to `/sdcard/Download` via `adb push`; they stay on the PC outside the repo.
 
 ## 7. Next steps (user chooses)
@@ -69,3 +76,5 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   the user's own key through the relay (key never in the app bundle).
 - 2026-12: Grocery classification = learned corrections -> local rules -> Gemma (only for unknowns).
 - 2026-12: Instead of an in-app script sandbox / LoRA, Gemma gets typed tools plus a learning loop of family corrections.
+- 2026-12: Android Back is handled natively in `MainActivity` (OnBackPressedCallback -> `window.fhBack()`), not with
+  @capacitor/app, because adding an npm dependency needs a lockfile update and the PC has no npm.
