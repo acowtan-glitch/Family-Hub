@@ -3,6 +3,7 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, connectAuthEmulator, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, updateProfile } from 'firebase/auth';
 import { initializeFirestore, connectFirestoreEmulator, persistentLocalCache, persistentSingleTabManager, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, onSnapshot, query, orderBy, limit, arrayUnion, writeBatch } from 'firebase/firestore';
 import Anthropic from '@anthropic-ai/sdk';
+import { readOrderFile, productKey, mergeProduct, priceMove, restockDue, GROCERY_CATS, CAT_LOC, SORT_SCHEMA, ORDER_SCHEMA } from './orders.js';
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { PushNotifications } from '@capacitor/push-notifications';
@@ -30,8 +31,8 @@ const newId = () => Date.now().toString(36)+Math.random().toString(36).slice(2,7
 const ls = { get(k,d){ try{ const v = localStorage.getItem(k); return v===null?d:JSON.parse(v); }catch(e){ return d; } }, set(k,v){ try{ localStorage.setItem(k,JSON.stringify(v)); }catch(e){} } };
 
 // ---------- state ----------
-const S = { bills:[], txns:[], items:[], events:[], tasks:[], statements:[], banks:[], debts:[], goals:[], gifts:[], paystubs:[], binder:[], home:{} };
-const COLLS = ['bills','txns','items','events','tasks','statements','banks','debts','goals','gifts','paystubs','binder'];
+const S = { bills:[], txns:[], items:[], events:[], tasks:[], statements:[], banks:[], debts:[], goals:[], gifts:[], paystubs:[], binder:[], orders:[], products:[], home:{} };
+const COLLS = ['bills','txns','items','events','tasks','statements','banks','debts','goals','gifts','paystubs','binder','orders','products'];
 let fb = null, auth = null, fs = null, me = null, hid = null, unsubs = [], aiKey = '', ai = null;
 let tab = 'today', pSeg = 'list', mSeg = 'month', debtBill = null, payEdit = null, mOff = 0, busy = false, undoFn = null, brief = (ls.get('fh-brief',{})[today()] || '');
 let chatMsgs = [], chatUndo = {}, chatSeen = +(localStorage.getItem('fh-chatseen')||0), update = null;
@@ -138,11 +139,11 @@ function mountShell(){
   <main id="view"></main><nav class="tabs" id="tabs">${TABS.map(([id,l,ic]) => `<button class="tab" data-tab="${id}" aria-label="${l}"><svg viewBox="0 0 24 24">${ic}</svg>${l}</button>`).join('')}</nav>
   <div class="sheet-bg" id="sheetBg"><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div></div>
   <div class="toast" id="toast"><span id="toastT"></span><button id="toastU" hidden>Undo</button></div>
-  <input type="file" id="receipt" accept="image/*" hidden><input type="file" id="stubFile" accept="image/*" hidden>
+  <input type="file" id="receipt" accept="image/*" hidden><input type="file" id="orderFile" hidden><input type="file" id="stubFile" accept="image/*" hidden>
   <input type="file" id="stmtFile" accept="application/pdf,.pdf,text/csv,.csv,text/plain" multiple hidden>`;
   $('sheetBg').addEventListener('click', e => { if (e.target.id==='sheetBg') closeSheet(); });
   $('toastU').onclick = () => { if (undoFn){ undoFn(); undoFn = null; } $('toast').classList.remove('on'); };
-  $('receipt').addEventListener('change', onReceipt); $('stubFile').addEventListener('change', onStub);
+  $('receipt').addEventListener('change', onReceipt); $('orderFile').addEventListener('change', onOrderFile); $('stubFile').addEventListener('change', onStub);
   $('stmtFile').addEventListener('change', onStatement);
 }
 function sync(state){ const d = $('dot'), t = $('syncT'); if(!d) return; d.className = 'dot'+(state==='live'?' live':state==='off'?' off':''); t.textContent = state==='live'?'Live':state==='off'?'Offline':'Syncing'; }
@@ -251,7 +252,8 @@ function vMonth(){
 }
 function vPantry(){
   const L = listItems(), low = lowItems().filter(i => !i.onList);
-  const head = `<div class="seg"><button class="${pSeg==='list'?'on':''}" data-act="seg" data-v="list">Shopping list (${L.length})</button><button class="${pSeg==='house'?'on':''}" data-act="seg" data-v="house">In the house (${S.items.filter(i => +i.qty>0).length})</button></div>`;
+  const head = `<div class="seg"><button class="${pSeg==='list'?'on':''}" data-act="seg" data-v="list">Shopping list (${L.length})</button><button class="${pSeg==='house'?'on':''}" data-act="seg" data-v="house">In the house (${S.items.filter(i => +i.qty>0).length})</button><button class="${pSeg==='prices'?'on':''}" data-act="seg" data-v="prices">Prices</button></div>`;
+  if (pSeg==='prices') return head + vPrices();
   if (pSeg==='list') return head + `<form class="ask" data-form="addList"><input id="addList" placeholder="Add to the list…" autocomplete="off" aria-label="Add to shopping list"><button class="btn sm">Add</button></form>
   <div class="acts" style="margin-top:12px">${low.length?`<button class="btn sm ghost" data-act="addLow">Add ${low.length} running-low</button>`:''}<button class="btn sm ghost" data-act="scan" ${noScan()?'disabled title="Needs the hub server (connect your bank) or a Claude key"':''}>Scan receipt</button></div>
   <div class="list">${L.map(i => `<div class="row"><button class="chk" data-act="bought" data-id="${esc(i.id)}" aria-label="Bought ${esc(i.name)}"></button><span class="main" data-act="edit" data-c="items" data-id="${esc(i.id)}" role="button" tabindex="0"><span class="t">${esc(i.name)}</span><span class="m">${+i.qty>0?'Have '+esc(i.qty)+' '+esc(i.unit||''):'None at home'}</span></span></div>`).join('') || '<div class="empty">The list is empty. Checking an item off adds it to the house.</div>'}</div>`;
@@ -1002,7 +1004,7 @@ document.addEventListener('click', e => {
     payedit:()=>{ payEdit = t.dataset.i === '' ? null : t.dataset.i; render(); },
     payrm:()=>{ const ps = pays().slice(); ps.splice(+t.dataset.i, 1); payEdit = null; saveHome({ pays:ps }); },
     fcacct:()=>{ if (goalAccts().has(t.dataset.v)) return; const n = t.dataset.v, skip = new Set(S.home.fcSkip||[]); skip.has(n) ? skip.delete(n) : skip.add(n); saveHome({ fcSkip:[...skip] }); }, mnext:()=>{ mOff = Math.min(0,mOff+1); render(); },
-    budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), stmt:()=>$('stmtFile').click(), bank:()=>connectBank(), banksync:()=>bankSync(true), relink:()=>connectBank(id), unbank:()=>removeBank(id), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
+    budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), order:()=>$('orderFile').click(), orderview:()=>showOrder(t.dataset.id), restock:()=>restock(t.dataset.id), stmt:()=>$('stmtFile').click(), bank:()=>connectBank(), banksync:()=>bankSync(true), relink:()=>connectBank(id), unbank:()=>removeBank(id), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
     family:()=>openFamily(), baby:()=>openBaby(),
     babydo:()=>{ const f = fam(); f.done = { ...f.done, [t.dataset.k]:!f.done[t.dataset.k] }; saveFam(f); openBaby(); },
     babyhere:()=>{ const f = fam(); f.kids = [...f.kids, { name:f.babyName || '', born:today() }]; f.due = today(); saveFam(f); closeSheet(); toast('Congratulations! 🎉 Check the “after she’s born” list'); },
@@ -1110,7 +1112,7 @@ function outlook(m, p){
 }
 function ctx(){
   const m = month(ym0()); const d = new Date(); d.setDate(1); d.setMonth(d.getMonth()-1); const p = month(`${d.getFullYear()}-${pad(d.getMonth()+1)}`);
-  return JSON.stringify({ today:today(), weekday:new Date().toLocaleDateString('en-CA',{weekday:'long'}), time:new Date().toTimeString().slice(0,5),
+  return JSON.stringify({ today:today(), groceryPrices:priceContext(), weekday:new Date().toLocaleDateString('en-CA',{weekday:'long'}), time:new Date().toTimeString().slice(0,5),
     members:members().map(id => ({ id, name:(S.home.names||{})[id]||'Someone', isMe:id===me.uid })), budget:S.home.budget||{},
     thisMonth:{ income:m.inc, spent:m.out, byCategory:m.by }, lastMonth:{ income:p.inc, spent:p.out, byCategory:p.by }, monthOutlook:outlook(m, p),
     bills:openBills().map(({id,name,type,amount,due,repeat,category,autopay}) => ({id,name,type:type||'bill',amount,due,repeat,category,autopay,perMonth:Math.round(perMonth({amount,repeat})*100)/100})),
@@ -1392,6 +1394,88 @@ async function onReceipt(e){
     };
   } catch (err){ openSheet(`<h3>Couldn’t read that receipt</h3><p class="muted">${esc(err instanceof Anthropic.APIError || err instanceof Anthropic.APIConnectionError || err?.message?.includes('allowance') ? aiErr(err) : 'Try a clearer, well-lit photo of the whole receipt.')}</p><div class="acts" style="justify-content:flex-end"><button class="btn" data-act="close">OK</button></div>`); }
 }
+
+// ---------- grocery orders: exact import of saved order pages, price book, restock ----------
+const pname = p => p.short || String(p.name).split(',')[0].slice(0, 60);
+const per = u => u && u !== 'each' ? `<small>${esc(u)}</small>` : '';
+function vPrices(){
+  const P = S.products, due = restockDue(P, today()), O = [...S.orders].sort((a,b) => String(b.date).localeCompare(String(a.date)));
+  const moves = P.map(p => [p, priceMove(p)]).filter(x => x[1]).sort((a,b) => String(b[0].lastDate).localeCompare(String(a[0].lastDate))).slice(0, 12);
+  return `<div class="acts"><button class="btn sm" data-act="order">Import order</button></div>
+  <p class="muted" style="margin:6px 4px 10px">Walmart: open the order on walmart.ca, save the page (.mht or .html) and pick it here. Items and prices are read exactly from the page; Gemma sorts them into categories.</p>
+  ${due.length?`<h2>Time to restock <small>from how often you buy</small></h2><div class="list">${due.map(({p}) => `<div class="row"><span class="main"><span class="t">${esc(pname(p))}</span><span class="m">every ~${p.every} days · last ${esc(short(p.lastDate))} · ${esc(fmt(p.lastPrice))}${p.unit&&p.unit!=='each'?esc(p.unit):''}</span></span><button class="btn sm ghost" data-act="restock" data-id="${esc(p.id)}">Add to list</button></div>`).join('')}</div>`:''}
+  ${moves.length?`<h2>Price changes</h2><div class="list">${moves.map(([p,m]) => `<div class="row"><span class="main"><span class="t">${esc(pname(p))}</span><span class="m">${esc(fmt(m.from))} → ${esc(fmt(m.to))}${p.unit&&p.unit!=='each'?esc(p.unit):''}</span></span><b style="color:${m.to>m.from?'var(--warn)':'#2e9d6a'}">${m.to>m.from?'▲':'▼'} ${Math.abs(Math.round(m.pct*100))}%</b></div>`).join('')}</div>`:''}
+  <h2>Orders <small>${O.length}</small></h2>
+  <div class="list">${O.map(o => `<div class="row" data-act="orderview" data-id="${esc(o.id)}" role="button"><span class="main"><span class="t">${esc(o.store||'Order')} · ${esc(short(o.date))}</span><span class="m">${(o.items||[]).length} items${o.savings?` · saved ${esc(fmt(o.savings))}`:''}</span></span><b>${esc(fmt(o.total))}</b></div>`).join('') || '<div class="card muted">No orders yet. Import a saved Walmart order page above.</div>'}</div>
+  ${P.length?`<h2>Price book <small>${P.length} products</small></h2><div class="list">${[...P].sort((a,b) => String(b.lastDate).localeCompare(String(a.lastDate))).slice(0,40).map(p => `<div class="row"><span class="main"><span class="t">${esc(pname(p))}</span><span class="m">${esc(p.cat||'')}${p.cat?' · ':''}bought ${p.count}× · last ${esc(short(p.lastDate))}</span></span><b>${esc(fmt(p.lastPrice))}${per(p.unit)}</b></div>`).join('')}</div>`:''}`;
+}
+async function onOrderFile(e){
+  const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+  openSheet('<h3>Reading order…</h3>');
+  try {
+    let o = await readOrderFile(file);
+    if (!o.items.length && o.text){ // not a Walmart page: the AI reads it
+      if (noAI()) throw new Error('Only Walmart order pages can be read without the AI.');
+      const j = await bankCall('/ai', { messages:[{ role:'user', content:`Extract this grocery order (prices in dollars, line totals).\n\n${o.text}` }], json:ORDER_SCHEMA, max:3000 });
+      const r = JSON.parse(j.message?.content || '{}');
+      o = { store:String(r.store||'Store').slice(0,40), number:String(r.number||''), date:String(r.date||''), subtotal:0, savings:0, taxes:0, total:+r.total||0,
+        items:(r.items||[]).map(i => { const qty = Math.max(1, Math.round(+i.qty||1)), price = Math.round((+i.price||0)*100)/100; return { name:String(i.name||'').slice(0,120), desc:'', qty, price, each:Math.round(price/qty*100)/100, unit:'each', weight:null, status:'' }; }).filter(i => i.name) };
+    }
+    if (!o.items.length) throw new Error('No items found in that file.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(o.date)) o.date = today();
+    o.id = productKey(o.store, o.number || `${o.date}-${o.total}`);
+    const dup = S.orders.some(x => x.id === o.id);
+    const changes = o.items.map(it => { const last = (S.products.find(x => x.id === productKey(o.store, it.name))?.history || []).filter(h => h.o !== o.id).at(-1); return last && last.p !== it.each ? { it, from:last.p } : null; }).filter(Boolean);
+    openSheet(`<h3>${esc(o.store)} order · ${esc(short(o.date))}</h3>
+      <p class="muted" style="margin-top:0">${o.items.length} items · total ${esc(fmt(o.total))}${o.savings?` · saved ${esc(fmt(o.savings))}`:''}${o.number?` · #${esc(o.number)}`:''}${dup?' · <b>already imported, will update it</b>':''}</p>
+      ${changes.length?`<p style="margin:0 0 8px"><b>${changes.length} price change${changes.length>1?'s':''}</b> since last time: ${changes.slice(0,4).map(c => `${esc(pname(c.it))} ${esc(fmt(c.from))}→${esc(fmt(c.it.each))}`).join(', ')}${changes.length>4?'…':''}</p>`:''}
+      <label class="f c"><input type="checkbox" id="oI" checked><span>Add the items to “In the house”</span></label>
+      <label class="f c"><input type="checkbox" id="oT" ${S.banks.length?'':'checked'}><span>Log a ${esc(fmt(o.total))} grocery expense${S.banks.length?' (your bank connection usually adds it already)':''}</span></label>
+      <div class="acts"><button class="btn" id="oGo">Save order</button><button class="btn ghost" id="oNo">Cancel</button></div>`);
+    $('oNo').onclick = closeSheet;
+    $('oGo').onclick = () => { const addI = $('oI').checked, logT = $('oT').checked; closeSheet(); saveOrder(o, addI, logT); };
+  } catch (err){ openSheet(`<h3>Couldn’t read that order</h3><p class="muted">${esc(err?.message || 'Unknown error')}</p><div class="acts"><button class="btn" id="oNo">OK</button></div>`); $('oNo').onclick = closeSheet; }
+}
+async function saveOrder(o, addItems, logExpense){
+  const { id, text, ...order } = o, writes = [['orders', id, { ...order, importedAt:Date.now() }]], fresh = [], merged = new Map();
+  for (const it of o.items){ const k = productKey(o.store, it.name); merged.set(k, mergeProduct(merged.get(k) || S.products.find(p => p.id === k), it, o)); }
+  for (const [k, p] of merged){ writes.push(['products', k, p]); if (!p.cat) fresh.push(k); }
+  if (addItems) for (const it of o.items){
+    const name = String(it.name).split(',')[0].slice(0, 60), ex = S.items.find(x => String(x.name).toLowerCase() === name.toLowerCase());
+    const cat = merged.get(productKey(o.store, it.name))?.cat;
+    writes.push(ex ? ['items', ex.id, { ...ex, qty:(+ex.qty||0) + (it.weight ? 1 : it.qty), onList:false }] : ['items', newId(), { name, qty:it.weight ? 1 : it.qty, location:CAT_LOC[cat] || 'Other', onList:false }]);
+  }
+  if (logExpense && o.total > 0) writes.push(['txns', 'order-' + id, clean('txns', { kind:'expense', amount:o.total, category:'Groceries', note:`${o.store} order`, date:o.date })]);
+  try { await putMany(writes); toast(`Saved ${o.items.length} items from ${o.store}`); } catch { toast('Could not save the order. Try again.'); return; }
+  sortProducts(fresh);
+}
+// Gemma (the free AI) gives new products a short everyday name and a category.
+async function sortProducts(keys){
+  const ps = keys.map(k => S.products.find(p => p.id === k)).filter(Boolean).slice(0, 80);
+  if (!ps.length || noAI() || !hubOn()) return;
+  try {
+    const j = await bankCall('/ai', { messages:[{ role:'user', content:`Give each grocery product a short everyday name (1-4 words, like "Bananas" or "Paper towels") and one category.\n${ps.map((p,i) => `${i}. ${p.name}`).join('\n')}` }], json:SORT_SCHEMA, max:3000 });
+    const r = JSON.parse(j.message?.content || '{}'), writes = [];
+    for (const x of r.items || []){ const p = ps[x.i]; if (!p || !GROCERY_CATS.includes(x.cat)) continue; const { id, ...b } = p; writes.push(['products', id, { ...b, short:String(x.short||'').slice(0,40), cat:x.cat }]); }
+    if (writes.length) await putMany(writes);
+  } catch { /* names stay as printed on the order */ }
+}
+function showOrder(id){
+  const o = S.orders.find(x => x.id === id); if (!o) return;
+  openSheet(`<h3>${esc(o.store)} · ${esc(short(o.date))}</h3><p class="muted" style="margin-top:0">${(o.items||[]).length} items · ${esc(fmt(o.total))}${o.savings?` · saved ${esc(fmt(o.savings))}`:''}${o.taxes?` · tax ${esc(fmt(o.taxes))}`:''}${o.number?` · #${esc(o.number)}`:''}</p>
+  <div class="list">${(o.items||[]).map(i => `<div class="row"><span class="main"><span class="t">${esc(i.name)}</span><span class="m">${i.qty>1?`${i.qty} × `:''}${esc(i.desc||'')}${i.status&&i.status!=='Shopped'?` · ${esc(i.status)}`:''}</span></span><b>${esc(fmt(i.price))}</b></div>`).join('')}</div>
+  <div class="acts"><button class="btn" id="oNo">Close</button></div>`);
+  $('oNo').onclick = closeSheet;
+}
+function restock(id){
+  const p = S.products.find(x => x.id === id); if (!p) return;
+  const name = pname(p), ex = S.items.find(x => String(x.name).toLowerCase() === name.toLowerCase());
+  if (ex) put('items', ex.id, { ...ex, onList:true }); else put('items', newId(), { name, qty:0, location:CAT_LOC[p.cat] || 'Other', onList:true });
+  toast(`${name} is on the list`);
+}
+// what the assistant knows about grocery prices (most recent first, compact)
+const priceContext = () => [...S.products].sort((a,b) => String(b.lastDate).localeCompare(String(a.lastDate))).slice(0, 40)
+  .map(p => ({ name:pname(p), store:p.store, last:p.lastPrice, unit:p.unit, bought:p.lastDate, times:p.count, everyDays:p.every || undefined, cat:p.cat || undefined }));
 
 // ---------- bank statement import ----------
 // ---------- live bank connection (Plaid, through our Cloudflare Worker) ----------
