@@ -1194,6 +1194,15 @@ function searchRecords({ collection, text, category, from, to, limit } = {}){
   const strip = o => Object.fromEntries(Object.entries(o).filter(([,v]) => v !== undefined && v !== '' && v !== null));
   return JSON.stringify({ collection, matches:rows.length, shown:Math.min(n, rows.length), ...(collection==='txns' ? { total:Math.round(rows.reduce((a,t) => a + (t.kind==='income' ? 0 : +t.amount||0), 0)*100)/100 } : {}), rows:rows.slice(0, n).map(r => strip(F.b(r))) });
 }
+// fruit or vegetable, decided by the app (not the model): only fresh, canned or frozen produce, never fruit-flavoured snacks or baking
+const FRUIT_RE = /\b(banana|apple|orange|clementine|mandarin|grape|pear|peach|plum|cherry|cherrie|berry|berrie|strawberr\w*|blueberr\w*|raspberr\w*|blackberr\w*|cranberr\w*|melon|watermelon|cantaloupe|mango|pineapple|kiwi|lemon|lime|grapefruit|apricot|nectarine|pomegranate|avocado|papaya|fruit)s?\b/;
+const VEG_RE = /\b(potato|potatoe|onion|carrot|lettuce|spinach|tomato|tomatoe|pepper|cucumber|broccoli|celery|mushroom|kale|cabbage|corn|bean|pea|garlic|squash|zucchini|cauliflower|asparagus|beet|radish|turnip|yam|salad|greens|vegetable|veggie)s?\b/;
+const NOT_PRODUCE = /\b(bars?|cereal|turnovers?|pies?|cakes?|muffins?|tarts?|pop-?tarts?|cookies?|candy|gumm\w*|juice|jam|jelly|yogh?urt|chips|crisps|sauce|soup|flavou?r\w*|drink|pastry|danish|loaf|bread)\b/;
+function produceKind(name, cat){
+  if (!['Produce','Pantry','Frozen'].includes(cat)) return null;
+  const n = String(name||'').toLowerCase(); if (NOT_PRODUCE.test(n)) return null;
+  return FRUIT_RE.test(n) ? 'fruit' : VEG_RE.test(n) ? 'vegetable' : null;
+}
 // every line of one order, nothing filtered: what was bought, how much, by weight or by count, and the category
 function orderItems({ order = 'last' } = {}){
   const k = String(order||'last').toLowerCase(), O = [...S.orders].sort((a,b) => String(b.date).localeCompare(String(a.date)));
@@ -1202,9 +1211,10 @@ function orderItems({ order = 'last' } = {}){
   const lines = (o.items||[]).map(it => { const p = S.products.find(x => x.id === productKey(o.store, it.name));
     return { name:p ? pname(p) : String(it.name).split(',')[0], fullName:it.name, category:p?.cat || 'Uncategorized', qty:it.qty,
       ...(it.weight ? { weighed:true, weightKg:it.unit==='/kg' ? it.weight : undefined, weight:`${it.weight} ${String(it.unit||'').slice(1)}`, pricePerUnit:`${fmt(it.each)}${it.unit}` } : { each:it.each }), paid:it.price, ...(it.status ? { status:it.status } : {}) }; });
-  const byCat = {}; lines.forEach(l => byCat[l.category] = (byCat[l.category]||0) + 1);
+  const byCat = {}; lines.forEach(l => { byCat[l.category] = (byCat[l.category]||0) + 1; const k = produceKind(l.fullName, l.category); if (k) l.kind = k; });
   return JSON.stringify({ store:o.store, date:o.date, number:o.number || undefined, lineCount:lines.length, total:o.total, subtotal:o.subtotal || undefined, savings:o.savings || undefined, taxes:o.taxes || undefined,
-    linesPerCategory:byCat, weighedItems:lines.filter(l => l.weighed).map(l => l.name), lines });
+    linesPerCategory:byCat, fruitLines:lines.filter(l => l.kind==='fruit').map(l => l.name), vegetableLines:lines.filter(l => l.kind==='vegetable').map(l => l.name),
+    weighedItems:lines.filter(l => l.weighed).map(l => l.name), lines });
 }
 function spendingSummary({ from, to, category } = {}){
   const f = from || ym0()+'-01', t = to || today(), cat = category ? String(catWord(category)).toLowerCase() : '';
@@ -1237,7 +1247,8 @@ How to answer in this chat (most important rules):
 - Follow-ups and corrections ("no?", "what about bananas?", "are you sure?", the same question again): call the tools again and answer from the fresh result. If your earlier answer was wrong, say so and give the full corrected answer.
 - If the tools return nothing, say you don't have that in the app. Never guess or invent amounts, dates, quantities or package sizes.
 - Everyday words: fruit and vegetables are category Produce (canned or packaged fruit like peach slices is fruit too, filed under Pantry); meat, chicken, fish = Meat & fish; milk, cheese, eggs, yogurt = Dairy & eggs; bread = Bakery; chips, cookies, bars = Snacks; juice, water, pop = Drinks. Weighed items (sold per kg, like bananas or potatoes) are normal lines: always include them, and give what was paid plus the per-kg price.
-- "Our last order" or "what we bought": call order_items (order "last"); it returns every line with its category.
+- "Our last order" or "what we bought": call order_items (order "last"); it returns every line with its category. For fruit or vegetable questions use its fruitLines and vegetableLines exactly (the app decided them; fruit-flavoured snacks or baking are not fruit).
+- Quantities: say the number from the tool ("2 x Sour cream", "Bananas, 1.16 kg"). Never add words like pack, box or bag unless they are in the item name.
 - Changes (add, change, delete, mark done, pay): call the tool. The app shows the change with Confirm and Cancel buttons and nothing happens until someone taps Confirm. Say in one short line what will happen after they confirm; never say it is already done.
 - Plain text only: no markdown, no asterisks, no bullet symbols. Short lines.`;
 const RULES = () => `You are the assistant inside a couple's shared Family Hub phone app (Ontario, Canada; money in CAD). Today is ${today()} (${new Date().toLocaleDateString('en-CA',{weekday:'long'})}).
@@ -1397,7 +1408,7 @@ async function runTool(name, input, log = []){
       const f = F.find(r => r.q.includes(k) || k.includes(r.q)), d = f?.deals?.find(x => sameKind(f.q, x.name));
       const line = p && p.unit && p.unit!=='each' ? (S.orders.find(o => o.date===p.lastDate && o.store===p.store)?.items||[]).find(it => productKey(p.store, it.name)===p.id) : null;
       const paid = line?.weight ? ` (paid ${fmt(line.price)} for ${line.weight} ${String(p.unit).slice(1)})` : '';
-      return `${q}: ${p ? `last paid ${fmt(p.lastPrice)}${p.unit&&p.unit!=='each'?p.unit:''}${paid} at ${p.store} on ${p.lastDate} (bought ${p.count}x)` : 'not in the price book'}; ${d ? `flyer: ${fmt(d.price)}${d.unit?'/'+d.unit:''} at ${d.store}${d.until?' until '+d.until:''}` : 'no flyer deal found (run Check flyers)'}`;
+      return `${q}: ${p ? `last paid ${fmt(p.lastPrice)}${p.unit&&p.unit!=='each'?p.unit:''}${paid} at ${p.store} on ${p.lastDate} (bought ${p.count}x)` : 'not in the price book'}; ${d ? `flyer deal: "${d.name}" ${fmt(d.price)}${d.unit?' per '+d.unit:' (price for that item as named)'} at ${d.store}${d.until?' until '+d.until:''} (say the flyer item name; it may be a different size or kind)` : 'no flyer deal found (run Check flyers)'}`;
     }).join('\n') || 'No items given.';
   }
   if (name==='read_web_page'){
@@ -1545,6 +1556,8 @@ async function quick(text){
 function seeChat(){ const t = Math.max(0, ...threadMsgs().map(m => +m.at||0)); if (t > chatSeen){ chatSeen = t; localStorage.setItem('fh-chatseen', String(t)); } }
 const SHARED = () => `\nThis chat is shared by the household: both partners see it live on their phones and can both write. Each user message starts with the sender's name, like "Natalie: ...". Address people by name when it helps, keep track of what each one said, and when they are planning together (meals, a weekend, a budget), pull their ideas together, point out where they disagree, and suggest a plan they can both say yes to.
 Meal plans: when they agree on dinners, add each one to the schedule as an event titled "Dinner: <meal>" on its day at 17:30 for "both", and put ingredients they don't have (check pantry) on the shopping list (items with onList true), updating existing items instead of adding duplicates.`;
+// The chat shows plain text: turn markdown the model adds anyway into simple lines.
+const plainText = s => String(s||'').replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/__([^_\n]+)__/g, '$1').replace(/^#{1,6}\s*/gm, '').replace(/^\s*[*+-]\s+/gm, '• ').replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, '$1$2').trim();
 // Confirm / Cancel on changes the assistant proposed in the chat: only Confirm runs them (with Undo after).
 async function confirmHeld(id, yes){
   const m = chatMsgs.find(x => x.id===id); if (!m || m.pendingState!=='waiting') return;
@@ -1578,7 +1591,7 @@ async function askAI(text){
   if (hubOn() && members().length > 1) bankCall('/notify-chat', { text }).catch(() => {});
   render();
   const log = [], held = []; let out = { status:'done' };
-  try { out.text = await converse(RULES()+SHARED()+CHAT_RULES, msgs, { log, confirm:held }); }
+  try { out.text = plainText(await converse(RULES()+SHARED()+CHAT_RULES, msgs, { log, confirm:held })); }
   catch (e){ out = { status:'error', text:aiErr(e) }; }
   if (log.length){ out.changes = log.map(l => l.label); chatUndo[aid] = log.map(l => l.undo); }
   if (held.length){ out.pending = held.slice(0, 10).map(p => ({ name:p.name, args:JSON.stringify(p.args).slice(0, 4000), label:String(p.label).slice(0, 200) })); out.pendingState = 'waiting'; }
