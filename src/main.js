@@ -1,7 +1,7 @@
 import '@fontsource-variable/manrope';
 import { initializeApp } from 'firebase/app';
 import { getAuth, connectAuthEmulator, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, updateProfile } from 'firebase/auth';
-import { initializeFirestore, connectFirestoreEmulator, persistentLocalCache, persistentSingleTabManager, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, onSnapshot, query, orderBy, limit, arrayUnion, writeBatch } from 'firebase/firestore';
+import { initializeFirestore, connectFirestoreEmulator, persistentLocalCache, persistentSingleTabManager, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, onSnapshot, query, orderBy, limit, arrayUnion, writeBatch, runTransaction } from 'firebase/firestore';
 import Anthropic from '@anthropic-ai/sdk';
 import { readOrderFile, productKey, mergeProduct, priceMove, restockDue, GROCERY_CATS, CAT_LOC, SORT_SCHEMA, ORDER_SCHEMA } from './orders.js';
 import { classify as classifyGrocery, learnKey, sameKind, unitPrice } from './grocery.js';
@@ -36,6 +36,7 @@ const S = { bills:[], txns:[], items:[], events:[], tasks:[], statements:[], ban
 const COLLS = ['bills','txns','items','events','tasks','statements','banks','debts','goals','gifts','paystubs','binder','orders','products','recipes'];
 let fb = null, auth = null, fs = null, me = null, hid = null, unsubs = [], aiKey = '', ai = null;
 let tab = 'today', pSeg = 'list', mSeg = 'month', debtBill = null, payEdit = null, mOff = 0, busy = false, undoFn = null, brief = (ls.get('fh-brief',{})[today()] || '');
+const claiming = new Set(); // chat proposals this phone is confirming right now
 let chatMsgs = [], chatUndo = {}, chatSeen = +(localStorage.getItem('fh-chatseen')||0), update = null;
 
 const nm = id => id==='both' ? 'Both' : ((S.home.names||{})[id] || 'Someone').split(' ')[0];
@@ -79,6 +80,12 @@ function w(coll,id,body){
     .then(() => console.log(`[sync] server confirmed ${body===null?'delete':'write'} ${coll}`)) // resolves only when Firestore's server has it
     .catch(e => toast(e?.code==='permission-denied' ? 'You don’t have access to change this hub.' : 'Could not save. It will retry when you’re back online.'));
   return Q[key];
+}
+// Write at once, without waiting for the server to confirm earlier writes to the same doc (w() queues behind them, which
+// offline means "never"). Firestore applies it to the local cache immediately and sends it when back online.
+function wNow(coll,id,body){
+  const p = setDoc(ref(coll,id), body).catch(e => toast(e?.code==='permission-denied' ? 'You don’t have access to change this hub.' : 'Could not save. It will retry when you’re back online.'));
+  Q[coll+'/'+id] = p; return p;
 }
 function put(coll,id,body){
   const b = { ...body }; delete b.id; b.updated = Date.now(); if (me) b.by = b.by || me.uid;
@@ -281,7 +288,7 @@ function chatRow(c){
   let text = c.text;
   if (c.status==='thinking') text = Date.now()-(+c.at||0) > STALE || (c.by===me.uid && (+c.at||0) < APP_START) ? 'No answer: the app closed before the assistant finished. Ask again.' : (c.by===me.uid ? 'Thinking…' : `Thinking… (asked from ${nm(c.by)}’s phone)`);
   const chg = c.changes?.length ? `<div class="chg">${c.changes.map(x => `<div>✓ ${esc(x)}</div>`).join('')}${c.undone?'<div class="muted">Undone</div>':chatUndo[c.id]?`<button class="btn sm ghost" data-act="cundo" data-id="${esc(c.id)}">Undo</button>`:''}</div>` : '';
-  const ps = c.pendingState, pend = c.pending?.length ? `<div class="chg">${c.pending.map(p => `<div>${ps==='confirmed'?'✓':ps==='cancelled'?'✗':'•'} ${esc(p.label)}</div>`).join('')}${ps==='waiting' ? `<div class="acts" style="margin-top:6px"><button class="btn sm" data-act="cok" data-id="${esc(c.id)}">Confirm</button><button class="btn sm ghost" data-act="cno" data-id="${esc(c.id)}">Cancel</button></div>` : `<div class="muted">${ps==='confirmed'?'Confirmed':ps==='running'?'Working…':'Cancelled'}${c.pendingErr?` · ${esc(c.pendingErr)}`:''}</div>`}</div>` : '';
+  const ps = claiming.has(c.id) && c.pendingState==='waiting' ? 'running' : c.pendingState, pend = c.pending?.length ? `<div class="chg">${c.pending.map(p => `<div>${ps==='confirmed'?'✓':ps==='cancelled'?'✗':'•'} ${esc(p.label)}</div>`).join('')}${ps==='waiting' ? `<div class="acts" style="margin-top:6px"><button class="btn sm" data-act="cok" data-id="${esc(c.id)}">Confirm</button><button class="btn sm ghost" data-act="cno" data-id="${esc(c.id)}">Cancel</button></div>` : `<div class="muted">${ps==='confirmed'?'Confirmed':ps==='running'?'Working…':'Cancelled'}${c.pendingErr?` · ${esc(c.pendingErr)}`:''}</div>`}</div>` : '';
   return `<div class="msg ${c.role==='user'?(mine?'u':'u p'):'a'}">${who}${esc(text)}${pend}${chg}</div>`;
 }
 function vAsk(){
@@ -983,7 +990,8 @@ function openSettings(){
 function pay(id){ const b = S.bills.find(x => x.id===id); if(!b) return; put('txns', newId(), { date:today(), amount:+b.amount||0, kind:'expense', category:b.category||'Other', note:b.name }); put('bills', id, b.repeat && b.repeat!=='none' ? { ...b, due:nextDue(b.due,b.repeat), lastPaid:today() } : { ...b, paidOn:today() }); toast(`${b.name} marked paid and logged`); }
 function doneTask(id){ const t = S.tasks.find(x => x.id===id); if(!t) return; put('tasks', id, t.repeat && t.repeat!=='none' ? { ...t, due:nextDue(t.due||today(), t.repeat) } : { ...t, done:true, doneOn:today() }); toast('Done'); }
 function bought(id){ const i = S.items.find(x => x.id===id); if(!i) return; put('items', id, { ...i, onList:false, qty:Math.max((+i.qty||0)+1, (+i.low||0)+1) }); }
-function addToList(name){ name = String(name).trim(); if(!name) return; const ex = S.items.find(i => String(i.name).toLowerCase()===name.toLowerCase()); if (ex) put('items', ex.id, { ...ex, onList:true }); else put('items', newId(), { name, qty:0, low:0, location:'Pantry', onList:true }); }
+function addToList(name){ name = String(name).trim().slice(0, 60); if(!name) return null; const ex = S.items.find(i => String(i.name).toLowerCase()===name.toLowerCase()); if (ex){ const before = { ...ex }; put('items', ex.id, { ...ex, onList:true }); return { id:ex.id, name:ex.name, before }; } const id = newId(); put('items', id, { name, qty:0, low:0, location:'Pantry', onList:true }); return { id, name }; }
+const listNames = v => [].concat(v ?? []).map(x => String(x||'').trim().slice(0, 60)).filter(Boolean);
 async function copy(text){ try{ await navigator.clipboard.writeText(text); toast('Copied'); }catch(e){ toast('Press and hold the text to copy it'); } }
 
 document.addEventListener('click', e => {
@@ -1165,7 +1173,7 @@ const catWord = c => { const k = String(c||'').toLowerCase().trim(); return (CAT
 const iso = t => t ? new Date(+t).toISOString().slice(0, 10) : undefined;
 const FIND = {
   bills:{ d:'due', c:'category', t:['name','category'], b:r => ({ id:r.id, name:r.name, type:r.type||'bill', amount:r.amount, due:r.due, repeat:r.repeat, category:r.category, autopay:!!r.autopay, paidOn:r.paidOn }) },
-  txns:{ d:'date', c:'category', t:['note','category','account'], b:txnBrief },
+  txns:{ d:'date', c:'category', t:['note','category','account'], b:r => txnBrief(r) },
   items:{ d:'expires', c:'location', t:['name','location','unit'], b:r => ({ id:r.id, name:r.name, qty:r.qty, unit:r.unit, low:r.low, location:r.location, onList:!!r.onList, expires:r.expires }) },
   events:{ d:'date', c:'who', t:['title','notes'], b:r => ({ id:r.id, title:r.title, date:r.date, time:r.time, who:r.who, repeat:r.repeat, notes:r.notes ? String(r.notes).slice(0, 120) : undefined }) },
   tasks:{ d:'due', c:'who', t:['title'], b:r => ({ id:r.id, title:r.title, who:r.who, due:r.due, repeat:r.repeat, done:!!r.done, doneOn:r.doneOn }) },
@@ -1249,9 +1257,34 @@ function fixArgs(name, a){
 }
 // In the chat, changes wait for the user's Confirm tap; this says what each one will do.
 const WRITE_TOOLS = new Set(['add_record','update_record','delete_record','pay_bill','set_category_for_payee','update_settings','add_to_list','add_task','add_event','mark_done']);
+// Check a proposed chat change before it is shown for Confirm, so the model gets the error and can fix a wrong id,
+// name or value in the same turn (instead of the change failing only after the user taps Confirm).
+const MAX_HELD = 25;
+function checkWrite(name, a = {}){
+  const coll = a.collection, has = (c, id) => (S[c]||[]).some(x => x.id===id);
+  if (JSON.stringify(a).length > 20000) return 'This change is too long. Shorten it.';
+  if (['add_record','update_record','delete_record'].includes(name) && !COLL_ENUM.includes(coll)) return `collection must be one of ${COLL_ENUM.join(', ')}`;
+  if ((name==='add_record' || name==='update_record') && (!a.data || typeof a.data!=='object')) return 'data is required';
+  if ((name==='update_record' || name==='delete_record') && !has(coll, a.id)) return 'No record with that id. Look it up with search_records first.';
+  if (name==='pay_bill' && !has('bills', a.id)) return 'No bill with that id. Look it up with search_records first.';
+  if (name==='mark_done'){ const c = a.kind==='bill' ? 'bills' : a.kind==='list_item' ? 'items' : 'tasks';
+    if (!has(c, a.id) && !(S[c]||[]).some(x => String(x.title||x.name||'').toLowerCase()===String(a.name||'').toLowerCase())) return `No ${a.kind||'task'} with that id or exact name. Look it up with search_records first.`; }
+  if (name==='add_to_list' && !listNames(a.items).length) return 'items is required';
+  if ((name==='add_task' || name==='add_event') && !String(a.title||'').trim()) return 'title is required';
+  if (name==='set_category_for_payee'){ if (!payeeKey(a.payee)) return 'payee is required';
+    if (!ALL_CATS.some(c => c.toLowerCase()===String(a.category||'').toLowerCase())) return `category must be one of ${ALL_CATS.join(', ')}`; }
+  if (name==='update_settings' && !Array.isArray(a.pays) && !(a.budget && typeof a.budget==='object') && !(a.buffer!=null && isFinite(+a.buffer))) return 'Nothing to change.';
+  return '';
+}
+// Returns the text for the model: HELD, or an error it can fix.
+function holdWrite(confirm, name, a){
+  if (confirm.length >= MAX_HELD) return `Error: too many changes in one go (max ${MAX_HELD}). Tell the user to ask for the rest after confirming these.`;
+  try { const err = checkWrite(name, a); if (err) return `Error: ${err}`; confirm.push({ name, args:a, label:writeLabel(name, a) }); return HELD; }
+  catch (e){ return `Error: ${e?.message||e}`; }
+}
 function writeLabel(name, a = {}){
   const rec = (c, id) => (S[c]||[]).find(x => x.id===id);
-  if (name==='add_to_list') return `Add to the shopping list: ${(a.items||[]).join(', ')}`;
+  if (name==='add_to_list') return `Add to the shopping list: ${listNames(a.items).join(', ')}`;
   if (name==='add_task') return `New to-do: ${a.title||''}${a.due?`, due ${a.due}`:''}${a.who&&a.who!=='both'?` (${nm(a.who)})`:''}`;
   if (name==='add_event') return `New event: ${a.title||''}, ${a.date||''}${a.time?' '+a.time:''}`;
   if (name==='mark_done'){ const c = a.kind==='bill' ? 'bills' : a.kind==='list_item' ? 'items' : 'tasks', r = rec(c, a.id) || (S[c]||[]).find(x => String(x.title||x.name||'').toLowerCase()===String(a.name||'').toLowerCase());
@@ -1355,10 +1388,9 @@ async function runTool(name, input, log = []){
   if (name==='price_changes'){ const mv = S.products.map(p => [p, priceMove(p)]).filter(x => x[1]).sort((a,b) => String(b[0].lastDate).localeCompare(String(a[0].lastDate)));
     return mv.length ? JSON.stringify(mv.slice(0, 25).map(([p,m]) => ({ name:pname(p), from:m.from, to:m.to, changePct:Math.round(m.pct*100), unit:p.unit, lastBought:p.lastDate }))) : `No price changes yet: every product in the price book has one price so far (${S.orders.length} order${S.orders.length===1?'':'s'} imported).`; }
   if (name==='add_to_list'){
-    const names = (Array.isArray(inp.items) ? inp.items : [inp.items]).map(x => String(x||'').trim().slice(0, 60)).filter(Boolean); if (!names.length) throw new Error('items is required');
-    for (const n of names){ const ex = S.items.find(i => String(i.name).toLowerCase()===n.toLowerCase());
-      if (ex){ const before = { ...ex }; put('items', ex.id, { ...ex, onList:true }); log.push({ label:`${ex.name} on the list`, undo:() => put('items', before.id, before) }); }
-      else { const id = newId(); put('items', id, clean('items', { name:n, qty:0, location:'Other', onList:true })); log.push({ label:`${n} on the list`, undo:() => del2('items', id) }); } }
+    const names = listNames(inp.items); if (!names.length) throw new Error('items is required');
+    for (const n of names){ const r = addToList(n); if (!r) continue;
+      log.push({ label:`${r.name} on the list`, undo:r.before ? () => put('items', r.id, r.before) : () => del2('items', r.id) }); }
     return `Added ${names.length} to the shopping list.`;
   }
   if (name==='add_task' || name==='add_event'){
@@ -1520,7 +1552,7 @@ async function converse1(system, messages, { tools = true, maxSteps = 8, log = [
       if (r.stop_reason !== 'tool_use') return text || 'Done.';
       const results = [];
       for (const b of r.content.filter(b => b.type==='tool_use')){
-        let res; if (confirm && WRITE_TOOLS.has(b.name)){ const a = fixArgs(b.name, b.input||{}); confirm.push({ name:b.name, args:a, label:writeLabel(b.name, a) }); res = { type:'tool_result', tool_use_id:b.id, content:HELD }; }
+        let res; if (confirm && WRITE_TOOLS.has(b.name)){ const h = holdWrite(confirm, b.name, fixArgs(b.name, b.input||{})); res = { type:'tool_result', tool_use_id:b.id, content:h, ...(h===HELD ? {} : { is_error:true }) }; }
         else try { res = { type:'tool_result', tool_use_id:b.id, content:await runTool(b.name, b.input, log) }; }
         catch (err){ res = { type:'tool_result', tool_use_id:b.id, content:String(err.message||err), is_error:true }; }
         results.push(res); st.calls.push({ name:b.name, args:JSON.stringify(b.input), result:String(res.content) });
@@ -1548,7 +1580,7 @@ async function converse1(system, messages, { tools = true, maxSteps = 8, log = [
         parts.forEach((a, i) => fixed.push({ id:i ? `${tc.id}_${i}` : tc.id, type:'function', function:{ name:fn, arguments:JSON.stringify(a) } }));
       }
       if (fixed.length !== m.tool_calls.length || fixed.some(f => f.bad)) aiLog('fixed-calls', { from:m.tool_calls.length, to:fixed.length, bad:fixed.filter(f => f.bad).length });
-      m.tool_calls = fixed.slice(0, 10);
+      m.tool_calls = fixed;
     }
     const bad = new Map((m.tool_calls||[]).filter(t => t.bad).map(t => [t.id, t.bad])); (m.tool_calls||[]).forEach(t => delete t.bad);
     messages.push(m); st.reply = String(m.content||'');
@@ -1558,7 +1590,7 @@ async function converse1(system, messages, { tools = true, maxSteps = 8, log = [
       let args = {}, out;
       if (bad.has(tc.id)) out = 'Error: the arguments were not valid JSON. Call the tool again with one JSON object.';
       else try { args = JSON.parse(tc.function?.arguments || '{}'); } catch { out = 'Error: the arguments were not valid JSON. Try again.'; }
-      if (!out && confirm && WRITE_TOOLS.has(tc.function?.name)){ fixArgs(tc.function.name, args); confirm.push({ name:tc.function.name, args, label:writeLabel(tc.function.name, args) }); out = HELD; }
+      if (!out && confirm && WRITE_TOOLS.has(tc.function?.name)){ out = holdWrite(confirm, tc.function.name, fixArgs(tc.function.name, args)); }
       if (!out){ try { out = await runTool(tc.function?.name, args, log); } catch (err){ out = `Error: ${err.message||err}`; } }
       const sent = String(out).slice(0, 12000);
       st.calls.push({ name:tc.function?.name || '?', args:tc.function?.arguments || '', result:sent });
@@ -1616,19 +1648,28 @@ Meal plans: when they agree on dinners, add each one to the schedule as an event
 // The chat shows plain text: turn markdown the model adds anyway into simple lines.
 const plainText = s => String(s||'').replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/__([^_\n]+)__/g, '$1').replace(/^#{1,6}\s*/gm, '').replace(/^\s*[*+-]\s+/gm, '• ').replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, '$1$2').trim();
 // Confirm / Cancel on changes the assistant proposed in the chat: only Confirm runs them (with Undo after).
+// Both phones see the same proposal: claim it in a transaction (waiting -> running/cancelled) so it runs only once,
+// even if both partners tap Confirm or a snapshot brings the button back while it runs.
+async function claimHeld(id, state){
+  return runTransaction(fs, async tx => { const s = await tx.get(ref('chat', id)); if (!s.exists() || s.data().pendingState!=='waiting') return false; tx.update(ref('chat', id), { pendingState:state, claimedBy:me.uid }); return true; });
+}
 async function confirmHeld(id, yes){
-  const m = chatMsgs.find(x => x.id===id); if (!m || m.pendingState!=='waiting') return;
-  const { id:_, ...rest } = m;
-  if (!yes){ m.pendingState = 'cancelled'; render(); await w('chat', id, { ...rest, pendingState:'cancelled' }).catch(() => {}); aiLog('confirm', { id, result:'cancelled' }); return; }
-  m.pendingState = 'running'; render();
-  const log = [], errs = [];
-  for (const p of m.pending){ let a = {}; try { a = JSON.parse(p.args||'{}'); } catch {} try { await runTool(p.name, a, log); } catch (e){ errs.push(`${p.label}: ${e?.message||e}`); } }
-  if (log.length) chatUndo[id] = log.map(l => l.undo);
-  const upd = { ...rest, pendingState:'confirmed', changes:[...(m.changes||[]), ...log.map(l => l.label)], ...(errs.length ? { pendingErr:errs.join('; ').slice(0, 300) } : {}) };
-  Object.assign(m, upd); render(); await w('chat', id, upd).catch(() => {});
-  aiLog('confirm', { id, result:'confirmed', ran:log.length, errors:errs.length });
-  toast(errs.length ? 'Some changes failed' : 'Done', !!log.length);
-  if (log.length) undoFn = () => log.slice().reverse().forEach(l => l.undo());
+  const m = chatMsgs.find(x => x.id===id); if (!m || m.pendingState!=='waiting' || claiming.has(id)) return;
+  claiming.add(id); m.pendingState = yes ? 'running' : 'cancelled'; render();
+  try {
+    let ok; try { ok = await claimHeld(id, yes ? 'running' : 'cancelled'); }
+    catch (e){ m.pendingState = 'waiting'; render(); toast('Confirm needs an internet connection. Try again when you are online.'); return; }
+    if (!ok){ toast('Already handled on the other phone'); return; }
+    aiLog('confirm', { id, result:yes ? 'claimed' : 'cancelled' }); if (!yes) return;
+    const { id:_, ...rest } = m, log = [], errs = [];
+    for (const p of m.pending){ let a = {}; try { a = JSON.parse(p.args||'{}'); } catch {} try { await runTool(p.name, a, log); } catch (e){ errs.push(`${p.label}: ${e?.message||e}`); } }
+    if (log.length) chatUndo[id] = log.map(l => l.undo);
+    const upd = { ...rest, pendingState:'confirmed', changes:[...(m.changes||[]), ...log.map(l => l.label)], ...(errs.length ? { pendingErr:errs.join('; ').slice(0, 300) } : {}) };
+    Object.assign(m, upd); render(); wNow('chat', id, upd);
+    aiLog('confirm', { id, result:'confirmed', ran:log.length, errors:errs.length });
+    toast(errs.length ? 'Some changes failed' : 'Done', !!log.length);
+    if (log.length) undoFn = () => log.slice().reverse().forEach(l => l.undo());
+  } finally { claiming.delete(id); }
 }
 async function askAI(text){
   if (!chatOn() || busy || !me || !hid) return; busy = true; tab = 'ask';
@@ -1652,9 +1693,9 @@ async function askAI(text){
   try { out.text = plainText(await converse(RULES()+SHARED()+CHAT_RULES, msgs, { log, confirm:held })); }
   catch (e){ out = { status:'error', text:!navigator.onLine || /failed to fetch|network|load failed|internet/i.test(String(e?.message||e)) ? 'No internet connection, so I could not answer. Ask again when you are back online.' : aiErr(e) }; }
   if (log.length){ out.changes = log.map(l => l.label); chatUndo[aid] = log.map(l => l.undo); }
-  if (held.length && out.status==='done' && !/confirm/i.test(out.text||'')) out.text = `Tap Confirm to make ${held.length > 1 ? 'these changes' : 'this change'}, or Cancel.`;
-  if (held.length){ out.pending = held.slice(0, 10).map(p => ({ name:p.name, args:JSON.stringify(p.args).slice(0, 4000), label:String(p.label).slice(0, 200) })); out.pendingState = 'waiting'; }
-  w('chat', aid, { thread:th, role:'assistant', by:me.uid, at:now+1, ...out, text:String(out.text||'Done.').slice(0, 8000) }).catch(() => {});
+  if (held.length && out.status==='done' && !/confirm/i.test(out.text||'')) out.text = `${out.text ? out.text + '\n\n' : ''}Tap Confirm to make ${held.length > 1 ? 'these changes' : 'this change'}, or Cancel.`;
+  if (held.length){ out.pending = held.map(p => ({ name:p.name, args:JSON.stringify(p.args), label:String(p.label).slice(0, 200) })); out.pendingState = 'waiting'; }
+  wNow('chat', aid, { thread:th, role:'assistant', by:me.uid, at:now+1, ...out, text:String(out.text||'Done.').slice(0, 8000) }).catch(() => {});
   busy = false; render();
 }
 async function getBrief(btn){
