@@ -2,7 +2,7 @@ name: Build Android app
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'ai/**']
   workflow_dispatch:
 
 permissions:
@@ -58,12 +58,16 @@ jobs:
             SUB="familyhub-${CLOUDFLARE_ACCOUNT_ID:0:6}"
             curl -s -X PUT -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" "$API" -d "{\"subdomain\":\"$SUB\"}" | jq -c '{success, errors}'
           fi
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "Test branch: the Worker is not deployed, only its address is read."
+          else
           npx --yes wrangler@4 deploy
           umask 077
           jq -n --arg a "$PLAID_CLIENT_ID" --arg b "$PLAID_SECRET" --arg c "$FIREBASE_SERVICE_ACCOUNT" \
             '{PLAID_CLIENT_ID:$a, PLAID_SECRET:$b, FIREBASE_SERVICE_ACCOUNT:$c}' > "$RUNNER_TEMP/secrets.json"
           npx --yes wrangler@4 secret bulk "$RUNNER_TEMP/secrets.json"
           rm -f "$RUNNER_TEMP/secrets.json"
+          fi
           URL="https://family-hub-bank.$SUB.workers.dev"
           echo "url=$URL" >> "$GITHUB_OUTPUT"
           for i in 1 2 3 4 5 6; do curl -sf "$URL/" && break; sleep 10; done || echo "::warning::Worker not answering yet (new workers.dev addresses can take a few minutes)."
@@ -75,6 +79,8 @@ jobs:
     env:
       VERSION_CODE: ${{ github.run_number }}
       VITE_BANK_URL: ${{ needs.worker.outputs.url }}
+      # test branches log each full AI request to logcat (stays on the phone)
+      VITE_AI_DEBUG: ${{ github.ref != 'refs/heads/main' && '1' || '' }}
     steps:
       - uses: actions/checkout@v5
 
@@ -132,6 +138,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            # test build from a branch: a prerelease, so phones never offer it as an update (they read releases/latest)
+            gh release create "v${VERSION_CODE}" FamilyHub.apk --prerelease --target "$GITHUB_SHA" \
+              --title "Test build 1.0.${VERSION_CODE} (${GITHUB_REF_NAME})" --notes "Test build from branch ${GITHUB_REF_NAME}. Not an update."
+            exit 0
+          fi
           gh release create "v${VERSION_CODE}" FamilyHub.apk \
             --title "Family Hub 1.0.${VERSION_CODE}" \
             --notes "Install on Android: open this page on the phone, tap FamilyHub.apk, then Install. The app also tells you when a new version is ready." \

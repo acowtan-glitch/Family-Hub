@@ -1261,6 +1261,10 @@ async function runTool(name, input, log = []){
   }
   throw new Error('Unknown tool');
 }
+// AI request log, console (logcat) only: size, time, tools, errors. Test builds (VITE_AI_DEBUG) also dump the full request.
+const AI_DEBUG = import.meta.env.VITE_AI_DEBUG === '1';
+function aiLog(tag, o){ try { console.log(`[ai] ${tag} ${JSON.stringify(o)}`); } catch {} }
+function aiDump(body){ if (!AI_DEBUG) return; const s = JSON.stringify(body); for (let i = 0; i < s.length; i += 3000) console.log(`[ai-dump ${Math.floor(i/3000)}] ${s.slice(i, i+3000)}`); }
 // Runs one assistant turn: calls the model, runs any tool calls, repeats until it finishes.
 // With a Claude key the household's Claude account is used; otherwise the free Family Hub AI on your Cloudflare server.
 async function converse(system, messages, { tools = true, maxSteps = 8, log = [], max } = {}){
@@ -1287,9 +1291,13 @@ async function converse(system, messages, { tools = true, maxSteps = 8, log = []
   }
   if (!hubOn()) throw new Error('AI is off.');
   for (let step = 0; step < maxSteps; step++){
-    const j = await bankCall('/ai', { messages:[{ role:'system', content:system }, ...messages], ...(tools ? { tools:HUB_TOOLS } : {}), ...(max ? { max } : {}) });
+    const body = { messages:[{ role:'system', content:system }, ...messages], ...(tools ? { tools:HUB_TOOLS } : {}), ...(max ? { max } : {}) };
+    const chars = JSON.stringify(body).length, t0 = Date.now(); aiDump(body);
+    let j; try { j = await bankCall('/ai', body); } catch (e){ aiLog('error', { step, chars, ms:Date.now()-t0, error:String(e?.message||e).slice(0, 300) }); throw e; }
+    aiLog('call', { step, chars, estTokens:Math.round(chars/4), ms:Date.now()-t0, finish:j.finish, tools:(j.message?.tool_calls||[]).map(t => t.function?.name), left:j.left });
     aiLeft = j.left; const m = j.message || { role:'assistant', content:'' };
     messages.push(m);
+    if (AI_DEBUG) aiLog('reply', { text:String(m.content||'').slice(0, 2000) });
     if (!m.tool_calls?.length) return String(m.content||'').trim() || 'Done.';
     for (const tc of m.tool_calls){
       let args = {}, out;
