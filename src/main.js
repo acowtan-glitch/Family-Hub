@@ -259,7 +259,7 @@ function vPantry(){
   <div class="list">${L.map(i => `<div class="row"><button class="chk" data-act="bought" data-id="${esc(i.id)}" aria-label="Bought ${esc(i.name)}"></button><span class="main" data-act="edit" data-c="items" data-id="${esc(i.id)}" role="button" tabindex="0"><span class="t">${esc(i.name)}</span><span class="m">${+i.qty>0?'Have '+esc(i.qty)+' '+esc(i.unit||''):'None at home'}</span></span></div>`).join('') || '<div class="empty">The list is empty. Checking an item off adds it to the house.</div>'}</div>`;
   const groups = LOCS.map(l => [l, S.items.filter(i => (i.location||'Other')===l && (+i.qty>0 || +i.low>0)).sort((a,b) => String(a.name).localeCompare(b.name))]).filter(g => g[1].length);
   return head + `<div class="acts"><button class="btn sm" data-act="new" data-c="items">+ Item</button><button class="btn sm ghost" data-act="cook" ${noAI()?'disabled':''}>What can we cook?</button></div>
-  <div class="card" id="cookC" hidden><div class="ai" id="cookT"></div></div>
+  <div class="card" id="cookC" ${S.home.cookIdeas?.text?'':'hidden'}><div class="ai" id="cookT">${esc(S.home.cookIdeas?.text||'')}</div>${S.home.cookIdeas?.at?`<p class="muted" style="margin:6px 0 0;font-size:12px">Asked from ${esc(nm(S.home.cookIdeas.by))}’s phone, ${esc(ago(S.home.cookIdeas.at))}</p>`:''}</div>
   ${groups.map(([l,its]) => `<div class="day">${esc(l)}</div><div class="list">${its.map(i => { const lw = +i.low>0 && +i.qty<=+i.low, ex = i.expires && dayDiff(today(),i.expires)<=3; return `<div class="row"><span class="main" data-act="edit" data-c="items" data-id="${esc(i.id)}" role="button" tabindex="0"><span class="t">${esc(i.name)}</span><span class="m">${esc(i.unit||'')}${ex?' · best before '+esc(short(i.expires)):''}</span></span>${lw?'<span class="tag warn">Low</span>':''}<span class="step"><button data-act="qty" data-d="-1" data-id="${esc(i.id)}" aria-label="One less">−</button><b>${esc(i.qty)}</b><button data-act="qty" data-d="1" data-id="${esc(i.id)}" aria-label="One more">+</button></span></div>`; }).join('')}</div>`).join('') || '<div class="empty">Track what’s in the fridge and pantry. Set a restock level and the hub tells you when to buy more.</div>'}`;
 }
 function vPlan(){
@@ -1004,7 +1004,7 @@ document.addEventListener('click', e => {
     payedit:()=>{ payEdit = t.dataset.i === '' ? null : t.dataset.i; render(); },
     payrm:()=>{ const ps = pays().slice(); ps.splice(+t.dataset.i, 1); payEdit = null; saveHome({ pays:ps }); },
     fcacct:()=>{ if (goalAccts().has(t.dataset.v)) return; const n = t.dataset.v, skip = new Set(S.home.fcSkip||[]); skip.has(n) ? skip.delete(n) : skip.add(n); saveHome({ fcSkip:[...skip] }); }, mnext:()=>{ mOff = Math.min(0,mOff+1); render(); },
-    budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), order:()=>$('orderFile').click(), flyers:()=>checkFlyers(), orderview:()=>showOrder(t.dataset.id), restock:()=>restock(t.dataset.id), stmt:()=>$('stmtFile').click(), bank:()=>connectBank(), banksync:()=>bankSync(true), relink:()=>connectBank(id), unbank:()=>removeBank(id), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
+    budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), order:()=>$('orderFile').click(), flyers:()=>checkFlyers(), tidy:()=>tidyGroceries(), orderview:()=>showOrder(t.dataset.id), restock:()=>restock(t.dataset.id), stmt:()=>$('stmtFile').click(), bank:()=>connectBank(), banksync:()=>bankSync(true), relink:()=>connectBank(id), unbank:()=>removeBank(id), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
     family:()=>openFamily(), baby:()=>openBaby(),
     babydo:()=>{ const f = fam(); f.done = { ...f.done, [t.dataset.k]:!f.done[t.dataset.k] }; saveFam(f); openBaby(); },
     babyhere:()=>{ const f = fam(); f.kids = [...f.kids, { name:f.babyName || '', born:today() }]; f.due = today(); saveFam(f); closeSheet(); toast('Congratulations! 🎉 Check the “after she’s born” list'); },
@@ -1365,7 +1365,7 @@ async function getBrief(btn){
 }
 async function cook(btn){
   btn.disabled = true; const c = $('cookC'), el = $('cookT'); c.hidden = false; el.textContent = 'Looking in the fridge…';
-  try { el.textContent = await converse(RULES(), [{ role:'user', content:dataMsg('Suggest 3 realistic dinners we can make mostly from what is in the house (qty above 0), using what expires soonest first. For each: name, what we have, what we would need to buy (if anything), and roughly how long it takes. Plain text, compact.') }], { tools:false }); }
+  try { const text = await converse(RULES(), [{ role:'user', content:dataMsg('Suggest 3 realistic dinners we can make mostly from what is in the house (qty above 0), using what expires soonest first. For each: name, what we have, what we would need to buy (if anything), and roughly how long it takes. Plain text, compact.') }], { tools:false }); el.textContent = text; saveHome({ cookIdeas:{ text, at:Date.now(), by:me.uid } }); }
   catch (e){ el.textContent = aiErr(e); }
   btn.disabled = false;
 }
@@ -1449,7 +1449,7 @@ function vPrices(){
   return `<h2>Flyer deals this week ${F?.at?`<small>checked ${esc(ago(F.at))}</small>`:''}</h2>
   <div class="acts" style="margin-top:0"><input id="postalI" placeholder="Postal code" value="${esc(S.home.postal||'')}" autocomplete="postal-code" aria-label="Postal code for flyer deals" style="max-width:130px"><button class="btn sm" data-act="flyers" ${flyerBusy||!hubOn()?'disabled':''}>${flyerBusy?'Checking…':'Check flyers'}</button></div>
   ${F?.results?.length?`<div class="list">${flyerRows() || '<div class="card muted">No flyer prices found for your items this week.</div>'}</div>`:'<p class="muted" style="margin:4px">Checks this week\'s flyers near you for your list, restock items and what you buy most.</p>'}
-  <div class="acts"><button class="btn sm" data-act="order">Import order</button></div>
+  <div class="acts"><button class="btn sm" data-act="order">Import order</button>${S.products.length&&hubOn()?'<button class="btn sm ghost" data-act="tidy">Sort &amp; tidy with Gemma</button>':''}</div>
   <p class="muted" style="margin:6px 4px 10px">Walmart: open the order on walmart.ca, save the page (.mht or .html) and pick it here. Items and prices are read exactly from the page; Gemma sorts them into categories.</p>
   ${due.length?`<h2>Time to restock <small>from how often you buy</small></h2><div class="list">${due.map(({p}) => `<div class="row"><span class="main"><span class="t">${esc(pname(p))}</span><span class="m">every ~${p.every} days · last ${esc(short(p.lastDate))} · ${esc(fmt(p.lastPrice))}${p.unit&&p.unit!=='each'?esc(p.unit):''}</span></span><button class="btn sm ghost" data-act="restock" data-id="${esc(p.id)}">Add to list</button></div>`).join('')}</div>`:''}
   ${moves.length?`<h2>Price changes</h2><div class="list">${moves.map(([p,m]) => `<div class="row"><span class="main"><span class="t">${esc(pname(p))}</span><span class="m">${esc(fmt(m.from))} → ${esc(fmt(m.to))}${p.unit&&p.unit!=='each'?esc(p.unit):''}</span></span><b style="color:${m.to>m.from?'var(--warn)':'#2e9d6a'}">${m.to>m.from?'▲':'▼'} ${Math.abs(Math.round(m.pct*100))}%</b></div>`).join('')}</div>`:''}
@@ -1502,6 +1502,23 @@ async function saveOrder(o, addItems, logExpense){
   try { await putMany(writes); toast(`Saved ${o.items.length} items from ${o.store}`); } catch { toast('Could not save the order. Try again.'); return; }
   sortProducts(fresh);
 }
+// In the house items imported with the store's long name get the product's short name and a sensible place.
+function tidyWrites(ps){
+  const out = [];
+  for (const p of ps){
+    if (!p.cat) continue;
+    const raw = String(p.name).split(',')[0].slice(0, 60).toLowerCase(), it = S.items.find(i => String(i.name).toLowerCase() === raw); if (!it) continue;
+    const short = String(p.short||''), clash = short && S.items.some(i => i.id !== it.id && String(i.name).toLowerCase() === short.toLowerCase());
+    const name = short && !clash ? short : it.name, location = it.location && it.location !== 'Other' ? it.location : (CAT_LOC[p.cat] || 'Other');
+    if (name !== it.name || location !== it.location) out.push(['items', it.id, { ...it, name, location }]);
+  }
+  return out;
+}
+async function tidyGroceries(){
+  await sortProducts(S.products.filter(p => !p.cat).map(p => p.id));
+  const tw = tidyWrites(S.products); if (tw.length) await putMany(tw);
+  toast(tw.length ? `Tidied ${tw.length} items` : 'Everything is already tidy');
+}
 // Gemma (the free AI) gives new products a short everyday name and a category.
 async function sortProducts(keys){
   const ps = keys.map(k => S.products.find(p => p.id === k)).filter(Boolean).slice(0, 80);
@@ -1510,7 +1527,7 @@ async function sortProducts(keys){
     const j = await bankCall('/ai', { messages:[{ role:'user', content:`Give each grocery product a short everyday name (1-4 words, like "Bananas" or "Paper towels") and one category.\n${ps.map((p,i) => `${i}. ${p.name}`).join('\n')}` }], json:SORT_SCHEMA, max:3000 });
     const r = JSON.parse(j.message?.content || '{}'), writes = [];
     for (const x of r.items || []){ const p = ps[x.i]; if (!p || !GROCERY_CATS.includes(x.cat)) continue; const { id, ...b } = p; writes.push(['products', id, { ...b, short:String(x.short||'').slice(0,40), cat:x.cat }]); }
-    if (writes.length) await putMany(writes);
+    if (writes.length) await putMany([...writes, ...tidyWrites(writes.map(w => w[2]))]);
   } catch { /* names stay as printed on the order */ }
 }
 function showOrder(id){
