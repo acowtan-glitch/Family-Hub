@@ -1180,7 +1180,7 @@ const FIND = {
   recipes:{ d:null, c:'kid', t:['name','ingredients'], b:r => ({ name:r.name, mins:r.mins, kidFriendly:r.kid, ingredients:(r.ingredients||[]).slice(0, 15) }) }
 };
 const words = s => String(s||'').toLowerCase().split(/[^a-z0-9%$.]+/).filter(w => w.length > 1).map(w => w.replace(/(ies)$/, 'y').replace(/([^s])s$/, '$1'));
-function searchRecords({ collection, text, category, from, to, limit } = {}){
+function searchRecords({ collection, text, category, from, to, limit, sort } = {}){
   const F = FIND[collection]; if (!F) throw new Error(`collection must be one of ${Object.keys(FIND).join(', ')}`);
   // items: "shopping list" / "onList" in category or text means what is on the list
   const listOnly = collection==='items' && /list|onlist/i.test(`${category||''} ${text||''}`);
@@ -1194,7 +1194,9 @@ function searchRecords({ collection, text, category, from, to, limit } = {}){
     return true;
   });
   const asc = ['events','bills','tasks','debts'].includes(collection) && (!from || from >= today());
-  if (F.d) rows = rows.sort((a,b) => asc ? String(a[F.d]||'9').localeCompare(String(b[F.d]||'9')) : String(b[F.d]||'').localeCompare(String(a[F.d]||'')));
+  const amt = r => +(r.amount ?? r.balance ?? r.price ?? r.lastPrice ?? r.total ?? r.target ?? r.gross ?? 0) || 0;
+  if (sort==='largest' || sort==='smallest') rows = rows.sort((a,b) => sort==='largest' ? amt(b) - amt(a) : amt(a) - amt(b));
+  else if (F.d) rows = rows.sort((a,b) => (sort==='oldest' || (asc && sort!=='newest')) ? String(a[F.d]||'9').localeCompare(String(b[F.d]||'9')) : String(b[F.d]||'').localeCompare(String(a[F.d]||'')));
   const strip = o => Object.fromEntries(Object.entries(o).filter(([,v]) => v !== undefined && v !== '' && v !== null));
   return JSON.stringify({ collection, matches:rows.length, shown:Math.min(n, rows.length), ...(collection==='txns' ? { total:Math.round(rows.reduce((a,t) => a + (t.kind==='income' ? 0 : +t.amount||0), 0)*100)/100 } : {}), rows:rows.slice(0, n).map(r => strip(F.b(r))) });
 }
@@ -1296,7 +1298,7 @@ When family.babyDue is set, keep the new baby in mind (leave, Canada Child Benef
 Offer general guidance, not professional financial advice.`;
 const COLL_ENUM = ['txns','bills','items','events','tasks','debts','goals','gifts'];
 const TOOL_DEFS = [
-  { name:'search_records', description:'Look up anything stored in the app. collection: bills, txns (bank and cash transactions), items (pantry and shopping list), events (calendar), tasks (to-dos and chores), statements, banks (accounts and balances), debts, goals, gifts, paystubs, binder (family documents and contacts), orders (grocery orders), products (price book), recipes. Optional filters: text (words in the name or note), category (for products: Produce, Dairy & eggs...; for txns: spending category; for items: location; for events and tasks: who), from and to (YYYY-MM-DD on the main date). Returns the number of matches and the top rows.', parameters:{ type:'object', properties:{ collection:{ type:'string', enum:Object.keys(FIND) }, text:{ type:'string' }, category:{ type:'string' }, from:{ type:'string' }, to:{ type:'string' }, limit:{ type:'integer', description:'Rows to return, default 15, max 40' } }, required:['collection'] } },
+  { name:'search_records', description:'Look up anything stored in the app. collection: bills, txns (bank and cash transactions), items (pantry and shopping list), events (calendar), tasks (to-dos and chores), statements, banks (accounts and balances), debts, goals, gifts, paystubs, binder (family documents and contacts), orders (grocery orders), products (price book), recipes. Optional filters: text (words in the name or note), category (for products: Produce, Dairy & eggs...; for txns: spending category; for items: location; for events and tasks: who), from and to (YYYY-MM-DD on the main date). Returns the number of matches and the top rows.', parameters:{ type:'object', properties:{ collection:{ type:'string', enum:Object.keys(FIND) }, text:{ type:'string' }, category:{ type:'string' }, from:{ type:'string' }, to:{ type:'string' }, limit:{ type:'integer', description:'Rows to return, default 15, max 40' }, sort:{ type:'string', enum:['newest','oldest','largest','smallest'], description:'largest/smallest by amount (use for biggest, most expensive, cheapest); default by date' } }, required:['collection'] } },
   { name:'order_items', description:'Every line of one grocery order, nothing filtered: name, category, quantity, weight for items sold by weight (like bananas), price and what was paid, plus line counts per category and the order total. Use for any question about what was bought in an order.', parameters:{ type:'object', properties:{ order:{ type:'string', description:'"last" (default), an order date YYYY-MM-DD, or a store name' } } } },
   { name:'price_changes', description:'Grocery products whose price went up or down between imported orders (newest first), with old and new price.', parameters:{ type:'object', properties:{} } },
   { name:'spending_summary', description:'Money totals for a date range: spent, income, and spending by category (default: this month so far). Use for budget and "how much did we spend" questions; use find_transactions only when they ask for the individual transactions.', parameters:{ type:'object', properties:{ from:{ type:'string' }, to:{ type:'string' }, category:{ type:'string' } } } },
