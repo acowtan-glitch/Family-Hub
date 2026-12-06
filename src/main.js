@@ -4,6 +4,7 @@ import { getAuth, connectAuthEmulator, onAuthStateChanged, createUserWithEmailAn
 import { initializeFirestore, connectFirestoreEmulator, persistentLocalCache, persistentSingleTabManager, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, onSnapshot, query, orderBy, limit, arrayUnion, writeBatch } from 'firebase/firestore';
 import Anthropic from '@anthropic-ai/sdk';
 import { readOrderFile, productKey, mergeProduct, priceMove, restockDue, GROCERY_CATS, CAT_LOC, SORT_SCHEMA, ORDER_SCHEMA } from './orders.js';
+import { classify, learnKey, sameKind, unitPrice } from './grocery.js';
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { PushNotifications } from '@capacitor/push-notifications';
@@ -1004,7 +1005,7 @@ document.addEventListener('click', e => {
     payedit:()=>{ payEdit = t.dataset.i === '' ? null : t.dataset.i; render(); },
     payrm:()=>{ const ps = pays().slice(); ps.splice(+t.dataset.i, 1); payEdit = null; saveHome({ pays:ps }); },
     fcacct:()=>{ if (goalAccts().has(t.dataset.v)) return; const n = t.dataset.v, skip = new Set(S.home.fcSkip||[]); skip.has(n) ? skip.delete(n) : skip.add(n); saveHome({ fcSkip:[...skip] }); }, mnext:()=>{ mOff = Math.min(0,mOff+1); render(); },
-    budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), order:()=>$('orderFile').click(), flyers:()=>checkFlyers(), tidy:()=>tidyGroceries(), orderview:()=>showOrder(t.dataset.id), restock:()=>restock(t.dataset.id), stmt:()=>$('stmtFile').click(), bank:()=>connectBank(), banksync:()=>bankSync(true), relink:()=>connectBank(id), unbank:()=>removeBank(id), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
+    budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), order:()=>$('orderFile').click(), flyers:()=>checkFlyers(), tidy:()=>tidyGroceries(), fixprod:()=>fixProduct(t.dataset.id), orderview:()=>showOrder(t.dataset.id), restock:()=>restock(t.dataset.id), stmt:()=>$('stmtFile').click(), bank:()=>connectBank(), banksync:()=>bankSync(true), relink:()=>connectBank(id), unbank:()=>removeBank(id), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
     family:()=>openFamily(), baby:()=>openBaby(),
     babydo:()=>{ const f = fam(); f.done = { ...f.done, [t.dataset.k]:!f.done[t.dataset.k] }; saveFam(f); openBaby(); },
     babyhere:()=>{ const f = fam(); f.kids = [...f.kids, { name:f.babyName || '', born:today() }]; f.due = today(); saveFam(f); closeSheet(); toast('Congratulations! 🎉 Check the “after she’s born” list'); },
@@ -1144,6 +1145,7 @@ When family.babyDue is set, keep the new baby in mind (leave, Canada Child Benef
 Offer general guidance, not professional financial advice.`;
 const COLL_ENUM = ['txns','bills','items','events','tasks','debts','goals','gifts'];
 const TOOL_DEFS = [
+  { name:'price_check', description:'What the family last paid for grocery items (price book) and the best deal in this week's flyer check. Use for price, deal and budget questions about groceries.', parameters:{ type:'object', properties:{ items:{ type:'array', items:{ type:'string' } } }, required:['items'] } },
   { name:'add_record', description:'Create a new record. Put the fields in data, using the field names listed for that collection.', parameters:{ type:'object', properties:{ collection:{ type:'string', enum:COLL_ENUM }, data:{ type:'object', description:'Field values for the new record.' } }, required:['collection','data'] } },
   { name:'update_record', description:'Change fields on an existing record, found by its id.', parameters:{ type:'object', properties:{ collection:{ type:'string', enum:COLL_ENUM }, id:{ type:'string' }, data:{ type:'object', description:'Only the fields to change.' } }, required:['collection','id','data'] } },
   { name:'delete_record', description:'Delete a record by id. Only when the user asked for it or clearly confirmed.', parameters:{ type:'object', properties:{ collection:{ type:'string', enum:COLL_ENUM }, id:{ type:'string' } }, required:['collection','id'] } },
@@ -1240,6 +1242,14 @@ async function runTool(name, input, log = []){
   if (name==='forget'){
     const mem = [...(S.home.memory||[])], i = (+inp.number||0) - 1; if (!mem[i]) throw new Error('No memory with that number.');
     const before = [...mem], gone = mem.splice(i, 1)[0]; saveHome({ memory:mem }); log.push({ label:`Forgot: ${gone}`, undo:() => saveHome({ memory:before }) }); return 'Removed.';
+  }
+  if (name==='price_check'){
+    const F = S.home.flyers?.results || [];
+    return (Array.isArray(inp.items) ? inp.items : []).slice(0, 15).map(q => {
+      const k = String(q).toLowerCase(), p = S.products.find(x => pname(x).toLowerCase().includes(k) || String(x.name).toLowerCase().includes(k));
+      const f = F.find(r => r.q.includes(k) || k.includes(r.q)), d = f?.deals?.find(x => sameKind(f.q, x.name));
+      return `${q}: ${p ? `last paid ${fmt(p.lastPrice)}${p.unit&&p.unit!=='each'?p.unit:''} at ${p.store} on ${p.lastDate} (bought ${p.count}x)` : 'not in the price book'}; ${d ? `flyer: ${fmt(d.price)}${d.unit?'/'+d.unit:''} at ${d.store}${d.until?' until '+d.until:''}` : 'no flyer deal found (run Check flyers)'}`;
+    }).join('\n') || 'No items given.';
   }
   if (name==='read_web_page'){
     if (!hubOn()) throw new Error('Web reading needs the hub server.');
@@ -1417,7 +1427,7 @@ async function checkFlyers(){
 function flyerRows(){
   const F = S.home.flyers, base = S.home.baselines || {};
   return (F?.results || []).filter(r => r.deals?.length).map(r => {
-    const d = r.deals[0], p = S.products.find(x => pname(x).toLowerCase() === r.q), b = base[r.q];
+    const d = r.deals.find(x => sameKind(r.q, x.name)) || r.deals[0], p = S.products.find(x => pname(x).toLowerCase() === r.q), b = base[r.q];
     const kg = lbKg(d.price, d.unit), notes = [];
     if (p){ const mine = p.unit && p.unit !== 'each' ? lbKg(p.lastPrice, p.unit.replace('/', '')) : null; const cmp = mine && kg ? [kg, mine] : (!mine && !kg ? [d.price, p.lastPrice] : null);
       if (cmp) notes.push(cmp[0] < cmp[1] ? `<b style="color:#2e9d6a">below the ${esc(fmt(p.lastPrice))} you paid</b>` : `you paid ${esc(fmt(p.lastPrice))}`); }
@@ -1468,7 +1478,7 @@ function vPrices(){
   ${moves.length?`<h2>Price changes</h2><div class="list">${moves.map(([p,m]) => `<div class="row"><span class="main"><span class="t">${esc(pname(p))}</span><span class="m">${esc(fmt(m.from))} → ${esc(fmt(m.to))}${p.unit&&p.unit!=='each'?esc(p.unit):''}</span></span><b style="color:${m.to>m.from?'var(--warn)':'#2e9d6a'}">${m.to>m.from?'▲':'▼'} ${Math.abs(Math.round(m.pct*100))}%</b></div>`).join('')}</div>`:''}
   <h2>Orders <small>${O.length}</small></h2>
   <div class="list">${O.map(o => `<div class="row" data-act="orderview" data-id="${esc(o.id)}" role="button"><span class="main"><span class="t">${esc(o.store||'Order')} · ${esc(short(o.date))}</span><span class="m">${(o.items||[]).length} items${o.savings?` · saved ${esc(fmt(o.savings))}`:''}</span></span><b>${esc(fmt(o.total))}</b></div>`).join('') || '<div class="card muted">No orders yet. Import a saved Walmart order page above.</div>'}</div>
-  ${P.length?`<h2>Price book <small>${P.length} products</small></h2><div class="list">${[...P].sort((a,b) => String(b.lastDate).localeCompare(String(a.lastDate))).slice(0,40).map(p => `<div class="row"><span class="main"><span class="t">${esc(pname(p))}</span><span class="m">${esc(p.cat||'')}${p.cat?' · ':''}bought ${p.count}× · last ${esc(short(p.lastDate))}</span></span><b>${esc(fmt(p.lastPrice))}${per(p.unit)}</b></div>`).join('')}</div>`:''}`;
+  ${P.length?`<h2>Price book <small>${P.length} products</small></h2><div class="list">${[...P].sort((a,b) => String(b.lastDate).localeCompare(String(a.lastDate))).slice(0,40).map(p => `<div class="row" data-act="fixprod" data-id="${esc(p.id)}" role="button"><span class="main"><span class="t">${esc(pname(p))}</span><span class="m">${esc(p.cat||'')}${p.cat?' · ':''}bought ${p.count}× · last ${esc(short(p.lastDate))}</span></span><b>${esc(fmt(p.lastPrice))}${per(p.unit)}</b></div>`).join('')}</div>`:''}`;
 }
 async function onOrderFile(e){
   const file = e.target.files[0]; e.target.value = ''; if (!file) return;
@@ -1512,7 +1522,8 @@ async function onOrderFile(e){
 async function saveOrder(o, addItems, logExpense){
   const { id, text, ...order } = o, writes = [['orders', id, { ...order, importedAt:Date.now() }]], fresh = [], merged = new Map();
   for (const it of o.items){ const k = productKey(o.store, it.name); merged.set(k, mergeProduct(merged.get(k) || S.products.find(p => p.id === k), it, o)); }
-  for (const [k, p] of merged){ writes.push(['products', k, p]); if (!p.cat) fresh.push(k); }
+  for (const [k, p] of merged){ if (!p.cat){ const c = classify(p.name, S.home.learned); if (c){ p.cat = c.cat; if (c.short) p.short = c.short; } }
+    writes.push(['products', k, p]); if (!p.short) fresh.push(k); }
   if (addItems) for (const it of o.items){
     const name = String(it.name).split(',')[0].slice(0, 60), ex = S.items.find(x => String(x.name).toLowerCase() === name.toLowerCase());
     const cat = merged.get(productKey(o.store, it.name))?.cat;
@@ -1534,6 +1545,25 @@ function tidyWrites(ps){
   }
   return out;
 }
+// A correction teaches both phones: the product, a learned rule for similar names, and Gemma's examples.
+function fixProduct(id){
+  const p = S.products.find(x => x.id === id); if (!p) return;
+  const st = S.home.learnStats || { fixed:0 };
+  const up = unitPrice(p.history?.at(-1)?.t || p.lastPrice, p.name);
+  openSheet(`<h3>${esc(p.name)}</h3><p class="muted" style="margin-top:0">Last ${esc(fmt(p.lastPrice))}${p.unit&&p.unit!=='each'?esc(p.unit):''}${up?` · ${esc(fmt(up.per))}/${esc(up.unit)}`:''} · bought ${p.count}×</p>
+    <label class="f"><span>Short name</span><input id="fpS" value="${esc(p.short||'')}" maxlength="40"></label>
+    <label class="f"><span>Category</span><select id="fpC">${GROCERY_CATS.map(c => `<option${c===p.cat?' selected':''}>${esc(c)}</option>`).join('')}</select></label>
+    <p class="muted" style="font-size:12px">Similar products get this too, on both phones. ${st.fixed||0} corrections so far.</p>
+    <div class="acts"><button class="btn" id="fpGo">Save</button><button class="btn ghost" id="oNo">Cancel</button></div>`);
+  $('oNo').onclick = closeSheet;
+  $('fpGo').onclick = async () => {
+    const short = $('fpS').value.trim().slice(0, 40), cat = $('fpC').value; closeSheet();
+    const { id:_, ...b } = p, np = { ...b, short, cat };
+    await putMany([['products', id, np], ...tidyWrites([np])]);
+    await saveHome({ learned:{ ...(S.home.learned||{}), [learnKey(p.name)]:{ cat, short } }, learnStats:{ fixed:(st.fixed||0) + 1 } });
+    toast('Saved. Similar products will follow this.');
+  };
+}
 async function tidyGroceries(){
   await sortProducts(S.products.filter(p => !p.cat).map(p => p.id));
   const tw = tidyWrites(S.products); if (tw.length) await putMany(tw);
@@ -1544,7 +1574,7 @@ async function sortProducts(keys){
   const ps = keys.map(k => S.products.find(p => p.id === k)).filter(Boolean).slice(0, 80);
   if (!ps.length || noAI() || !hubOn()) return;
   try {
-    const j = await bankCall('/ai', { messages:[{ role:'user', content:`Give each grocery product a short everyday name (1-4 words, like "Bananas" or "Paper towels") and one category.\n${ps.map((p,i) => `${i}. ${p.name}`).join('\n')}` }], json:SORT_SCHEMA, max:3000 });
+    const j = await bankCall('/ai', { messages:[{ role:'user', content:`Give each grocery product a short everyday name (1-4 words, like "Bananas" or "Paper towels") and one category.${Object.entries(S.home.learned||{}).slice(-15).map(([k,v]) => `\nThis family files "${k}" as ${v.short?`"${v.short}", `:''}${v.cat}.`).join('')}\n${ps.map((p,i) => `${i}. ${p.name}`).join('\n')}` }], json:SORT_SCHEMA, max:3000 });
     const r = JSON.parse(j.message?.content || '{}'), writes = [];
     for (const x of r.items || []){ const p = ps[x.i]; if (!p || !GROCERY_CATS.includes(x.cat)) continue; const { id, ...b } = p; writes.push(['products', id, { ...b, short:String(x.short||'').slice(0,40), cat:x.cat }]); }
     if (writes.length) await putMany([...writes, ...tidyWrites(writes.map(w => w[2]))]);
