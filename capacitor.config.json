@@ -2,7 +2,6 @@
   "appId": "com.familyhub.app",
   "appName": "Family Hub",
   "webDir": "dist",
-  "loggingBehavior": "production",
   "android": { "allowMixedContent": false },
   "plugins": {
     "LocalNotifications": { "smallIcon": "ic_stat_hub", "iconColor": "#ff6b4a" }

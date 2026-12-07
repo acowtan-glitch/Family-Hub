@@ -15,8 +15,8 @@ const FIRST_TOKEN_MS = 8000, TOTAL_MS = 45000;
 // Free limits from each provider's docs (Dec 2026). OpenRouter's 50 requests/day are shared by all its free models.
 // (Nemotron 3 Ultra was dropped: OpenRouter only serves it free to accounts that allow training on prompts.)
 export const PROVIDERS = [
-  { id:'groq_oss', label:'Groq · GPT-OSS 120B', kind:'openai', url:'https://api.groq.com/openai/v1/chat/completions', model:'openai/gpt-oss-120b', key:'GROQ_API_KEY', rpd:1000, tpd:200000, tpm:8000, extra:think => ({ reasoning_effort: think ? 'medium' : 'low' }), json:true },
   { id:'groq_qwen', label:'Groq · Qwen 3.8 27B', kind:'openai', url:'https://api.groq.com/openai/v1/chat/completions', model:'qwen/qwen3.8-27b', key:'GROQ_API_KEY', rpd:1000, tpd:200000, tpm:8000 },
+  { id:'groq_oss', label:'Groq · GPT-OSS 120B', kind:'openai', url:'https://api.groq.com/openai/v1/chat/completions', model:'openai/gpt-oss-120b', key:'GROQ_API_KEY', rpd:1000, tpd:200000, tpm:8000, extra:think => ({ reasoning_effort: think ? 'medium' : 'low' }), json:true },
   { id:'cf_gemma', label:'Cloudflare · Gemma 4 26B', kind:'cf', json:true },
   { id:'or_gemma', label:'OpenRouter · Gemma 4 31B', kind:'openai', url:'https://openrouter.ai/api/v1/chat/completions', model:'google/gemma-4-31b-it:free', key:'OPENROUTER_API_KEY', pool:'openrouter', rpd:50, extra:() => ({ provider:{ data_collection:'deny' } }) },
 ];

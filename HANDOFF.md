@@ -11,8 +11,8 @@ Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\L
   one arguments string; now split/sanitised), biggest bill, offline hang, question cut off by closing the app.
 - To check by the user after the free AI quota resets (7pm): banana questions, add eggs (no "I've added" before
   Confirm), a non-existent bill ("can't find" instead of Confirm). Delete the to-do "Sync test from Claude (delete me)".
-- **Branch `ai/provider-chain` (not merged; keys are in, providers tested, waiting for `/code-review ultra`; revert
-  `loggingBehavior` in capacitor.config.json before merging):** free multi-provider AI chain, see §10. Test builds talk to the test Worker `family-hub-bank-test`.
+- **Branch `ai/provider-chain` (final, not merged; keys are in, providers tested, waiting for `/code-review ultra`;
+  test logging already off):** free multi-provider AI chain, see §10. Test builds talk to the test Worker `family-hub-bank-test`.
 - Confirm on a chat change needs internet (it is claimed in a Firestore transaction so it runs once on both phones).
 
 ## 2. Stack
@@ -132,7 +132,7 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
 | Live sync: new to-do | server confirms | `[sync] server confirmed write tasks` | yes (S25: user checks) |
 
 ## 10. Free AI provider chain (branch ai/provider-chain)
-- `worker/src/ai.js` `PROVIDERS`, tried in order: Groq gpt-oss-120b -> Groq qwen3.8-27b -> Cloudflare Gemma 4 26B ->
+- `worker/src/ai.js` `PROVIDERS`, tried in order: Groq qwen3.8-27b (best answers) -> Groq gpt-oss-120b -> Cloudflare Gemma 4 26B ->
   OpenRouter gemma-4-31b-it:free (`provider.data_collection: deny`). Nemotron 3 Ultra was dropped: OpenRouter serves it
   free only to accounts that allow training on prompts (404 "No endpoints found matching your data policy"). All OpenAI format,
   so tools, snapshot, rules and Confirm work the same everywhere. Groq/OpenRouter are streamed: no first token in 8 s = next.
