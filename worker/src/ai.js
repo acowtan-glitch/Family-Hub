@@ -17,7 +17,7 @@ const FIRST_TOKEN_MS = 8000, TOTAL_MS = 45000;
 export const PROVIDERS = [
   { id:'groq_qwen', label:'Groq · Qwen 3.8 27B', kind:'openai', url:'https://api.groq.com/openai/v1/chat/completions', model:'qwen/qwen3.8-27b', key:'GROQ_API_KEY', rpd:1000, tpd:200000, tpm:8000 },
   { id:'groq_oss', label:'Groq · GPT-OSS 120B', kind:'openai', url:'https://api.groq.com/openai/v1/chat/completions', model:'openai/gpt-oss-120b', key:'GROQ_API_KEY', rpd:1000, tpd:200000, tpm:8000, extra:think => ({ reasoning_effort: think ? 'medium' : 'low' }), json:true },
-  { id:'cf_gemma', label:'Cloudflare · Gemma 4 26B', kind:'cf', json:true },
+  { id:'cf_gemma', label:'Cloudflare · Gemma 4 26B', kind:'cf', json:true, vision:true },
   { id:'or_gemma', label:'OpenRouter · Gemma 4 31B', kind:'openai', url:'https://openrouter.ai/api/v1/chat/completions', model:'google/gemma-4-31b-it:free', key:'OPENROUTER_API_KEY', pool:'openrouter', rpd:50, extra:() => ({ provider:{ data_collection:'deny' } }) },
 ];
 const P = Object.fromEntries(PROVIDERS.map(p => [p.id, p]));
@@ -44,21 +44,23 @@ async function saveState(env, fs, patch){ await fs.commit(env, [fs.mergeW(env, '
 
 class ProviderError extends Error {
   // kind: limit (rate limit / quota: skip until `until`), down (outage, timeout), bad (malformed reply: just try the next one)
-  constructor(kind, msg, until){ super(msg); this.kind = kind; this.until = until; }
+  // local: the stop only applies to this call (a caller's own cap, a test switch), so it is not saved for everyone
+  constructor(kind, msg, until, local = false){ super(msg); this.kind = kind; this.until = until; this.local = local; }
 }
 const secs = v => { if (v == null || v === '') return null; const m = String(v).match(/^(?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?$/); if (m && (m[1]||m[2]||m[3])) return (+(m[1]||0))*3600 + (+(m[2]||0))*60 + (+(m[3]||0)); return isFinite(+v) ? +v : null; };
 
 // ---------- OpenAI-compatible providers (Groq, OpenRouter), streamed so a slow start can be cut at 8 s ----------
 async function callOpenAI(env, p, { messages, tools, json, think, max }){
-  const body = { model:p.model, messages, max_tokens:max, temperature:0.3, stream:true, ...(p.extra ? p.extra(think) : {}) };
+  const stream = !json; // Groq's structured outputs don't support streaming
+  const body = { model:p.model, messages, max_tokens:max, temperature:0.3, stream, ...(p.extra ? p.extra(think) : {}) };
   if (tools?.length){ body.tools = tools; body.tool_choice = 'auto'; }
   if (json) body.response_format = { type:'json_schema', json_schema:{ name:'out', schema:json, strict:true } };
-  const ctl = new AbortController(); let first = false;
+  const ctl = new AbortController(); let first = !stream; // not streamed (JSON): only the total time limit applies
   const t1 = setTimeout(() => { if (!first) ctl.abort('first'); }, FIRST_TOKEN_MS), t2 = setTimeout(() => ctl.abort('total'), TOTAL_MS);
   try {
     let r;
     try { r = await fetch(p.url, { method:'POST', signal:ctl.signal, headers:{ 'content-type':'application/json', authorization:`Bearer ${env[p.key]}`, ...(p.pool === 'openrouter' ? { 'X-Title':'Family Hub' } : {}) }, body:JSON.stringify(body) }); }
-    catch (e){ throw new ProviderError('down', ctl.signal.aborted ? `no answer within ${FIRST_TOKEN_MS/1000} s` : String(e?.message || e).slice(0, 120)); }
+    catch (e){ throw new ProviderError('down', ctl.signal.aborted ? `no answer within ${FIRST_TOKEN_MS/1000} s` : String(e?.message || e).slice(0, 120), Date.now() + 60000); }
     if (!r.ok){
       const txt = (await r.text().catch(() => '')).slice(0, 400);
       if (r.status === 429){
@@ -69,14 +71,19 @@ async function callOpenAI(env, p, { messages, tools, json, think, max }){
       }
       if (r.status === 402 || r.status === 401 || r.status === 403) throw new ProviderError('limit', `${r.status}: ${txt.slice(0, 160)}`, Date.now() + 3600e3);
       if (r.status === 404) throw new ProviderError('limit', `not available: ${txt.slice(0, 160)}`, Date.now() + 6 * 3600e3); // e.g. no free endpoint meets "no data collection"
-      if (r.status === 413) throw new ProviderError('limit', `request too large for the per-minute limit`, Date.now() + 60000);
+      if (r.status === 413) throw new ProviderError('bad', 'request too large for this provider'); // this request only
       if (r.status >= 500) throw new ProviderError('down', `${r.status}: ${txt.slice(0, 160)}`, Date.now() + 120000);
       throw new ProviderError('bad', `${r.status}: ${txt.slice(0, 200)}`); // e.g. Groq "tool_use_failed"
+    }
+    if (!stream){
+      const j = await r.json().catch(() => null); first = true;
+      const m = j?.choices?.[0]?.message; if (!m) throw new ProviderError('bad', 'no message in the reply');
+      return { message:{ role:'assistant', content:m.content || '', ...(m.tool_calls?.length ? { tool_calls:m.tool_calls } : {}) }, finish:j.choices[0].finish_reason, usage:j.usage };
     }
     // read the stream: text deltas and tool_call deltas (by index), usage at the end
     const reader = r.body.getReader(), dec = new TextDecoder(); let buf = '', content = '', finish = null, usage = null; const calls = [];
     for (;;){
-      let chunk; try { chunk = await reader.read(); } catch (e){ throw new ProviderError('down', ctl.signal.reason === 'first' ? `no answer within ${FIRST_TOKEN_MS/1000} s` : 'stream cut off'); }
+      let chunk; try { chunk = await reader.read(); } catch (e){ throw new ProviderError('down', ctl.signal.reason === 'first' ? `no answer within ${FIRST_TOKEN_MS/1000} s` : 'stream cut off', Date.now() + 60000); }
       if (chunk.done) break;
       buf += dec.decode(chunk.value, { stream:true });
       let i; while ((i = buf.indexOf('\n')) >= 0){
@@ -102,7 +109,7 @@ async function callOpenAI(env, p, { messages, tools, json, think, max }){
 // ---------- Cloudflare Workers AI ----------
 async function callCF(env, fs, { messages, tools, json, think, max, cap }){
   const used = await usedToday(env, fs.getDoc);
-  if (used >= cap) throw new ProviderError('limit', 'daily allowance used', nextUtcMidnight());
+  if (used >= cap) throw new ProviderError('limit', 'daily allowance used', nextUtcMidnight(), cap < DAILY); // the review keeps the last 1,000
   const input = { messages, max_completion_tokens: max, temperature: 0.3, chat_template_kwargs: { enable_thinking: !!think } };
   if (tools?.length) input.tools = tools;
   if (json) input.response_format = { type:'json_schema', json_schema:{ name:'out', schema:json, strict:true } };
@@ -140,19 +147,21 @@ export const RECEIPT_SCHEMA = { type:'object', additionalProperties:false, requi
 // `fail` (testing) = provider ids to treat as rate-limited for this call, to check failover.
 export async function run(env, fs, { messages, tools, json, think = false, max = 1500, cap = CHAT_CAP, force, fail = [] }){
   const state = await getState(env, fs), until = state.until || {}, now = Date.now(), tried = [];
-  let chain = PROVIDERS.filter(p => has(env, p) && (!json || p.json));
+  const image = messages.some(m => Array.isArray(m.content) && m.content.some(c => c?.type === 'image_url'));
+  let chain = PROVIDERS.filter(p => has(env, p) && (!json || p.json) && (!image || p.vision));
   if (force) chain = chain.filter(p => p.id === force);
   if (!chain.length) chain = PROVIDERS.filter(p => p.kind === 'cf');
-  const patch = {}; let rest = Infinity;
+  const patch = {}; let rest = Infinity, lastBad = null;
   for (const p of chain){
     const u = +until[poolOf(p)] || 0;
     if (u > now && !force){ rest = Math.min(rest, u); tried.push(`${p.id}: resting`); continue; }
     const t0 = Date.now();
     try {
-      if (fail.includes(p.id)) throw new ProviderError('limit', 'simulated quota error (test)', Date.now() + 60000);
+      if (fail.includes(p.id)) throw new ProviderError('limit', 'simulated quota error (test)', Date.now() + 60000, true);
       const r = p.kind === 'cf' ? await callCF(env, fs, { messages, tools, json, think, max, cap }) : await callOpenAI(env, p, { messages, tools, json, think, max });
-      const bad = malformed(r.message, tools); if (bad) throw new ProviderError('bad', bad);
-      if (!r.message.content && !r.message.tool_calls?.length) throw new ProviderError('bad', 'empty reply');
+      // a malformed reply goes to the next provider, but is kept: if none does better, the app repairs it as before
+      const bad = malformed(r.message, tools) || (!r.message.content && !r.message.tool_calls?.length ? 'empty reply' : '');
+      if (bad){ lastBad ||= { r, p, ms:Date.now() - t0 }; throw new ProviderError('bad', bad); }
       const ms = Date.now() - t0, tokens = (r.usage?.prompt_tokens || 0) + (r.usage?.completion_tokens || 0) || JSON.stringify(messages).length / 4;
       await addUsage(env, fs, p.id, tokens, r.neurons).catch(() => {});
       const recent = [{ at:Date.now(), p:p.id, ms, tokens:Math.round(tokens), skipped:tried.length }, ...(state.recent || [])].slice(0, 15);
@@ -163,13 +172,22 @@ export async function run(env, fs, { messages, tools, json, think = false, max =
     } catch (e){
       if (!(e instanceof ProviderError)) e = new ProviderError('down', String(e?.message || e).slice(0, 160), Date.now() + 120000);
       tried.push(`${p.id}: ${e.kind} ${e.message}`.slice(0, 400));
-      if (e.until){ (patch.until ||= {})[poolOf(p)] = e.until; (patch.why ||= { ...(state.why || {}) })[poolOf(p)] = `${e.kind}: ${e.message}`.slice(0, 160); rest = Math.min(rest, e.until); }
+      if (e.until){ rest = Math.min(rest, e.until);
+        if (!e.local){ (patch.until ||= {})[poolOf(p)] = e.until; (patch.why ||= { ...(state.why || {}) })[poolOf(p)] = `${e.kind}: ${e.message}`.slice(0, 160); } }
     }
   }
   await saveState(env, fs, { until:{ ...until, ...(patch.until || {}) }, ...(patch.why ? { why:patch.why } : {}) });
+  if (lastBad){ // nobody did better: hand back the imperfect reply (the app splits glued calls and answers bad ones)
+    const { r, p, ms } = lastBad, tokens = (r.usage?.prompt_tokens || 0) + (r.usage?.completion_tokens || 0) || JSON.stringify(messages).length / 4;
+    await addUsage(env, fs, p.id, tokens, r.neurons).catch(() => {});
+    return { message:r.message, finish:r.finish, provider:p.id, label:p.label, ms, failover:tried, left:0 };
+  }
   console.log('ai all failed', JSON.stringify(tried));
   const allLimited = tried.every(t => /resting|: limit/.test(t));
-  const e = new Error(allLimited && isFinite(rest) ? 'AI_RESTING' : 'The AI is not responding right now. Try again in a minute.');
+  // readable for every caller (receipts, order import...); Ask AI shows the time in the phone's own time zone from `until`
+  const at = isFinite(rest) ? new Date(rest).toLocaleTimeString('en-CA', { timeZone:'America/Toronto', hour:'numeric', minute:'2-digit' }) : '';
+  const e = new Error(!allLimited || !isFinite(rest) ? 'The AI is not responding right now. Try again in a minute.'
+    : rest - Date.now() < 15 * 60e3 ? `The free AI allowance is busy for a moment. Try again at ${at}.` : `The free AI allowance for today is used up on every service. It comes back at ${at}.`);
   e.status = allLimited ? 429 : 502; e.code = allLimited ? 'AI_RESTING' : 'AI_DOWN'; e.until = isFinite(rest) ? rest : null; e.tried = tried;
   throw e;
 }

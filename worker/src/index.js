@@ -281,6 +281,8 @@ async function handle(req, env, ctx){
   }
 
   const hid = String(body.hid||''), uid = await member(env, req, hid);
+  // The test copy (ai/** branches) shares the live Plaid and Firestore: it must never point a bank's webhook at itself.
+  if (env.TEST_WORKER && ['/link-token', '/exchange', '/relinked', '/remove'].includes(path)) throw new Fail('Bank linking is off in test builds. Use the released app.', 403);
   if (path === '/link-token'){
     let access_token;
     if (body.item){ const it = await getDoc(env, `plaidItems/${body.item}`); if (!it || it.hid !== hid) throw new Fail('Bank not found', 404); access_token = it.access_token; }

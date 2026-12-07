@@ -29,6 +29,7 @@ triggers = { crons = [] }
 binding = "AI"
 
 [env.test.vars]
+TEST_WORKER = "1"
 FIREBASE_PROJECT = "family-hub-ec46c"
 FIREBASE_API_KEY = "AIzaSyDZ__P0OPvBgiM8X7kZwP8xC7xKSMRbpHM"
 PLAID_ENV = "production"

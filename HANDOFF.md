@@ -137,7 +137,11 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   free only to accounts that allow training on prompts (404 "No endpoints found matching your data policy"). All OpenAI format,
   so tools, snapshot, rules and Confirm work the same everywhere. Groq/OpenRouter are streamed: no first token in 8 s = next.
 - Failover on 429/quota (rests until the provider's retry-after / reset header, else 00:00 UTC), 401/402/403 (1 h), 404
-  (6 h), 413 too large (1 min), 5xx/timeout (2 min), malformed tool call or empty reply (next provider, no rest). State in
+  (6 h), 5xx (2 min), stall/no first token in 8 s/cut stream (1 min); 413 too large and malformed tool call or empty reply:
+  next provider, no rest (if no provider does better, the malformed reply is returned and the app repairs it). Stops that
+  only apply to one caller (Cloudflare chat cap 9,000 of 10,000 neurons, test `/fail`) are not saved for everyone.
+  JSON-schema calls are not streamed (Groq structured outputs can't stream); photo calls only go to Cloudflare (vision).
+  The test Worker (`TEST_WORKER=1`) refuses bank link/relink/remove so a bank's Plaid webhook can't point at it. State in
   Firestore `aiChain/state` (until, why, recent answers); usage per UTC day in `aiUsage/{day}` (`calls_<id>`, `tokens_<id>`).
   All resting -> `AI_RESTING` + time -> app shows "AI is resting until HH:MM". JSON-schema calls use Groq gpt-oss or Cloudflare.
 - Keys (Worker secrets, from GitHub Actions secrets via `secret bulk`; empty = provider skipped): `GROQ_API_KEY`,
