@@ -5,7 +5,7 @@ import { initializeFirestore, connectFirestoreEmulator, persistentLocalCache, pe
 import Anthropic from '@anthropic-ai/sdk';
 import { readOrderFile, productKey, mergeProduct, priceMove, restockDue, GROCERY_CATS, CAT_LOC, SORT_SCHEMA, ORDER_SCHEMA } from './orders.js';
 import { classify as classifyGrocery, learnKey, sameKind, unitPrice } from './grocery.js';
-import { allocate, leftover, priceContext, priceIng, mealCost, weekBudget, plate, needsOf, compareStores, cleanMeals, sameFood, foodKey, amountText, daysLeft, NOT_FOOD, DEFAULT_STORES, MEAL_SCHEMA } from './meals.js';
+import { allocate, leftover, priceContext as mealPriceCtx, priceIng, mealCost, weekBudget, plate, needsOf, compareStores, cleanMeals, sameFood, foodKey, amountText, daysLeft, NOT_FOOD, DEFAULT_STORES, MEAL_SCHEMA } from './meals.js';
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { PushNotifications } from '@capacitor/push-notifications';
@@ -1954,7 +1954,7 @@ function planPantry(){
 }
 function weekPlan(draft = true){
   const P = mealPrefs(), meals = weekMeals(draft).map(m => ({ ...m, servings:+m.servings || P.servings }));
-  const ctx = priceContext({ products:S.products, flyers:S.home.flyers?.results || [], learned:S.home.learned || {} });
+  const ctx = mealPriceCtx({ products:S.products, flyers:S.home.flyers?.results || [], learned:S.home.learned || {} });
   const alloc = allocate(meals, planPantry()), costs = meals.map(m => mealCost(m, ctx));
   const needs = needsOf(meals, alloc).map(n => ({ ...n, price:priceIng(n.name, n.need, ctx) }));
   const total = costs.reduce((a, c, i) => a + (meals[i].slot !== 'lunch' ? c.total : 0), 0);
@@ -2125,7 +2125,7 @@ function listGroups(L){
 }
 const listForCompare = () => listItems().map(i => ({ name:i.name, need:i.need?.d ? i.need : null, count:1 }));
 function storeCompare(){
-  const P = mealPrefs(), ctx = priceContext({ products:S.products, flyers:S.home.flyers?.results || [], learned:S.home.learned || {} });
+  const P = mealPrefs(), ctx = mealPriceCtx({ products:S.products, flyers:S.home.flyers?.results || [], learned:S.home.learned || {} });
   return compareStores(listForCompare(), P.stores, ctx, P.split);
 }
 function openStores(){
