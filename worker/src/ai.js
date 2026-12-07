@@ -266,7 +266,7 @@ export async function reviewHousehold(env, fs, hid){
   const debts = await fs.runQuery(env, `households/${hid}`, { from:[{ collectionId:'debts' }] }).catch(() => []);
   const goals = await fs.runQuery(env, `households/${hid}`, { from:[{ collectionId:'goals' }] }).catch(() => []);
   const alerts = alertsFor(txns, bills, today);
-  let ideas = [];
+  let ideas = [], by = '', tried = [], aiError = '';
   if (txns.length >= 15){
     const L = leaks({ txns, bills, today }), cats = {}, payees = {};
     for (const t of txns) if (t.kind !== 'income'){ const m = t.date.slice(0, 7); (cats[m] ||= {})[t.category || 'Other'] = r2((cats[m][t.category || 'Other'] || 0) + (+t.amount || 0));
@@ -278,10 +278,11 @@ export async function reviewHousehold(env, fs, hid){
     const sys = `You review a couple's household finances (Ontario, Canada; CAD) once a day for their Family Hub app and suggest the most valuable ways to save money or reduce stress. Be specific to their numbers, practical and kind. No generic advice like "make a budget". Prefer: cancelling overlapping subscriptions, paying down the most expensive debt first, calling providers to lower bills (phone, internet, insurance), cutting a frequent habit in half, avoiding payday loans, building a small emergency fund, government benefits they may be missing. Each idea: a short title, 1-2 sentence detail with their real numbers, an honest yearly_saving estimate in dollars (0 if not a saving), and "ask": a first-person request the user could send to their assistant to act on it (e.g. "Help me compare cheaper phone plans than our $85 Bell bill"). Give 3 to 5 ideas, best first.`;
     try {
       const r = await run(env, fs, { messages:[{ role:'system', content:sys }, { role:'user', content:`Household summary (JSON):\n${JSON.stringify(summary)}` }], json:REVIEW_SCHEMA, think:true, max:2500, cap:DAILY - 200 });
+      by = r.label || r.provider || ''; tried = (r.failover || []).map(x => String(x).slice(0, 160));
       ideas = (JSON.parse(r.message.content || '{}').ideas || []).slice(0, 5).map((x, i) => ({ id:`${today}-${i}`, title:String(x.title).slice(0, 120), detail:String(x.detail).slice(0, 400), yearly:Math.max(0, Math.round(+x.yearly_saving || 0)), ask:String(x.ask).slice(0, 300) }));
-    } catch (e){ /* allowance spent or model busy: alerts still go out */ }
+    } catch (e){ aiError = String(e?.message || e).slice(0, 200); /* allowance spent or model busy: alerts still go out */ }
   }
-  await fs.commit(env, [fs.mergeW(env, `households/${hid}`, { review:{ date:today, at:Date.now(), ideas, alerts } })]);
+  await fs.commit(env, [fs.mergeW(env, `households/${hid}`, { review:{ date:today, at:Date.now(), ideas, alerts, by, tried, aiError } })]);
   const seen = new Set([...(home.review?.alerts || []).map(a => a.id), ...(home.reviewHide || [])]);
   return { ideas:ideas.length, alerts:alerts.length, newAlerts:alerts.filter(a => !seen.has(a.id)).map(a => a.text), topIdea:ideas[0] ? `${ideas[0].title}${ideas[0].yearly ? ` (about $${ideas[0].yearly}/yr)` : ''}` : '' };
 }
