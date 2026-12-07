@@ -2,6 +2,7 @@
 // Plaid keys and bank access tokens live only here and in a Firestore collection the app can't read.
 import * as AI from './ai.js';
 import * as Push from './push.js';
+import { importRecipe, mealdb, RecipeFail } from './recipes.js';
 import { paydayPlan, debtNow } from '../../src/plan.js';
 import { ALL_CATS, ruleCategory, canonName, titleCase, payeeKey, PAY_RE, nextDue, dayDiff, ymd } from '../../src/shared.js';
 
@@ -343,6 +344,15 @@ async function handle(req, env, ctx){
         force:ids.has(body.force) ? body.force : undefined, fail:Array.isArray(body.fail) ? body.fail.filter(x => ids.has(x)) : [] });
       return J({ ok:true, ...r });
     } catch (e){ if (e.code === 'AI_RESTING' || e.code === 'AI_DOWN') return J({ error:e.message, code:e.code, until:e.until, tried:e.tried }, e.status); throw e; }
+  }
+  // recipes: one page the family chose, or TheMealDB (key in the MEALDB_KEY secret; free test key otherwise)
+  if (path === '/recipe-import'){
+    try { return J(await importRecipe(body.url)); }
+    catch (e){ if (e instanceof RecipeFail) return J({ ok:false, error:e.message, ...e.extra }, e.status); throw e; }
+  }
+  if (path === '/mealdb'){
+    try { return J({ ok:true, recipes:await mealdb(env, ctx, body) }); }
+    catch (e){ if (e instanceof RecipeFail) return J({ ok:false, error:e.message }, e.status); throw e; }
   }
   if (path === '/fs-usage'){ const p = fsPending(), d = await getDoc(env, `fsUsage/${pacDay()}`).catch(() => null) || {};
     const sum = pre => { const o = {}; for (const [k, v] of Object.entries(d)) if (k.startsWith(pre)) o[k.slice(2)] = +v || 0; for (const [k, v] of Object.entries(pre==='r_' ? p.reads : p.writes)) if (p.day===pacDay()) o[k] = (o[k] || 0) + v; return o; };

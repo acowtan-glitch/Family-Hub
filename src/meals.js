@@ -22,7 +22,7 @@ export const keyWords = s => String(s || '').toLowerCase().normalize('NFKD').rep
   .filter(w => w.length > 1 && !STOP.has(w)).map(sing);
 export const foodKey = s => keyWords(s).join(' ');
 // processed foods that share a word with a fresh one: "chicken" is not "chicken noodle soup"
-const PROCESSED = /\b(soup|sauce|chips?|bars?|juice|bites?|cereal|cookies?|crackers?|flavou?r\w*|snacks?|candy|gumm\w*|dressing|dip|seasoning|mix|broth|stock|bouillon|pie|cake|muffins?|puree|jam|jelly|spread|drink|smoothie|nuggets?|strips|pops?|kit|salad|sandwich\w*|pizza|bowls?|platter|crunch|wraps?|burritos?|lasagna|dinner|meal)\b/g;
+const PROCESSED = /\b(soup|sauce|chips?|bars?|juice|bites?|cereal|cookies?|crackers?|flavou?r\w*|snacks?|candy|gumm\w*|dressing|dip|seasoning|mix|broth|stock|bouillon|pie|cake|muffins?|puree|jam|jelly|spread|drink|smoothie|nuggets?|strips|pops?|kit|salad|sandwich\w*|pizza|bowls?|platter|crunch|wraps?|burritos?|lasagna|dinner|meal|turnovers?|tarts?|pastr(?:y|ies)|danish|donuts?|doughnuts?|brownies?|cupcakes?|pudding|ice cream|waffles?|pancakes?|granola|yogh?urt tubes)\b/g;
 export function sameFood(ing, name){
   const a = keyWords(ing), b = keyWords(name); if (!a.length || !b.length) return false;
   const [s, l] = a.length <= b.length ? [a, b] : [b, a];
