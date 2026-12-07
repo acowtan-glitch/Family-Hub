@@ -24,7 +24,7 @@ const UNITS = [
   [/^(cloves?)$/, 'clove', 1], [/^(cans?|tins?|jars?|packages?|pkgs?|packets?|boxes?|bags?|bunch(es)?|heads?|stalks?|sticks?|slices?|pieces?|fillets?|breasts?|thighs?|sprigs?|leaves|large|medium|small|whole)$/, 'each', 1],
 ];
 // things a kitchen always has (left off the shopping list unless typed with an amount worth buying)
-const STAPLE = /^(salt|sea salt|kosher salt|(black |ground |white )?pepper(corns)?|salt and pepper|water|ice|cooking spray|(olive|vegetable|canola|sunflower|cooking|sesame) oil|oil|sugar|brown sugar|flour|all[- ]purpose flour|baking (soda|powder)|vanilla( extract)?|(dried |ground )?(cumin|paprika|smoked paprika|oregano|thyme|basil|rosemary|cinnamon|nutmeg|turmeric|coriander|chili powder|chilli powder|cayenne( pepper)?|garlic powder|onion powder|italian seasoning|bay leaf|bay leaves|red pepper flakes|chili flakes|curry powder|garam masala|mixed herbs|allspice|cloves|ginger powder|mustard powder)|vinegar|(white|apple cider|red wine|rice) vinegar|soy sauce|ketchup|(dijon |yellow |grainy |prepared )?mustard|hot sauce|worcestershire sauce|cornstarch|corn starch|stock cube|bouillon cube|honey)$/;
+const STAPLE = /^(salt|sea salt|kosher salt|(black |ground |white )?pepper(corns)?|salt and pepper|water|ice|cooking spray|(olive|vegetable|canola|sunflower|cooking|sesame) oil|oil|sugar|brown sugar|caster sugar|flour|(all[- ]purpose|plain|self[- ]raising) flour|baking (soda|powder)|vanilla( extract)?|(dried |ground )?(cumin|paprika|smoked paprika|oregano|thyme|basil|rosemary|cinnamon|nutmeg|turmeric|coriander|chili powder|chilli powder|cayenne( pepper)?|garlic powder|onion powder|italian seasoning|bay leaf|bay leaves|red pepper flakes|chili flakes|curry powder|garam masala|mixed herbs|allspice|cloves|ginger powder|mustard powder)|vinegar|(white|apple cider|red wine|rice) vinegar|soy sauce|ketchup|(dijon |yellow |grainy |prepared )?mustard|hot sauce|worcestershire sauce|cornstarch|corn starch|stock cube|bouillon cube|honey)$/;
 const DROP = /\b(to taste|as needed|for serving|for garnish|to serve|optional|divided|plus more|or more|if desired|at room temperature)\b/gi;
 
 // "1 1/2 cups (360 ml) chicken stock, divided" -> { name:'chicken stock', qty:360, unit:'ml', staple:false, text }
@@ -61,7 +61,7 @@ export function parseIngredient(line){
   if ((unit === 'g' || unit === 'ml') && qty !== null && qty >= 10) qty = Math.round(qty);
   if (unit === 'ml' && qty !== null && qty < 0.5) qty = 0.5;
   const plain = lower.replace(/^((extra[- ]virgin|extra[- ]light|light|good|good quality|ground|dried|kosher|fine|coarse|granulated|white|freshly ground|fresh ground)\s+)+/, '');
-  const staple = STAPLE.test(plain) || /\b(olive|vegetable|canola|sunflower|cooking|avocado|sesame|neutral) oil$/.test(plain) || (/\b(salt|black pepper)\b/.test(lower) && !/bell/.test(lower));
+  const staple = STAPLE.test(plain) || /\b(olive|vegetable|canola|sunflower|rapeseed|cooking|avocado|sesame|neutral) oil$/.test(plain) || (/\b(salt|black pepper)\b/.test(lower) && !/bell/.test(lower));
   return { name:name.slice(0, 80), qty:qty === null ? null : Math.round(qty * 100) / 100, unit, staple:!!staple, text:text.slice(0, 200) };
 }
 
