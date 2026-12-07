@@ -82,7 +82,8 @@ async function mdb(env, ctx, q){
 }
 const mdbMeal = m => {
   const ingredients = [];
-  for (let i = 1; i <= 20; i++){ const n = clean(m[`strIngredient${i}`], 80); if (n) ingredients.push(`${clean(m[`strMeasure${i}`], 40)} ${n}`.trim()); }
+  // amount and ingredient come separately: keep both, so "600g stewing cut into strips" + "Beef" stays named Beef
+  for (let i = 1; i <= 20; i++){ const n = clean(m[`strIngredient${i}`], 80), q = clean(m[`strMeasure${i}`], 40); if (n) ingredients.push({ name:n, measure:q, text:`${q} ${n}`.trim() }); }
   const steps = String(m.strInstructions || '').split(/\r?\n+/).map(s => clean(s, 1500)).filter(s => s && !/^(step\s*)?\d+[.:)]?$/i.test(s));
   return { name:clean(m.strMeal, 140), ingredients, steps, servings:0, mins:0, image:clean(m.strMealThumb, 300), url:`https://www.themealdb.com/meal/${m.idMeal}`, site:'TheMealDB',
     original:/^https?:\/\//.test(m.strSource || '') ? clean(m.strSource, 400) : '', category:clean(m.strCategory, 40), cuisine:clean(m.strArea, 40), mealdbId:String(m.idMeal) };

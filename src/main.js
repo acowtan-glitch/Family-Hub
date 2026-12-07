@@ -5,7 +5,7 @@ import { initializeFirestore, connectFirestoreEmulator, persistentLocalCache, pe
 import Anthropic from '@anthropic-ai/sdk';
 import { readOrderFile, productKey, mergeProduct, priceMove, restockDue, GROCERY_CATS, CAT_LOC, SORT_SCHEMA, ORDER_SCHEMA } from './orders.js';
 import { classify as classifyGrocery, learnKey, sameKind, unitPrice } from './grocery.js';
-import { parseIngredient, ingsOf, scaleRecipe, proteinOf, styleOf, isDinner, isSweet, recipeId } from './recipes.js';
+import { parseIngredient, toIng, ingsOf, scaleRecipe, proteinOf, styleOf, isDinner, isSweet, recipeId } from './recipes.js';
 import { allocate, leftover, storeMatch, priceContext as mealPriceCtx, priceIng, mealCost, weekBudget, plate, needsOf, compareStores, cleanMeals, sameFood, foodKey, amountText, daysLeft, NOT_FOOD, DEFAULT_STORES, MEAL_SCHEMA } from './meals.js';
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
@@ -2108,7 +2108,7 @@ const saveMdb = () => ls.set('fh-mdbcache', mdbCache.slice(-60));
 const libRecipes = () => { const have = new Set(S.recipes.map(r => r.mealdbId).filter(Boolean));
   return [...S.recipes, ...mdbCache.filter(r => !have.has(r.mealdbId))]; };
 function recipeDoc(r, source){
-  const ings = (r.ingredients || []).map(x => typeof x === 'string' ? parseIngredient(x) : x).filter(x => x && x.name);
+  const ings = (r.ingredients || []).map(toIng).filter(x => x && x.name);
   const nm = String(r.name || 'Recipe').trim().replace(/^(the )?(best|easiest|easy|simple|perfect|ultimate|quick)( ever)?\s+/i, '').replace(/\s+recipe$/i, '').trim() || String(r.name || 'Recipe');
   return { name:nm.charAt(0).toUpperCase() + nm.slice(1, 140), source, url:r.url || '', site:r.site || (source==='family' ? 'Family recipe' : ''), original:r.original || '',
     author:r.author || '', image:/^https:\/\//.test(r.image || '') ? r.image : '', servings:Math.max(0, Math.round(+r.servings || 0)), mins:Math.max(0, Math.round(+r.mins || 0)),

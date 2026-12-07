@@ -53,7 +53,8 @@ export function parseIngredient(line){
   // "1 can" with a bracketed size -> that many cans' worth in g/ml
   if (size && (unit === 'each' || unit === null)){ qty = (qty || 1) * size[0]; unit = size[1]; }
   let name = s.split(/,| – | - |;/)[0].replace(/^\s*(of|x)\s+/i, '').replace(/\b(fresh(ly)?|finely|roughly|thinly|coarsely)\b/gi, ' ')
-    .replace(/\b(ontario|canadian|local|organic|foodland)\s+/gi, ' ').replace(/\s+/g, ' ').trim().replace(/^[^a-zA-Z]+/, '').replace(/[\s*.]+$/, '');
+    .replace(/\b(ontario|canadian|local|organic|foodland)\s+/gi, ' ').replace(/\s+/g, ' ').trim().replace(/^[^a-zA-Z]+/, '').replace(/[\s*.]+$/, '')
+    .replace(/^(cans?|tins?|jars?|packages?|pkgs?|bags?|boxes?|cartons?)\s+(of\s+)?/i, '');
   if (!name) name = text.replace(/\([^)]*\)/g, '').trim();
   const lower = name.toLowerCase().replace(/\s+/g, ' ');
   if (unit === 'clove' || (unit === 'each' && /^(garlic cloves?|cloves? (of )?garlic)$/.test(lower))){ qty = (qty || 1) * 5; unit = 'g'; name = 'garlic'; }
@@ -78,8 +79,15 @@ const PER_SERVING = [
 ];
 export const perServing = name => { const n = String(name).toLowerCase(); const hit = PER_SERVING.find(([re]) => re.test(n)); return hit ? { qty:hit[1], unit:hit[2] } : { qty:40, unit:'g' }; };
 
+// one ingredient from any source: a line of text, TheMealDB's { name, measure }, or an already parsed object
+export function toIng(x){
+  if (typeof x === 'string') return parseIngredient(x);
+  if (x && x.measure !== undefined && x.qty === undefined){ const p = parseIngredient(`${x.measure} ${x.name}`.trim()), own = parseIngredient(x.name);
+    return { ...p, name:own.name || x.name, staple:own.staple, text:x.text || `${x.measure} ${x.name}`.trim() }; }
+  return { ...x, unit:x.unit || (x.qty ? 'each' : null) };
+}
 // every stored ingredient as a parsed object (old imports kept plain text)
-export const ingsOf = r => (r?.ingredients || []).map(x => typeof x === 'string' ? parseIngredient(x) : { ...x, unit:x.unit || (x.qty ? 'each' : null) });
+export const ingsOf = r => (r?.ingredients || []).map(toIng);
 
 // scaled for our servings; missing amounts get a typical per-serving amount (marked est)
 export function scaleRecipe(r, servings){
