@@ -104,7 +104,9 @@ export function allocate(meals, pantry){
     for (const p of order){
       if (need.a <= 1e-9) break;
       const L = left.get(p.id); if (L.a <= 1e-9 || !sameFood(ing.name, p.name)) continue;
-      const want = L.loose && (need.d !== 'each' || !pieces(ing.name)) ? null : convert(need, L.d, ing.name);
+      // counted one by one: whole pieces (eggs, onions; not canned "pear halves"), or a few packages ("2 packs of noodles")
+      const countable = need.d === 'each' && ((pieces(ing.name) && !['Pantry', 'Frozen'].includes(p.cat)) || need.a <= 3);
+      const want = L.loose && !countable ? null : convert(need, L.d, ing.name);
       if (want == null){ // a package or piece of unknown size covers this ingredient
         const unit = L.loose ? 1 : L.pk; if (!unit) continue;
         L.a = Math.max(0, L.a - unit); from.push({ id:p.id, name:p.name, amt:1, d:'pkg' }); need = { ...need, a:0 }; break;
@@ -139,7 +141,7 @@ export function priceOf(price, unit, name){
 // what amount x of food `name` costs at price pr; null when the units can't be lined up
 export function costAt(x, pr, name){
   if (x.d === 'each' && pr.d !== 'each'){ const a = convert(x, pr.d, name); return a != null ? a * pr.per : pr.pkg != null ? x.a * pr.pkg : null; }
-  if (pr.loose && x.d === 'each' && !pieces(name)) return pr.pkg; // "8 perogies" = one bag, not 8 bags
+  if (pr.loose && x.d === 'each' && !pieces(name)) return x.a <= 3 ? x.a * pr.pkg : pr.pkg; // "8 perogies" = one bag; "2 packs" = 2
   if (x.d !== 'each' && pr.loose){ const a = convert(x, 'each', name); return a != null ? Math.max(1, Math.ceil(a - 0.2)) * pr.per : pr.pkg; } // one piece or package
   const a = convert(x, pr.d, name); return a != null ? a * pr.per : pr.pkg ?? null;
 }
@@ -152,8 +154,9 @@ export function guessCost(x, name, learned){
   return x.a * (GUESS[catOf(name, learned)] ?? 6);
 }
 // price context: price book products, flat flyer deals, our average per kind of food
-export function priceContext({ products = [], flyers = [], learned = {} }){
-  const deals = flyers.flatMap(r => (r.deals || []).map(d => ({ ...d, q:r.q }))).filter(d => +d.price > 0);
+export function priceContext({ products = [], flyers = [], learned = {}, stores = [] }){
+  let deals = flyers.flatMap(r => (r.deals || []).map(d => ({ ...d, q:r.q }))).filter(d => +d.price > 0);
+  const ours = deals.filter(d => stores.some(s => storeMatch(s, d.store))); if (ours.length) deals = ours; // deals at the stores we shop at
   const book = products.filter(p => +p.lastPrice > 0).map(p => ({ p, name:p.short || String(p.name).split(',')[0], full:p.name, cat:p.cat || catOf(p.short || p.name, learned),
     pr:priceOf(+p.lastPrice, p.unit && p.unit !== 'each' ? p.unit : '', p.name) })).sort((a, b) => String(b.p.lastDate).localeCompare(String(a.p.lastDate)));
   const avg = {};
@@ -197,8 +200,8 @@ export function plate(meal, learned){
   for (const i of (meal.ingredients || []).filter(i => !i.staple)){
     const n = String(i.name).toLowerCase(), x = ingAmount(i), kg = convert(x, 'kg', n) ?? x.a * 0.1, cat = catOf(n, learned);
     if (VEG_FIRST.test(n)) v += kg;
+    else if (GRAIN.test(n)){ g += kg; if (WHOLE.test(n)) whole = true; } // "beef noodles" are noodles
     else if (PROTEIN.test(n) || cat === 'Meat & fish') p += kg;
-    else if (GRAIN.test(n)){ g += kg; if (WHOLE.test(n)) whole = true; }
     else if (cat === 'Produce' || /frozen (veg|peas|corn|mixed)|vegetable/.test(n)) v += kg;
   }
   const veg = v > 0 && v >= 0.8 * (p + g) ? 'half' : v > 0 ? 'some' : 'none';
@@ -214,7 +217,7 @@ export function needsOf(meals, alloc){
     const key = foodKey(ing.name) || String(ing.name).toLowerCase(), hit = [...out.values()].find(o => o.key === key || sameFood(o.name, ing.name));
     if (hit){ const a = convert(n, hit.need.d, ing.name); if (a != null) hit.need.a = r3(hit.need.a + a); else hit.extra = (hit.extra || 0) + 1;
       if (!hit.meals.includes(m.name)) hit.meals.push(m.name); }
-    else out.set(key, { name:String(ing.name).trim(), key, need:{ ...n }, meals:[m.name] });
+    else out.set(key, { name:String(ing.name).trim().replace(/^./, c => c.toUpperCase()), key, need:{ ...n }, meals:[m.name] });
   }));
   return [...out.values()];
 }

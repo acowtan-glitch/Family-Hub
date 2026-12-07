@@ -1955,7 +1955,7 @@ function planPantry(){
 }
 function weekPlan(draft = true){
   const P = mealPrefs(), meals = weekMeals(draft).map(m => ({ ...m, servings:+m.servings || P.servings }));
-  const ctx = mealPriceCtx({ products:S.products, flyers:S.home.flyers?.results || [], learned:S.home.learned || {} });
+  const ctx = mealPriceCtx({ products:S.products, flyers:S.home.flyers?.results || [], learned:S.home.learned || {}, stores:mealPrefs().stores });
   const alloc = allocate(meals, planPantry()), costs = meals.map(m => mealCost(m, ctx));
   const needs = needsOf(meals, alloc).map(n => ({ ...n, price:priceIng(n.name, n.need, ctx) }));
   const total = costs.reduce((a, c, i) => a + (meals[i].slot !== 'lunch' ? c.total : 0), 0);
@@ -2154,7 +2154,7 @@ function listGroups(L){
 }
 const listForCompare = () => listItems().map(i => ({ name:i.name, need:i.need?.d ? i.need : null, count:1 }));
 function storeCompare(){
-  const P = mealPrefs(), ctx = mealPriceCtx({ products:S.products, flyers:S.home.flyers?.results || [], learned:S.home.learned || {} });
+  const P = mealPrefs(), ctx = mealPriceCtx({ products:S.products, flyers:S.home.flyers?.results || [], learned:S.home.learned || {}, stores:mealPrefs().stores });
   return compareStores(listForCompare(), P.stores, ctx, P.split);
 }
 function openStores(){
