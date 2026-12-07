@@ -16,10 +16,10 @@ Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\L
 - **Branch `ai/meal-plan` (not merged; waiting for the user's review):** weekly meal plan -> shopping list and the
   cheapest-store comparison, see §11. Test builds use the test Worker but the SAME Firestore (plan and list changes
   made while testing are real household data).
-- **2026-12-06 ~21:30: Firestore free daily quota ran out** (Worker got `Firestore 429 Quota exceeded`, so every Worker
-  route failed: AI, flyers, bank). Resets at midnight Pacific (3 am Eastern). Likely cause: many app restarts during
-  testing (each cold start after 30 min re-reads every listened collection, `txns` up to 8,000 docs). Proposed fix
-  (not done): listen to recent `txns` only, look older ones up on demand. Worker now says so in plain words.
+- **2026-12-06 ~21:30: Firestore free daily quota ran out** (Worker got 429, so AI/flyers/bank all failed until 3 am
+  Eastern). Fixed on the branch (v91): only ~3 months of `txns` are live, older months load on demand; the Worker
+  remembers members and AI state for a few minutes; Settings > Database use shows today's reads (this phone, other
+  phone, Worker) and what read most. Not yet verified against the server (quota still out when built).
 - **Pending check (2026-12-07):** the first daily money review on the live Worker after the merge. Settings shows
   "Last money review: date · answered by ...". Result: _not checked yet_ (update this line).
 - Confirm on a chat change needs internet (it is claimed in a Firestore transaction so it runs once on both phones).
@@ -84,7 +84,7 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
 6. Test files (order pages, exports) go to `/sdcard/Download` via `adb push`; they stay on the PC outside the repo.
 
 ## 7. Next steps (user chooses)
-1. Fewer Firestore reads (see §1) so the free daily quota can't run out.
+1. Meal planner from real recipes only (TheMealDB + import from link + family recipes); research done, waiting for OK.
 2. PC Express regular shelf prices via the Worker, to raise cheapest-store coverage for No Frills/Superstore/Zehrs.
 3. Optimization pass of main.js (split views into modules).
 
@@ -105,6 +105,13 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   `mealPrefs`. Items gained `boughtOn`, `openedOn`, and plan notes `need`, `needText`, `store`, `price`, `deal`,
   `forMeals` (cleared when bought). Drafts live only on the planning phone (localStorage) until Confirm. `/flyers`
   returns the 4 cheapest plus the cheapest per store (max 12) per search. No rules change needed (generic `{coll}`).
+
+- 2026-12 (branch ai/meal-plan): Firestore reads. App listens to `txns` with `date >= 1st of the month ~92 days ago`
+  (forecast 60 d, leaks 90 d, week summary 8 weeks all fit); `needTx(from)` / `ensureTxns(from)` fetch older months for
+  month view, tax, debts, Ask AI tools, statement import (from the phone cache if already fetched today). Read counts per
+  phone in localStorage, shared via `households/{hid}/meta/reads-{Pacific day}` (one write per 10 min). Worker: verified
+  token -> uid and membership remembered in memory up to 10 min (never past token expiry; only positive results);
+  AI usage/state cached 20-30 s; Worker reads/writes counted into `fsUsage/{day}` (one write per minute), `/fs-usage`.
 
 ## 9. Ask AI (branch ai/ask-ai-overhaul)
 - What it sees: `RULES()` + `SHARED()` + `CHAT_RULES` (system), then one user message: `snapshot()` (today, 7-day
