@@ -4,26 +4,15 @@ Read this first (rules: `AGENTS.md`). Keep under ~200 lines; replace stale text 
 Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md` (local, private).
 
 ## 1. Current state (update every session)
-- **2026-12-06: Ask AI overhaul merged to main** (branch `ai/ask-ai-overhaul`, reviewed with `/code-review ultra`, all
-  findings fixed). See §9 for the design and stress-test results. Release built from this merge and installed on the
-  S26 Ultra; the S25 updates itself.
-- Fixed: wrong order counts (bananas), copying old answers, "AI is not responding" (8007: Gemma glued tool calls into
-  one arguments string; now split/sanitised), biggest bill, offline hang, question cut off by closing the app.
-- To check by the user after the free AI quota resets (7pm): banana questions, add eggs (no "I've added" before
-  Confirm), a non-existent bill ("can't find" instead of Confirm). Delete the to-do "Sync test from Claude (delete me)".
-- **2026-12-06: free AI provider chain merged to main** (branch `ai/provider-chain`, `/code-review ultra` findings
-  fixed). See §10. Keys `GROQ_API_KEY`, `OPENROUTER_API_KEY` are GitHub secrets -> Worker secrets.
-- **Branch `ai/meal-plan` (not merged; waiting for the user's review):** weekly meal plan -> shopping list and the
-  cheapest-store comparison, see §11. Test builds use the test Worker but the SAME Firestore (plan and list changes
-  made while testing are real household data).
-- **2026-12-06 ~21:30: Firestore free daily quota ran out** (Worker got 429, so AI/flyers/bank all failed until 3 am
-  Eastern). Fixed on the branch (v91): only ~3 months of `txns` are live, older months load on demand; the Worker
-  remembers members and AI state for a few minutes; Settings > Database use shows today's reads (this phone, other
-  phone, Worker) and what read most. Verified 2026-12-07: a cold start cost ~1,350 reads for
-  3 months of txns + 616 once for history (was up to 8,000 for txns alone); Worker 13 reads all morning; old months
-  (May, June) load on demand. The other phone shows in Database use only once it runs this build.
-- **Pending check (2026-12-07):** the first daily money review on the live Worker after the merge. Settings shows
-  "Last money review: date · answered by ...". Result: _not checked yet_ (update this line).
+- On main: Ask AI overhaul (§9) and the free AI provider chain (§10). The 2026-12-07 money review ran on Groq GPT-OSS
+  120B (Settings: "Last money review ... answered by ...").
+- **Firestore free quota:** ran out 2026-12-06 (all Worker routes failed until 3 am). Fixed and released on main as
+  v96 (see §8): a cold start costs ~1,350 reads for transactions instead of up to 8,000; Settings > Database use shows
+  today's reads (this phone, other phone, hub server). Older months load on demand (checked May/June 2026).
+- **Branch `ai/meal-plan` (not merged; waiting for the user):** meal plan from real recipes only, shopping list,
+  cheapest store, recipe library with import from link / Share, TheMealDB, typed recipes (§11). Test builds use the
+  test Worker but the SAME Firestore (changes made while testing are real household data). The user keeps the old
+  AI-planned meals and drafts on the S26 Ultra and will discard them.
 - Confirm on a chat change needs internet (it is claimed in a Firestore transaction so it runs once on both phones).
 
 ## 2. Stack
@@ -107,6 +96,11 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   `mealPrefs`. Items gained `boughtOn`, `openedOn`, and plan notes `need`, `needText`, `store`, `price`, `deal`,
   `forMeals` (cleared when bought). Drafts live only on the planning phone (localStorage) until Confirm. `/flyers`
   returns the 4 cheapest plus the cheapest per store (max 12) per search. No rules change needed (generic `{coll}`).
+- 2026-12 (branch): meals come only from stored recipes (no AI-invented recipes). `recipes/{id}` (id `link-...`,
+  `family-...`, `mealdb-<id>`): name, source link|mealdb|family, url, site, original, author, image, servings, mins,
+  category, cuisine, mealdbId, ingredients [{name, qty, unit g|ml|each|null, staple, text}] (old docs: plain strings,
+  parsed on read), steps. Meals add recipeId, source, url, site, image, protein, style. TheMealDB key: Worker secret
+  `MEALDB_KEY` (GitHub secret, optional). Personal use: one page per import, always credited and linked.
 
 - 2026-12 (branch ai/meal-plan): Firestore reads. App listens to `txns` with `date >= 1st of the month ~92 days ago`
   (forecast 60 d, leaks 90 d, week summary 8 weeks all fit); `needTx(from)` / `ensureTxns(from)` fetch older months for
@@ -182,18 +176,21 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   pieces vs packages: "8 perogies" = one bag, "2 eggs" from a carton of 12), `priceIng` (price book by short name ->
   flyer deal at our stores (same-kind check, no prepared foods, absurd prices ignored) -> our average $/kg for that
   category -> unknown with a rough guess for the budget), `plate` (Food Guide badge), `needsOf`, `compareStores`.
-- UI: Groceries > Meals (first segment). Plan my week = AI chain, 2 + 2 + 3 dinners so they fill in as they arrive;
-  each part gets the pantry left after earlier meals; repeated meals dropped and re-asked; one cheaper redo of the 2
-  priciest if over budget. Prompt: use-first list (spoils soonest), rest of the house (tagged packaged/fruit/frozen),
-  deals at our stores (dinner basics searched too), usual buys, family recipe names. Plain JSON reply (Qwen first), strict
-  JSON-schema retry. Drafts -> Confirm/Discard; lock, swap (↻), remove, save recipe; Today shows tonight's dinner.
+- Recipes (`src/recipes.js`, pure): `parseIngredient` is the ONE parser for every source (links, TheMealDB, typed, old
+  kitchen_manager strings): amounts at start or end, fractions, ranges, cups/tbsp/tsp -> ml, lb/oz -> g, cloves -> g,
+  bracketed can sizes, staples flagged; `scaleRecipe` (to our servings; no amount -> typical per-serving amount, `est`);
+  `proteinOf`, `styleOf`, `isDinner` (no desserts/sides/breakfast). Worker `worker/src/recipes.js`: `/recipe-import`
+  (one page, schema.org Recipe JSON-LD incl. @graph, HowToSection; no recipe -> `noRecipe` with title for "Type it in
+  instead"), `/mealdb` (search / by ingredient / id; key = Worker secret `MEALDB_KEY`, free key "1" when unset; cached 1 day).
+- UI: Groceries > Meals: Plan my week / Regenerate unlocked, Recipes (library: import from link, Share -> Family Hub
+  from the browser (`MainActivity` hands EXTRA_TEXT to `window.fhShare`), TheMealDB search, type/edit, credit + link),
+  Preferences. Planner = `pickWeek` (no AI): scores stored dinners by use-soonest pantry, deals, likes, family recipes,
+  plate, cost vs budget; hard rules: no repeats, each main protein and cooking style <= 2 a week, no dislikes/diet
+  conflicts; up to 2 cheaper swaps if over budget; empty days say so and suggest importing. Too little choice -> a few
+  TheMealDB recipes for proteins we have / on sale, kept on the phone (`fh-mdbcache`) and saved to `recipes` only on
+  Confirm. Works offline from the stored library. Drafts -> Confirm/Discard; lock, swap, remove; Today shows tonight.
   Make shopping list (preview, Confirm) merges needs per food, skips what's on the list, groups by store with price/deal.
-  Cheapest store (list + meals): per store subtotal, X of Y priced, unknown items, low-coverage warning, 2-store split
-  over the threshold. Ask AI: `meal_plan`, `where_to_shop` (read), `plan_meal` (held for Confirm); snapshot has tonight.
-- Tested 2026-12-06 on the S26 Ultra (v83-v88): full week 12-16 s; regenerate 5 with 2 locked 17 s (locked kept);
-  pantry allocation checked (Beef noodles x3: Fri and Sat each take one); list: 11 items, no duplicates, grouped by store
-  with deals; Walmart subtotal checked by hand ($21.11 = 11.18 + 0.15 + 1.97 + 3.93 + 2.98 + 0.90; the onion/potato lines
-  then turned out to match perogies, fixed); kill/relaunch keeps drafts and plan; Back closes sheet -> Today -> exits.
-  2026-12-07 (v91): swap 3.5 s; week $66.36 of $70; Ask AI "dinner tonight" (2.0 s) and "where to shop" (Walmart,
-  1.2 s) correct. Found: the cheaper redo after a swap skipped the repeat check (tonight's stir-fry came back) -> fixed (v93). Regenerate 6 (v93): ~20 s, $64.93 of $70.
-  Still weak: AI-invented dishes (fruit in mains, 3 stir-fries a week) -> replace with real recipes (next steps 1).
+  Cheapest store: per store subtotal, X of Y priced, unknown items, low-coverage warning, 2-store split over threshold.
+  Ask AI: `meal_plan`, `where_to_shop` (read), `plan_meal` (stored recipe names only, held for Confirm).
+- Tested (AI planner era, v83-v93): list 11 items no duplicates, Walmart subtotal checked by hand ($21.11), pantry
+  allocation, kill/relaunch, Back, Ask AI tonight/where to shop, swap, budget. Recipe planner: see §1.
