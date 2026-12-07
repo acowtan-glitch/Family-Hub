@@ -38,7 +38,7 @@ function findRecipe(node, depth = 0){
   return null;
 }
 const siteOf = (html, url) => clean(html.match(/<meta[^>]+property=["']og:site_name["'][^>]+content=["']([^"']+)/i)?.[1] || '', 80) || url.hostname.replace(/^www\./, '');
-const titleOf = html => clean(html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)/i)?.[1] || html.match(/<title[^>]*>([^<]*)/i)?.[1] || '', 140);
+const titleOf = html => clean(html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)/i)?.[1] || html.match(/<title[^>]*>([^<]*)/i)?.[1] || '', 140).replace(/\s+[|\u2013\u2014-]\s+[^|\u2013\u2014-]{2,40}$/, ''); // drop " - Wikipedia" 
 
 // One page, read like a browser would; only the page the family chose.
 export async function importRecipe(link){

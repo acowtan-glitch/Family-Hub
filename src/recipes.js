@@ -24,7 +24,7 @@ const UNITS = [
   [/^(cloves?)$/, 'clove', 1], [/^(cans?|tins?|jars?|packages?|pkgs?|packets?|boxes?|bags?|bunch(es)?|heads?|stalks?|sticks?|slices?|pieces?|fillets?|breasts?|thighs?|sprigs?|leaves|large|medium|small|whole)$/, 'each', 1],
 ];
 // things a kitchen always has (left off the shopping list unless typed with an amount worth buying)
-const STAPLE = /^(salt|sea salt|kosher salt|(black |ground |white )?pepper(corns)?|salt and pepper|water|ice|cooking spray|(olive|vegetable|canola|sunflower|cooking|sesame) oil|oil|sugar|brown sugar|flour|all[- ]purpose flour|baking (soda|powder)|vanilla( extract)?|(dried |ground )?(cumin|paprika|smoked paprika|oregano|thyme|basil|rosemary|cinnamon|nutmeg|turmeric|coriander|chili powder|chilli powder|cayenne( pepper)?|garlic powder|onion powder|italian seasoning|bay leaf|bay leaves|red pepper flakes|chili flakes|curry powder|garam masala|mixed herbs|allspice|cloves|ginger powder|mustard powder)|vinegar|(white|apple cider|red wine|rice) vinegar|soy sauce|ketchup|mustard|hot sauce|worcestershire sauce|cornstarch|corn starch|stock cube|bouillon cube|honey)$/;
+const STAPLE = /^(salt|sea salt|kosher salt|(black |ground |white )?pepper(corns)?|salt and pepper|water|ice|cooking spray|(olive|vegetable|canola|sunflower|cooking|sesame) oil|oil|sugar|brown sugar|flour|all[- ]purpose flour|baking (soda|powder)|vanilla( extract)?|(dried |ground )?(cumin|paprika|smoked paprika|oregano|thyme|basil|rosemary|cinnamon|nutmeg|turmeric|coriander|chili powder|chilli powder|cayenne( pepper)?|garlic powder|onion powder|italian seasoning|bay leaf|bay leaves|red pepper flakes|chili flakes|curry powder|garam masala|mixed herbs|allspice|cloves|ginger powder|mustard powder)|vinegar|(white|apple cider|red wine|rice) vinegar|soy sauce|ketchup|(dijon |yellow |grainy |prepared )?mustard|hot sauce|worcestershire sauce|cornstarch|corn starch|stock cube|bouillon cube|honey)$/;
 const DROP = /\b(to taste|as needed|for serving|for garnish|to serve|optional|divided|plus more|or more|if desired|at room temperature)\b/gi;
 
 // "1 1/2 cups (360 ml) chicken stock, divided" -> { name:'chicken stock', qty:360, unit:'ml', staple:false, text }
@@ -73,6 +73,7 @@ const PER_SERVING = [
   [/broccoli|cauliflower|green beans|spinach|kale|cabbage|mushroom|corn|peas|lettuce|salad/, 90, 'g'],
   [/garlic/, 3, 'g'], [/lemon|lime/, 0.25, 'each'], [/cheese|cheddar|mozzarella|parmesan|feta/, 30, 'g'],
   [/beans|lentils|chickpeas/, 100, 'g'], [/milk|cream|stock|broth/, 60, 'ml'], [/yogh?urt|sour cream/, 40, 'g'],
+  [/mustard|sugar|honey|syrup|vinegar|spice|seasoning|powder|extract|zest|herbs?\b|flakes/, 5, 'g'],
   [/sauce|salsa|paste|ketchup|mayo|dressing/, 20, 'ml'], [/bread|crumbs/, 20, 'g'],
 ];
 export const perServing = name => { const n = String(name).toLowerCase(); const hit = PER_SERVING.find(([re]) => re.test(n)); return hit ? { qty:hit[1], unit:hit[2] } : { qty:40, unit:'g' }; };
