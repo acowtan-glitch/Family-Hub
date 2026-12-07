@@ -164,7 +164,8 @@ export function priceContext({ products = [], flyers = [], learned = {}, stores 
   for (const k in avg) avg[k] = avg[k].reduce((s, v) => s + v, 0) / avg[k].length;
   return { deals, book, avg, learned };
 }
-const bookHit = (name, ctx, store) => ctx.book.find(b => (!store || storeMatch(b.p.store, store)) && (sameFood(name, b.name) || sameFood(name, b.full)));
+// match on the everyday short name ("Perogies"); the long store name ("Cheddar & Onion Perogies 907 g") only when there is no short one
+const bookHit = (name, ctx, store) => ctx.book.find(b => (!store || storeMatch(b.p.store, store)) && sameFood(name, b.p.short ? b.name : b.full));
 // a flyer item is this food (not "Broccoli cashew crunch salad" for broccoli), and its price isn't absurd for the amount
 const dealFits = (name, d) => sameFood(name, d.name) && sameKind(name, d.name);
 const sane = (c, x, name, ctx) => c <= Math.max(15, 4 * guessCost(x, name, ctx.learned));

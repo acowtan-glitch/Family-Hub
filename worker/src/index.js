@@ -32,6 +32,8 @@ const docName = (env, path) => `projects/${env.FIREBASE_PROJECT}/databases/(defa
 async function fsFetch(env, url, init = {}){
   const r = await fetch(url, { ...init, headers:{ 'content-type':'application/json', authorization:`Bearer ${await googleToken(env)}`, ...(init.headers||{}) } });
   if (r.status === 404) return null;
+  // the free Firestore plan has a daily limit; it resets at midnight Pacific time (3 am Eastern)
+  if (r.status === 429) throw new Fail('The family database has used today’s free limit. It resets at 3 am; your phones still show and save everything, and it syncs then.', 503);
   if (!r.ok) throw new Fail(`Firestore ${r.status}: ${(await r.text()).slice(0,200)}`, 500);
   return r.json();
 }
