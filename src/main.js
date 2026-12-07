@@ -1739,6 +1739,13 @@ async function confirmHeld(id, yes){
   } finally { claiming.delete(id); }
 }
 async function askAI(text){
+  // AI debug only: "/use groq_qwen" (answer with one provider; "/use all" = whole chain), "/fail cf_gemma" (toggle a fake
+  // rate limit), "/fail none". Not sent to the AI.
+  const cmd = aiDbgOn && String(text).trim().match(/^\/(use|fail)\s*(\S*)$/i);
+  if (cmd){ const v = cmd[2].toLowerCase();
+    if (cmd[1].toLowerCase()==='use') ls.set('fh-aiforce', v==='all' ? '' : v);
+    else { const x = ls.get('fh-aifail', []); ls.set('fh-aifail', !v || v==='none' ? [] : x.includes(v) ? x.filter(y => y!==v) : [...x, v]); }
+    toast(`Test: only ${ls.get('fh-aiforce', '') || 'all'}, fake limits: ${ls.get('fh-aifail', []).join(', ') || 'none'}`); return; }
   if (!chatOn() || busy || !me || !hid) return; busy = true; tab = 'ask';
   const th = thread(), who = nm(me.uid), now = Date.now();
   // History: only the last few questions (12 h), not the assistant's answers, so it re-checks instead of copying an old
