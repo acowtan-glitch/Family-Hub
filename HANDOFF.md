@@ -11,8 +11,10 @@ Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\L
   one arguments string; now split/sanitised), biggest bill, offline hang, question cut off by closing the app.
 - To check by the user after the free AI quota resets (7pm): banana questions, add eggs (no "I've added" before
   Confirm), a non-existent bill ("can't find" instead of Confirm). Delete the to-do "Sync test from Claude (delete me)".
-- **Branch `ai/provider-chain` (final, not merged; keys are in, providers tested, waiting for `/code-review ultra`;
-  test logging already off):** free multi-provider AI chain, see §10. Test builds talk to the test Worker `family-hub-bank-test`.
+- **2026-12-06: free AI provider chain merged to main** (branch `ai/provider-chain`, `/code-review ultra` findings
+  fixed). See §10. Keys `GROQ_API_KEY`, `OPENROUTER_API_KEY` are GitHub secrets -> Worker secrets.
+- **Pending check (2026-12-07):** the first daily money review on the live Worker after the merge. Settings shows
+  "Last money review: date · answered by ...". Result: _not checked yet_ (update this line).
 - Confirm on a chat change needs internet (it is claimed in a Firestore transaction so it runs once on both phones).
 
 ## 2. Stack
@@ -131,7 +133,7 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
 | Re-import sample Walmart order | no duplicates | 1 order, 20 products, each bought 1x | yes |
 | Live sync: new to-do | server confirms | `[sync] server confirmed write tasks` | yes (S25: user checks) |
 
-## 10. Free AI provider chain (branch ai/provider-chain)
+## 10. Free AI provider chain
 - `worker/src/ai.js` `PROVIDERS`, tried in order: Groq qwen3.8-27b (best answers) -> Groq gpt-oss-120b -> Cloudflare Gemma 4 26B ->
   OpenRouter gemma-4-31b-it:free (`provider.data_collection: deny`). Nemotron 3 Ultra was dropped: OpenRouter serves it
   free only to accounts that allow training on prompts (404 "No endpoints found matching your data policy"). All OpenAI format,
@@ -167,4 +169,6 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   | OpenRouter Gemma 4 31B | not testable | - | "temporarily rate-limited upstream" all evening (shared free capacity) |
   Failover: fake limits on both Groq -> Cloudflare answered, ~5 s. All exhausted -> "AI is resting until HH:MM"; a
   short per-minute wait -> "busy for a moment, try again at HH:MM".
+- Money review (`reviewHousehold`) stores `review.by` (provider), `review.tried` (skipped) and `review.aiError`; Settings
+  shows them under "Run the money review now" (the button only re-runs if today's review hasn't run yet).
 - Test Worker: `ai/**` pushes deploy `family-hub-bank-test` (wrangler `[env.test]`, no cron) with the same secrets.
