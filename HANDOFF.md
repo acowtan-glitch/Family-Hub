@@ -13,8 +13,9 @@ Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\L
   Confirm), a non-existent bill ("can't find" instead of Confirm). Delete the to-do "Sync test from Claude (delete me)".
 - **2026-12-06: free AI provider chain merged to main** (branch `ai/provider-chain`, `/code-review ultra` findings
   fixed). See §10. Keys `GROQ_API_KEY`, `OPENROUTER_API_KEY` are GitHub secrets -> Worker secrets.
-- **Pending check (2026-12-07):** the first daily money review on the live Worker after the merge. Settings shows
-  "Last money review: date · answered by ...". Result: _not checked yet_ (update this line).
+- **Checked 2026-12-07:** the first daily money review on the live Worker after the merge ran on schedule and was
+  answered by Groq GPT-OSS 120B (Settings: "Last money review: 2026-12-07 · answered by Groq · GPT-OSS 120B"). The
+  previous evening's Firestore quota outage had reset by then and did not stop it.
 - Confirm on a chat change needs internet (it is claimed in a Firestore transaction so it runs once on both phones).
 
 ## 2. Stack
