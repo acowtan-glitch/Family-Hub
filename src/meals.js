@@ -4,7 +4,7 @@
 // - ingredient prices: price book -> flyer deal -> our average for that kind of food -> unknown,
 // - the Canada's Food Guide plate badge,
 // - the shopping list per store (cheapest store, coverage, 2-store split).
-import { classify, parsePackage } from './grocery.js';
+import { classify, parsePackage, sameKind } from './grocery.js';
 
 const DAY = 864e5;
 const r2 = n => Math.round(n * 100) / 100, r3 = n => Math.round(n * 1000) / 1000;
@@ -22,7 +22,7 @@ export const keyWords = s => String(s || '').toLowerCase().normalize('NFKD').rep
   .filter(w => w.length > 1 && !STOP.has(w)).map(sing);
 export const foodKey = s => keyWords(s).join(' ');
 // processed foods that share a word with a fresh one: "chicken" is not "chicken noodle soup"
-const PROCESSED = /\b(soup|sauce|chips?|bars?|juice|bites?|cereal|cookies?|crackers?|flavou?r\w*|snacks?|candy|gumm\w*|dressing|dip|seasoning|mix|broth|stock|bouillon|pie|cake|muffins?|puree|jam|jelly|spread|drink|smoothie|nuggets?|strips|pops?|kit)\b/g;
+const PROCESSED = /\b(soup|sauce|chips?|bars?|juice|bites?|cereal|cookies?|crackers?|flavou?r\w*|snacks?|candy|gumm\w*|dressing|dip|seasoning|mix|broth|stock|bouillon|pie|cake|muffins?|puree|jam|jelly|spread|drink|smoothie|nuggets?|strips|pops?|kit|salad|sandwich\w*|pizza|bowls?|platter|crunch|wraps?|burritos?|lasagna|dinner|meal)\b/g;
 export function sameFood(ing, name){
   const a = keyWords(ing), b = keyWords(name); if (!a.length || !b.length) return false;
   const [s, l] = a.length <= b.length ? [a, b] : [b, a];
@@ -165,13 +165,16 @@ export function priceContext({ products = [], flyers = [], learned = {}, stores 
   return { deals, book, avg, learned };
 }
 const bookHit = (name, ctx, store) => ctx.book.find(b => (!store || storeMatch(b.p.store, store)) && (sameFood(name, b.name) || sameFood(name, b.full)));
+// a flyer item is this food (not "Broccoli cashew crunch salad" for broccoli), and its price isn't absurd for the amount
+const dealFits = (name, d) => sameFood(name, d.name) && sameKind(name, d.name);
+const sane = (c, x, name, ctx) => c <= Math.max(15, 4 * guessCost(x, name, ctx.learned));
 // Cost of amount x of an ingredient: price book -> flyer deal -> our average for that kind of food -> unknown.
 export function priceIng(name, x, ctx){
   const b = bookHit(name, ctx);
   if (b){ const c = costAt(x, b.pr, name); if (c != null) return { cost:r2(c), src:'book', store:b.p.store, label:b.name }; }
   let best = null;
-  for (const d of ctx.deals){ if (!sameFood(name, d.name)) continue; const c = costAt(x, priceOf(d.price, d.unit, d.name), name);
-    if (c != null && (!best || c < best.cost)) best = { cost:r2(c), src:'deal', store:d.store, label:d.name, until:d.until, price:d.price, unit:d.unit }; }
+  for (const d of ctx.deals){ if (!dealFits(name, d)) continue; const c = costAt(x, priceOf(d.price, d.unit, d.name), name);
+    if (c != null && sane(c, x, name, ctx) && (!best || c < best.cost)) best = { cost:r2(c), src:'deal', store:d.store, label:d.name, until:d.until, price:d.price, unit:d.unit }; }
   if (best) return best;
   const cat = catOf(name, ctx.learned), d = x.d === 'each' && eachKg(name) ? 'kg' : x.d, per = ctx.avg[`${cat}|${d}`];
   if (per){ const a = convert(x, d, name); if (a != null) return { cost:r2(a * per), src:'avg', label:`our usual ${cat.toLowerCase()} price` }; }
@@ -230,8 +233,8 @@ export const DEFAULT_STORES = ['Walmart', 'FreshCo', 'No Frills', 'Food Basics',
 export function priceAtStore(item, store, ctx){
   const x = item.need || { a:Math.max(1, +item.count || 1), d:'each' };
   let best = null;
-  for (const d of ctx.deals){ if (!storeMatch(d.store, store) || !sameFood(item.name, d.name)) continue;
-    const c = costAt(x, priceOf(d.price, d.unit, d.name), item.name); if (c != null && (!best || c < best.cost)) best = { cost:r2(c), src:'deal', label:d.name, until:d.until }; }
+  for (const d of ctx.deals){ if (!storeMatch(d.store, store) || !dealFits(item.name, d)) continue;
+    const c = costAt(x, priceOf(d.price, d.unit, d.name), item.name); if (c != null && sane(c, x, item.name, ctx) && (!best || c < best.cost)) best = { cost:r2(c), src:'deal', label:d.name, until:d.until }; }
   if (best) return best;
   const b = bookHit(item.name, ctx, store);
   if (b){ const c = costAt(x, b.pr, item.name); if (c != null) return { cost:r2(c), src:'book', label:b.name }; }

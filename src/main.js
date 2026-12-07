@@ -2139,7 +2139,7 @@ function makeList(){
     if (listItems().some(i => foodKey(i.name)===n.key)) continue;
     const ex = S.items.find(i => !i.onList && (foodKey(i.name)===n.key || String(i.name).toLowerCase()===n.name.toLowerCase()));
     const plan = { need:n.need, needText:amountText(n.need), store:n.price.store || '', price:n.price.cost ?? null,
-      deal:n.price.src==='deal' ? `${String(n.price.label).slice(0, 50)}${n.price.until?` until ${short(n.price.until)}`:''}` : '', forMeals:n.meals.slice(0, 3).join(', ') };
+      deal:n.price.src==='deal' ? `${String(n.price.label).slice(0, 50)}${n.price.until?` until ${short(n.price.until)}`:''}` : '', forMeals:n.meals.length===1 ? n.meals[0].slice(0, 50) : `${n.meals.length} meals` };
     writes.push(ex ? ['items', ex.id, { ...ex, onList:true, ...plan }] : ['items', newId(), { name:n.name.slice(0, 60), qty:0, low:0, location:CAT_LOC[classifyGrocery(n.name, S.home.learned)?.cat] || 'Pantry', onList:true, ...plan }]);
   }
   closeSheet(); listDraft = [];
