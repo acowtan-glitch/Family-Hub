@@ -13,6 +13,13 @@ Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\L
   Confirm), a non-existent bill ("can't find" instead of Confirm). Delete the to-do "Sync test from Claude (delete me)".
 - **2026-12-06: free AI provider chain merged to main** (branch `ai/provider-chain`, `/code-review ultra` findings
   fixed). See §10. Keys `GROQ_API_KEY`, `OPENROUTER_API_KEY` are GitHub secrets -> Worker secrets.
+- **Branch `ai/meal-plan` (not merged; waiting for the user's review):** weekly meal plan -> shopping list and the
+  cheapest-store comparison, see §11. Test builds use the test Worker but the SAME Firestore (plan and list changes
+  made while testing are real household data).
+- **2026-12-06 ~21:30: Firestore free daily quota ran out** (Worker got `Firestore 429 Quota exceeded`, so every Worker
+  route failed: AI, flyers, bank). Resets at midnight Pacific (3 am Eastern). Likely cause: many app restarts during
+  testing (each cold start after 30 min re-reads every listened collection, `txns` up to 8,000 docs). Proposed fix
+  (not done): listen to recent `txns` only, look older ones up on demand. Worker now says so in plain words.
 - **Pending check (2026-12-07):** the first daily money review on the live Worker after the merge. Settings shows
   "Last money review: date · answered by ...". Result: _not checked yet_ (update this line).
 - Confirm on a chat change needs internet (it is claimed in a Firestore transaction so it runs once on both phones).
@@ -77,8 +84,8 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
 6. Test files (order pages, exports) go to `/sdcard/Download` via `adb push`; they stay on the PC outside the repo.
 
 ## 7. Next steps (user chooses)
-1. Weekly meal plan -> shopping list minus "In the house", grouped by store with prices.
-2. PC Express shelf prices / store lookup via the Worker (recommended over calling from the phone).
+1. Fewer Firestore reads (see §1) so the free daily quota can't run out.
+2. PC Express regular shelf prices via the Worker, to raise cheapest-store coverage for No Frills/Superstore/Zehrs.
 3. Optimization pass of main.js (split views into modules).
 
 ## 8. Decisions
@@ -92,6 +99,12 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   looks everything else up with read tools. In the chat, every write tool waits for the user's Confirm tap (the
   quick-add bar still writes at once, with Undo). History = earlier questions only (no old answers to copy).
   Free Gemma passes the stress test with tools, so the Claude relay stays optional (no "smart mode" needed yet).
+
+- 2026-12 (branch ai/meal-plan): meal plan = collection `meals` (doc id `YYYY-MM-DD-dinner|lunch`: date, slot, name,
+  mins, servings, ingredients [{name, qty, unit g|ml|each, staple}], steps, locked). Preferences in household field
+  `mealPrefs`. Items gained `boughtOn`, `openedOn`, and plan notes `need`, `needText`, `store`, `price`, `deal`,
+  `forMeals` (cleared when bought). Drafts live only on the planning phone (localStorage) until Confirm. `/flyers`
+  returns the 4 cheapest plus the cheapest per store (max 12) per search. No rules change needed (generic `{coll}`).
 
 ## 9. Ask AI (branch ai/ask-ai-overhaul)
 - What it sees: `RULES()` + `SHARED()` + `CHAT_RULES` (system), then one user message: `snapshot()` (today, 7-day
@@ -110,28 +123,9 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
 - Stress test 2026-12-06 on the S26 Ultra (v53-v62, free Gemma). Exact answers with real figures are private:
   `C:\Users\ACowt\Family Hub\ai-stress-test-2026-12-06.md`. Times: median 5.3 s, average 7.1 s, slowest 27.1 s.
 
-| Question (redacted) | Expected | Result | Pass |
-|---|---|---|---|
-| Fruit in last order / "Bananas?" / "They were on it, no?" | 4 incl. bananas; re-checks | 4 incl. bananas, re-checked each time (was 3, no bananas, copied) | yes (after fixes) |
-| List every item / produce count / by weight / total / most expensive | match the 20 lines | all match order_items | yes |
-| Calendar this week, Thursday, dentist (none) | from events | correct, "I don't have that" for dentist | yes |
-| Overdue to-dos, partner's chores | from tasks | correct (one call hit a non-existent tool, recovered) | yes |
-| Shopping list, milk in house, running low, restock | from items/products | correct; restock wording odd | yes |
-| Caviar price (no data), potatoes per kg, price went up | not found / $/kg / none yet | correct after adding unit price + price_changes | yes (after fixes) |
-| Blueberry deal, paper towel cheaper | flyer vs paid | correct, flyer item named | yes |
-| Groceries this month, "and last month?", Walmart in Nov | spending totals | follow-up understood | yes |
-| Bills this week, biggest bill | bills | biggest bill was wrong (top-15 cut) -> fixed with sort | yes (after fix) |
-| Budget / "are we ok?" / "are you sure?" | month-end estimate, consistent | consistent after money_view outlook | yes (after fix) |
-| Debts, biggest category, recipes, binder, memory, gifts, "help" | from data / none | correct | yes |
-| Same question twice | 2nd re-checks | both called tools | yes |
-| Writes: add to list (Confirm), to-do (Cancel), event (Cancel), mark bought (Confirm) | held until tap | correct; fixed "I've added" wording and "Someone" | yes (after fixes) |
-| 5 rapid-fire questions | all answered | all answered, 1-2.5 s each | yes |
-| One very long 5-part question | all parts | first try: "AI is not responding" 8007 -> fixed; 16 s, all parts | yes (after fix) |
-| Network cut (app firewall) then back | graceful + recover | "No internet" message, next question fine | yes (after fix) |
-| Kill app mid-answer, relaunch | graceful | "No answer" shown at once, next question fine | yes (after fix) |
-| Whole app: all tabs, Money sections, sheets, Back, kill/relaunch | no errors | no console errors, Back closes sheet -> Today -> out | yes |
-| Re-import sample Walmart order | no duplicates | 1 order, 20 products, each bought 1x | yes |
-| Live sync: new to-do | server confirms | `[sync] server confirmed write tasks` | yes (S25: user checks) |
+  Summary of the 2026-12-06 stress test (full table with real figures in that private file): order counts incl. weighed
+  items, calendar, to-dos, list/house/restock, prices and flyer deals, spending and budget follow-ups, bills, writes
+  held for Confirm, rapid-fire and long questions, offline, kill mid-answer, re-import, live sync: all pass after fixes.
 
 ## 10. Free AI provider chain
 - `worker/src/ai.js` `PROVIDERS`, tried in order: Groq qwen3.8-27b (best answers) -> Groq gpt-oss-120b -> Cloudflare Gemma 4 26B ->
@@ -172,3 +166,23 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
 - Money review (`reviewHousehold`) stores `review.by` (provider), `review.tried` (skipped) and `review.aiError`; Settings
   shows them under "Run the money review now" (the button only re-runs if today's review hasn't run yet).
 - Test Worker: `ai/**` pushes deploy `family-hub-bank-test` (wrangler `[env.test]`, no cron) with the same secrets.
+
+## 11. Weekly meal plan -> shopping list (branch ai/meal-plan)
+- Math in `src/meals.js` (pure): `daysLeft` (expiry date, else purchase date + shelf life by food; opened items first),
+  `allocate` (week in date order, soonest-to-spoil first; an item used by an earlier meal is gone for later ones;
+  pieces vs packages: "8 perogies" = one bag, "2 eggs" from a carton of 12), `priceIng` (price book by short name ->
+  flyer deal at our stores (same-kind check, no prepared foods, absurd prices ignored) -> our average $/kg for that
+  category -> unknown with a rough guess for the budget), `plate` (Food Guide badge), `needsOf`, `compareStores`.
+- UI: Groceries > Meals (first segment). Plan my week = AI chain, 2 + 2 + 3 dinners so they fill in as they arrive;
+  each part gets the pantry left after earlier meals; repeated meals dropped and re-asked; one cheaper redo of the 2
+  priciest if over budget. Prompt: use-first list (spoils soonest), rest of the house (tagged packaged/fruit/frozen),
+  deals at our stores (dinner basics searched too), usual buys, family recipe names. Plain JSON reply (Qwen first), strict
+  JSON-schema retry. Drafts -> Confirm/Discard; lock, swap (↻), remove, save recipe; Today shows tonight's dinner.
+  Make shopping list (preview, Confirm) merges needs per food, skips what's on the list, groups by store with price/deal.
+  Cheapest store (list + meals): per store subtotal, X of Y priced, unknown items, low-coverage warning, 2-store split
+  over the threshold. Ask AI: `meal_plan`, `where_to_shop` (read), `plan_meal` (held for Confirm); snapshot has tonight.
+- Tested 2026-12-06 on the S26 Ultra (v83-v88): full week 12-16 s; regenerate 5 with 2 locked 17 s (locked kept);
+  pantry allocation checked (Beef noodles x3: Fri and Sat each take one); list: 11 items, no duplicates, grouped by store
+  with deals; Walmart subtotal checked by hand ($21.11 = 11.18 + 0.15 + 1.97 + 3.93 + 2.98 + 0.90; the onion/potato lines
+  then turned out to match perogies, fixed); kill/relaunch keeps drafts and plan; Back closes sheet -> Today -> exits.
+  Not yet tested (Worker down, Firestore quota): single swap, Ask AI tonight/where to shop, budget after the price fixes.
