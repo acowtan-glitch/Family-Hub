@@ -1768,6 +1768,8 @@ async function askAI(text){
   catch (e){ out = { status:'error', text:!navigator.onLine || /failed to fetch|network|load failed|internet/i.test(String(e?.message||e)) ? 'No internet connection, so I could not answer. Ask again when you are back online.' : aiErr(e) }; }
   if (log.length){ out.changes = log.map(l => l.label); chatUndo[aid] = log.map(l => l.undo); }
   if (out.status==='done' && !ai && aiLastBy) out.aiBy = aiLastBy;
+  // some models echo the chat's "Name: " prefix at the start of their answer
+  if (out.status==='done' && out.text){ const pre = out.text.match(/^([^:\n]{1,30}):\s*/); if (pre && [...members().map(m => nm(m)), 'Assistant'].some(n => n.toLowerCase()===pre[1].trim().toLowerCase())) out.text = out.text.slice(pre[0].length); }
   // keep the model's answer and add the Confirm hint; drop only a sentence that claims the change already happened
   if (held.length && out.status==='done' && !/confirm/i.test(out.text||'')){
     const kept = String(out.text||'').split(/(?<=[.!?])\s+/).filter(x => !/\b(i('ve| have)|i just|has been|have been|is now|are now|done)\b/i.test(x)).join(' ').trim();
