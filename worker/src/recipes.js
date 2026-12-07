@@ -18,7 +18,9 @@ const imageOf = v => { const x = first(v); return clean(typeof x === 'object' &&
 // recipeInstructions: a string, a list of strings, HowToStep objects or HowToSection groups of them
 function stepsOf(v, out = []){
   if (!v) return out;
-  if (typeof v === 'string'){ for (const s of decode(v).replace(/<\/(p|li|h\d)>|<br\s*\/?>/gi, '\n').split(/\r?\n+/)){ const t = clean(s, 1500); if (t) out.push(t); } return out; }
+  if (typeof v === 'string'){ // some sites encode their HTML twice; glued sentences ("bowl.Meanwhile") are split too
+    for (const s of decode(decode(v)).replace(/<\/(p|li|h\d|div)>|<br\s*\/?>/gi, '\n').replace(/([a-z)]\.)(?=[A-Z])/g, '$1\n').split(/\r?\n+/)){ const t = clean(s, 1500); if (t) out.push(t); }
+    return out; }
   if (Array.isArray(v)){ for (const x of v) stepsOf(x, out); return out; }
   if (typeof v === 'object'){
     if (v.itemListElement) return stepsOf(v.itemListElement, out);

@@ -2213,7 +2213,7 @@ window.fhShare = text => {
   if (!hid || !me || !document.getElementById('app')) return false;
   const url = String(text || '').match(/https?:\/\/\S+/)?.[0];
   if (!url){ toast('Share a recipe page link to import it'); return true; }
-  tab = 'groceries'; pSeg = 'meals'; render(); importLink(url); return true;
+  tab = 'pantry'; pSeg = 'meals'; render(); importLink(url); return true;
 };
 
 // ---------- the planner: picks and scales stored recipes, never invents one ----------
