@@ -2156,15 +2156,17 @@ async function importLink(link){
   if (!url){ toast('That isn’t a web link'); return; }
   if (!navigator.onLine || !hubOn()){ toast('Importing a recipe needs internet. You can type it in instead.'); return openRecipeForm({ url }); }
   openSheet(`<h3>Reading the recipe…</h3><p class="muted">${esc(url)}</p>`);
-  let j; try { j = await bankCall('/recipe-import', { url }); } catch (e){ j = { ok:false, error:e.message, url }; }
+  let j; const mdbId = url.match(/themealdb\.com\/meal\/(\d+)/i)?.[1];
+  try { j = mdbId ? await bankCall('/mealdb', { id:mdbId }).then(x => x.recipes?.[0] ? { ok:true, recipe:{ ...x.recipes[0], source:'mealdb' } } : { ok:false, url })
+                  : await bankCall('/recipe-import', { url }); } catch (e){ j = { ok:false, error:e.message, url }; }
   if (!j.ok){
     const why = j.error || (j.blocked ? `That site didn’t let the app read the page (error ${j.blocked}).` : 'This page has no recipe data the app can read (no ingredient list in the page’s recipe information).');
     openSheet(`<h3>No recipe found</h3><p>${esc(why)}</p><p class="muted">${esc(j.site || '')} ${j.title ? `· ${esc(j.title)}` : ''}</p>
      <div class="acts"><button class="btn" data-act="rtypein">Type it in instead</button><button class="btn ghost" data-act="close">Close</button></div>`);
     rPending = { name:j.title || '', url:j.url || url, site:j.site || '' }; return;
   }
-  rPending = { ...j.recipe, source:'link' };
-  const doc = recipeDoc(rPending, 'link'), dupe = S.recipes.find(r => r.url && r.url===doc.url);
+  rPending = { source:'link', ...j.recipe };
+  const doc = recipeDoc(rPending, rPending.source), dupe = S.recipes.find(r => (r.url && r.url===doc.url) || (doc.mealdbId && r.mealdbId===doc.mealdbId));
   openSheet(recipeView(doc, `<button class="btn" data-act="rsave">${dupe ? 'Replace saved copy' : 'Save to our recipes'}</button><button class="btn ghost" data-act="close">Cancel</button>`) +
     `<p class="muted" style="font-size:12px">Kept for our family only, with the link back to ${esc(doc.site)}. Check the amounts read right; you can edit it after saving.</p>`);
 }

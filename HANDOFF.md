@@ -193,4 +193,10 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   Cheapest store: per store subtotal, X of Y priced, unknown items, low-coverage warning, 2-store split over threshold.
   Ask AI: `meal_plan`, `where_to_shop` (read), `plan_meal` (stored recipe names only, held for Confirm).
 - Tested (AI planner era, v83-v93): list 11 items no duplicates, Walmart subtotal checked by hand ($21.11), pantry
-  allocation, kill/relaunch, Back, Ask AI tonight/where to shop, swap, budget. Recipe planner: see §1.
+  allocation, kill/relaunch, Back, Ask AI tonight/where to shop, swap, budget.
+- Tested 2026-12-07 (v97-v103, S26 Ultra): imported by link Budget Bytes (via Share), Ontario Foodland, Natasha's
+  Kitchen; Share also from a closed app; Wikipedia -> "No recipe found" + "Type it in instead" (title + link filled);
+  TheMealDB search (free key). Plan from the library: 6 dinners in ~1 s, all stored recipes, $43.62 of $70, beef and
+  chicken twice at most; swap gave a different recipe instantly. Ask AI planned a stored recipe (held for Confirm,
+  cancelled) and refused an invented one. Not tested: "nothing fits" message, TheMealDB top-up while planning (library
+  had 55 recipes), saving a typed recipe. Old family recipes have no amounts -> estimated (marked) until edited.
