@@ -19,7 +19,9 @@ Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\L
 - **2026-12-06 ~21:30: Firestore free daily quota ran out** (Worker got 429, so AI/flyers/bank all failed until 3 am
   Eastern). Fixed on the branch (v91): only ~3 months of `txns` are live, older months load on demand; the Worker
   remembers members and AI state for a few minutes; Settings > Database use shows today's reads (this phone, other
-  phone, Worker) and what read most. Not yet verified against the server (quota still out when built).
+  phone, Worker) and what read most. Verified 2026-12-07: a cold start cost ~1,350 reads for
+  3 months of txns + 616 once for history (was up to 8,000 for txns alone); Worker 13 reads all morning; old months
+  (May, June) load on demand. The other phone shows in Database use only once it runs this build.
 - **Pending check (2026-12-07):** the first daily money review on the live Worker after the merge. Settings shows
   "Last money review: date · answered by ...". Result: _not checked yet_ (update this line).
 - Confirm on a chat change needs internet (it is claimed in a Firestore transaction so it runs once on both phones).
@@ -192,4 +194,5 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   pantry allocation checked (Beef noodles x3: Fri and Sat each take one); list: 11 items, no duplicates, grouped by store
   with deals; Walmart subtotal checked by hand ($21.11 = 11.18 + 0.15 + 1.97 + 3.93 + 2.98 + 0.90; the onion/potato lines
   then turned out to match perogies, fixed); kill/relaunch keeps drafts and plan; Back closes sheet -> Today -> exits.
-  Not yet tested (Worker down, Firestore quota): single swap, Ask AI tonight/where to shop, budget after the price fixes.
+  2026-12-07 (v91): swap 3.5 s; week $66.36 of $70; Ask AI "dinner tonight" (2.0 s) and "where to shop" (Walmart,
+  1.2 s) correct. Found: the cheaper redo after a swap skipped the repeat check (tonight's stir-fry came back) -> fixed.
