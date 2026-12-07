@@ -13,6 +13,8 @@ Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\L
   Confirm), a non-existent bill ("can't find" instead of Confirm). Delete the to-do "Sync test from Claude (delete me)".
 - **2026-12-06: free AI provider chain merged to main** (branch `ai/provider-chain`, `/code-review ultra` findings
   fixed). See §10. Keys `GROQ_API_KEY`, `OPENROUTER_API_KEY` are GitHub secrets -> Worker secrets.
+- **Firestore free quota:** ran out 2026-12-06 (all Worker routes failed until 3 am). Fixed (see §8): a cold start now
+  costs ~1,350 reads for transactions instead of up to 8,000. Settings > Database use shows today's reads.
 - **Checked 2026-12-07:** the first daily money review on the live Worker after the merge ran on schedule and was
   answered by Groq GPT-OSS 120B (Settings: "Last money review: 2026-12-07 · answered by Groq · GPT-OSS 120B"). The
   previous evening's Firestore quota outage had reset by then and did not stop it.
@@ -93,6 +95,14 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   looks everything else up with read tools. In the chat, every write tool waits for the user's Confirm tap (the
   quick-add bar still writes at once, with Undo). History = earlier questions only (no old answers to copy).
   Free Gemma passes the stress test with tools, so the Claude relay stays optional (no "smart mode" needed yet).
+
+- 2026-12 Firestore reads (after the 2026-12-06 quota outage): the app listens to `txns` with `date >= 1st of the month
+  ~92 days ago` (forecast 60 d, leaks 90 d, week summary 8 weeks fit); `needTx(from)` / `ensureTxns(from)` fetch older
+  months for month view, tax, debts, Ask AI tools, statement import (phone cache if already fetched today). Read counts
+  per phone in localStorage, shared via `households/{hid}/meta/reads-{Pacific day}` (one write per 10 min). Worker:
+  verified token -> uid and membership remembered in memory up to 10 min (never past token expiry; only positive
+  results); AI usage/state cached 20-30 s; Worker reads/writes counted into `fsUsage/{day}`, shown via `/fs-usage`.
+  Settings > Database use shows today's reads (this phone, other phone, Worker). A 429 from Firestore is a plain message.
 
 ## 9. Ask AI (branch ai/ask-ai-overhaul)
 - What it sees: `RULES()` + `SHARED()` + `CHAT_RULES` (system), then one user message: `snapshot()` (today, 7-day

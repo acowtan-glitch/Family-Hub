@@ -1,7 +1,7 @@
 import '@fontsource-variable/manrope';
 import { initializeApp } from 'firebase/app';
 import { getAuth, connectAuthEmulator, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, updateProfile } from 'firebase/auth';
-import { initializeFirestore, connectFirestoreEmulator, persistentLocalCache, persistentSingleTabManager, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, onSnapshot, query, orderBy, limit, arrayUnion, writeBatch, runTransaction } from 'firebase/firestore';
+import { initializeFirestore, connectFirestoreEmulator, persistentLocalCache, persistentSingleTabManager, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, onSnapshot, query, orderBy, limit, arrayUnion, writeBatch, runTransaction, where, getDocs, getDocsFromCache } from 'firebase/firestore';
 import Anthropic from '@anthropic-ai/sdk';
 import { readOrderFile, productKey, mergeProduct, priceMove, restockDue, GROCERY_CATS, CAT_LOC, SORT_SCHEMA, ORDER_SCHEMA } from './orders.js';
 import { classify as classifyGrocery, learnKey, sameKind, unitPrice } from './grocery.js';
@@ -71,10 +71,76 @@ function clean(coll, data, base){
   return out;
 }
 
+
+// ---------- transactions: recent months live, older ones on demand ----------
+// The listener covers the last ~3 months (from the 1st of that month). A screen or question that needs older history
+// calls needTx/ensureTxns: fetched from the server at most once a day per phone, from this phone's cache otherwise.
+let txRecent = [], txOld = new Map(), txFrom = null, txBusy = null;
+const txCut = () => { const d = pd(addDays(today(), -92)); d.setDate(1); return ymd(d); };
+function mergeTx(){ const ids = new Set(txRecent.map(t => t.id)); S.txns = [...txRecent, ...[...txOld.values()].filter(t => !ids.has(t.id))]; }
+function txTouch(coll, id, body){ if (coll==='txns' && txOld.has(id)){ if (body===null) txOld.delete(id); else txOld.set(id, { id, ...body }); } }
+async function ensureTxns(from){
+  from = /^\d{4}-\d\d-\d\d$/.test(from||'') ? from : '2000-01-01';
+  const cut = txCut(); if (!hid || from >= cut || (txFrom && from >= txFrom)) return;
+  if (txBusy) { await txBusy; return ensureTxns(from); }
+  txBusy = (async () => {
+    const to = txFrom && txFrom < cut ? txFrom : cut, q = query(collection(fs,'households',hid,'txns'), where('date','>=',from), where('date','<',to));
+    const mark = ls.get('fh-txold', {}), fresh = mark.day === today() && mark.from <= from && mark.to >= to;
+    let s = null;
+    if (fresh) s = await getDocsFromCache(q).catch(() => null);
+    if (!s || (fresh && !s.size && mark.n)){ s = await getDocs(q); countReads('txns (history)', Math.max(1, s.size)); const was = mark.day===today() && mark.from && mark.from < from ? mark.from : from; ls.set('fh-txold', { day:today(), from:was, to:cut, n:s.size }); }
+    for (const d of s.docs) txOld.set(d.id, { id:d.id, ...d.data() });
+    txFrom = from; mergeTx();
+  })().catch(e => console.log('[tx] history', e?.message)).finally(() => { txBusy = null; });
+  await txBusy;
+}
+// for screens: draw now with what's loaded, redraw when the older months arrive
+const txWant = new Set();
+function needTx(from){ if (!hid || !from || from >= txCut() || (txFrom && from >= txFrom) || txWant.has(from)) return; txWant.add(from); ensureTxns(from).then(() => { txWant.delete(from); render(); }); }
+
+// ---------- Firestore reads (approximate): the free plan allows 50,000 a day (resets at midnight Pacific) ----------
+const pacDay = () => new Date().toLocaleDateString('en-CA', { timeZone:'America/Los_Angeles' });
+const LAST_SEEN = +(localStorage.getItem('fh-lastseen') || 0); // a listener resumed within 30 min is billed only for changes
+setInterval(() => { if (document.visibilityState === 'visible') localStorage.setItem('fh-lastseen', Date.now()); }, 60e3);
+let readLog = ls.get('fh-reads', { day:'', by:{}, flushed:0 });
+function countReads(what, n){
+  if (!n) return; if (readLog.day !== pacDay()) readLog = { day:pacDay(), by:{}, flushed:0 };
+  readLog.by[what] = (readLog.by[what] || 0) + n; ls.set('fh-reads', readLog);
+}
+const readsTotal = r => Object.values(r?.by || {}).reduce((a, b) => a + b, 0);
+// this phone's count goes to households/{hid}/meta/reads-{day} (one write, at most every 10 minutes) so Settings can add up both phones
+function flushReads(force){
+  if (!hid || !me || readLog.day !== pacDay() || (!force && Date.now() - (readLog.flushed || 0) < 10 * 60e3)) return;
+  readLog.flushed = Date.now(); ls.set('fh-reads', readLog);
+  setDoc(doc(fs,'households',hid,'meta',`reads-${readLog.day}`), { [me.uid]:{ total:readsTotal(readLog), by:readLog.by, at:Date.now() } }, { merge:true }).catch(() => {});
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden'){ localStorage.setItem('fh-lastseen', Date.now()); flushReads(); } });
+async function openReads(){
+  flushReads(true);
+  const mine = readLog.day === pacDay() ? readLog : { by:{} };
+  let phones = {}, server = null;
+  try { const d = await getDoc(doc(fs,'households',hid,'meta',`reads-${pacDay()}`)); countReads('settings', 1); phones = d.exists() ? d.data() : {}; } catch {}
+  if (hubOn()) try { server = await bankCall('/fs-usage'); } catch {}
+  const top = by => Object.entries(by || {}).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => `${esc(k)} ${v.toLocaleString('en-CA')}`).join(' · ') || 'none yet';
+  const others = Object.entries(phones).filter(([u]) => u !== me.uid);
+  const sTot = server ? readsTotal({ by:server.reads }) : 0, total = readsTotal(mine) + others.reduce((a, [, v]) => a + (+v.total || 0), 0) + sTot;
+  openSheet(`<h3>Database use today <small>approximate</small></h3>
+   <p class="muted" style="margin-top:0">The free plan allows 50,000 reads and 20,000 writes a day; it resets at 3 am (midnight Pacific). When it runs out, Ask AI, flyers and bank sync stop until then.</p>
+   <div class="card"><b>About ${total.toLocaleString('en-CA')} reads</b> of 50,000 <div style="background:var(--soft);border-radius:6px;height:8px;margin-top:8px"><div style="width:${Math.min(100, total / 500)}%;height:8px;border-radius:6px;background:${total > 40000 ? 'var(--warn)' : 'var(--hi)'}"></div></div></div>
+   <div class="list">
+    <div class="row"><span class="main"><span class="t">This phone: ${readsTotal(mine).toLocaleString('en-CA')}</span><span class="m">${top(mine.by)}</span></span></div>
+    ${others.map(([u, v]) => `<div class="row"><span class="main"><span class="t">${esc(nm(u))}’s phone: ${(+v.total || 0).toLocaleString('en-CA')}</span><span class="m">${top(v.by)} · updated ${esc(ago(+v.at || 0))}</span></span></div>`).join('')}
+    <div class="row"><span class="main"><span class="t">Hub server: ${server ? sTot.toLocaleString('en-CA') : '?'}</span><span class="m">${server ? `${top(server.reads)} · writes ${readsTotal({ by:server.writes }).toLocaleString('en-CA')}` : 'not reachable'}</span></span></div>
+   </div>
+   <p class="muted" style="font-size:12px">Phones count what Firestore sends them (a restart after 30 minutes re-reads every live list; transactions are limited to the last 3 months and older ones load only when needed). The other phone updates its number every 10 minutes while open.</p>
+   <div class="acts"><button class="btn ghost" data-act="close">Close</button></div>`);
+}
+
 // ---------- data writes (one at a time per document) ----------
 const Q = {};
 const ref = (coll,id) => doc(fs,'households',hid,coll,id);
 function w(coll,id,body){
+  txTouch(coll, id, body);
   const key = coll+'/'+id;
   Q[key] = (Q[key]||Promise.resolve()).then(() => body===null ? deleteDoc(ref(coll,id)) : setDoc(ref(coll,id), body))
     .then(() => console.log(`[sync] server confirmed ${body===null?'delete':'write'} ${coll}`)) // resolves only when Firestore's server has it
@@ -84,6 +150,7 @@ function w(coll,id,body){
 // Write at once, without waiting for the server to confirm earlier writes to the same doc (w() queues behind them, which
 // offline means "never"). Firestore applies it to the local cache immediately and sends it when back online.
 function wNow(coll,id,body){
+  txTouch(coll, id, body);
   const p = setDoc(ref(coll,id), body).catch(e => toast(e?.code==='permission-denied' ? 'You don’t have access to change this hub.' : 'Could not save. It will retry when you’re back online.'));
   Q[coll+'/'+id] = p; return p;
 }
@@ -98,6 +165,7 @@ async function putMany(list){
   const stamp = Date.now();
   const items = list.map(([coll,id,body]) => { const b = { ...body }; delete b.id; b.updated = stamp; if (me) b.by = b.by || me.uid; const arr = S[coll], i = arr.findIndex(x => x.id===id); if (i>=0) arr[i] = { id, ...b }; else arr.push({ id, ...b }); return [coll,id,b]; });
   render();
+  items.forEach(([c, id, b]) => txTouch(c, id, b));
   for (let k = 0; k < items.length; k += 400){ const wb = writeBatch(fs); items.slice(k, k+400).forEach(([coll,id,b]) => wb.set(ref(coll,id), b)); await wb.commit(); }
 }
 // Earlier imports could add the same subscription twice under slightly different spellings: keep one.
@@ -122,7 +190,7 @@ function saveHome(patch){ S.home = { ...S.home, ...patch }; render(); return upd
 // ---------- derived ----------
 const ym0 = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}`; };
 const ym = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth()+mOff); return `${d.getFullYear()}-${pad(d.getMonth()+1)}`; };
-function month(key){ const tx = S.txns.filter(t => String(t.date).startsWith(key)); const inc = tx.filter(t => t.kind==='income').reduce((a,t)=>a+(+t.amount||0),0); const out = tx.filter(t => t.kind!=='income').reduce((a,t)=>a+(+t.amount||0),0); const by = {}; tx.filter(t => t.kind!=='income').forEach(t => by[t.category||'Other'] = (by[t.category||'Other']||0)+(+t.amount||0)); return { tx, inc, out, by }; }
+function month(key){ needTx(`${key}-01`); const tx = S.txns.filter(t => String(t.date).startsWith(key)); const inc = tx.filter(t => t.kind==='income').reduce((a,t)=>a+(+t.amount||0),0); const out = tx.filter(t => t.kind!=='income').reduce((a,t)=>a+(+t.amount||0),0); const by = {}; tx.filter(t => t.kind!=='income').forEach(t => by[t.category||'Other'] = (by[t.category||'Other']||0)+(+t.amount||0)); return { tx, inc, out, by }; }
 const openBills = () => S.bills.filter(b => !b.paidOn).sort((a,b) => String(a.due).localeCompare(b.due));
 const isSub = b => b.type==='subscription';
 const perMonth = b => (+b.amount||0) * ({ weekly:52/12, biweekly:26/12, monthly:1, yearly:1/12 }[b.repeat] ?? 0);
@@ -204,7 +272,7 @@ function vToday(){
 const debtsNow = () => { const td = today(); return S.debts.map(d => {
   const keys = [payeeKey(d.name), d.billName ? payeeKey(d.billName) : ''].filter(Boolean), bill = S.bills.find(b => !b.paidOn && b.due && keys.includes(payeeKey(b.name)));
   const next = d.next && d.next >= td ? d.next : bill && bill.due >= td ? bill.due : d.next || (d.asOf ? nextDue(d.asOf, d.repeat||'monthly') : '');
-  return { ...d, keys, next, now:debtNow(d, S.txns, td) }; }); };
+  needTx(d.asOf); return { ...d, keys, next, now:debtNow(d, S.txns, td) }; }); };
 const debtCaps = () => debtsNow().map(d => ({ keys:d.keys, left:d.now }));
 const plural = (n, w) => `${n} ${w}${n===1?'':'s'}`;
 const until = days => days===null ? '' : days<=0 ? 'today' : days<45 ? `in ${plural(days,'day')}` : `in ${plural(Math.round(days/30.44),'month')}`;
@@ -808,6 +876,7 @@ function yearlyHtml(){
 // ---------- tax folder ----------
 const taxYear = () => { const d = new Date(); return String(d.getMonth() < 4 ? d.getFullYear()-1 : d.getFullYear()); };
 function taxData(y){
+  needTx(`${y}-01-01`);
   const ty = S.txns.filter(t => String(t.date).startsWith(y) && t.kind!=='income');
   const totals = {}; for (const t of ty) if (t.tax && TAX_TYPES[t.tax]) totals[t.tax] = Math.round(((totals[t.tax]||0) + (+t.amount||0))*100)/100;
   const guess = ty.filter(t => !t.tax && taxGuess(t)).map(t => ({ t, k:taxGuess(t) })).sort((a,b) => b.t.amount - a.t.amount);
@@ -969,7 +1038,7 @@ function openSettings(){
    ${(S.home.memory||[]).length ? `<p style="margin:8px 0 4px"><b>What it remembers</b></p><div class="list">${(S.home.memory||[]).map((m,i) => `<div class="row"><span class="main"><span class="t" style="font-weight:500">${esc(m)}</span></span><button type="button" class="btn sm ghost" data-act="memx" data-i="${i}">Forget</button></div>`).join('')}</div>` : ''}
    ${hubOn() ? '<div class="acts"><button type="button" class="btn sm ghost" data-act="rerun">Run the money review now</button></div>' : ''}
    ${hubOn() && S.home.review?.date ? `<p class="muted" style="margin:0 0 8px;font-size:12px">Last money review: ${esc(S.home.review.date)}${S.home.review.by ? ` · answered by ${esc(S.home.review.by)}` : ''}${S.home.review.tried?.length ? ` · skipped ${esc(S.home.review.tried.map(x => String(x).split(':')[0]).join(', '))}` : ''}${S.home.review.aiError ? ` · AI error: ${esc(S.home.review.aiError)}` : ''}</p>` : ''}
-   ${hubOn() && !ai ? `<div class="acts"><button type="button" class="btn sm ghost" data-act="aiuse">Free AI usage</button><button type="button" class="btn sm ghost" data-act="aiwho">Show which AI answered: ${ls.get('fh-aiwho', false)?'on':'off'}</button></div>` : ''}
+   ${hubOn() && !ai ? `<div class="acts"><button type="button" class="btn sm ghost" data-act="aiuse">Free AI usage</button><button type="button" class="btn sm ghost" data-act="reads">Database use</button><button type="button" class="btn sm ghost" data-act="aiwho">Show which AI answered: ${ls.get('fh-aiwho', false)?'on':'off'}</button></div>` : ''}
    <div class="acts"><button type="button" class="btn sm ghost" data-act="aidbg">AI debug: ${aiDbgOn?'on':'off'}</button>${aiDbgOn?'<button type="button" class="btn sm ghost" data-act="aidbgview">Open AI debug</button>':''}</div>
    <p class="muted" style="margin:0 0 8px;font-size:12px">AI debug keeps the last 10 assistant exchanges (prompt, tool calls, replies, timing) in memory on this phone only.</p>
    <label class="f"><span>Optional: Claude key (platform.claude.com, paid) — used instead of the free AI, and for receipt scanning</span><input name="aikey" type="password" autocomplete="off" placeholder="${aiKey?'Saved. Paste a new key to replace it':'sk-ant-…'}"></label>
@@ -1005,7 +1074,7 @@ document.addEventListener('click', e => {
     del:()=>{ const f = $('sheet').querySelector('form'); closeSheet(); del(f.dataset.c, f.dataset.id); },
     pay:()=>pay(id), done:()=>doneTask(id), bought:()=>bought(id),
     qty:()=>{ const i = S.items.find(x => x.id===id); if (i) put('items', id, { ...i, qty:Math.max(0,(+i.qty||0)+(+t.dataset.d)) }); },
-    seg:()=>{ pSeg = t.dataset.v; render(); },
+    seg:()=>{ pSeg = t.dataset.v; render(); }, reads:openReads,
     addLow:()=>{ lowItems().filter(i => !i.onList).forEach(i => put('items', i.id, { ...i, onList:true })); toast('Running-low items added'); },
     mprev:()=>{ mOff--; render(); }, mseg:()=>{ mSeg = t.dataset.v; render(); scrollTo(0,0); }, goplan:()=>{ tab = 'money'; mSeg = t.dataset.v; render(); scrollTo(0,0); },
     adddebt:()=>{ const b = S.bills.find(x => x.id===id); debtBill = b?.name || null; openForm('debts'); const f = $('sheet').querySelector('form'); if (b){ f.elements.name.value = b.name; f.elements.payment.value = b.amount; f.elements.repeat.value = ['weekly','biweekly','monthly'].includes(b.repeat) ? b.repeat : 'monthly'; if (b.due) f.elements.next.value = b.due; } f.elements.balance.focus(); },
@@ -1390,6 +1459,9 @@ function moneyView(v){
 // Runs one tool. Every change is logged with a way to undo it.
 async function runTool(name, input, log = []){
   const inp = fixArgs(name, input && typeof input==='object' ? input : {});
+  const histFrom = { find_transactions:inp.from || addDays(today(), -400), spending_summary:inp.from, set_category_for_payee:addDays(today(), -400),
+    money_view:inp.view==='tax' ? `${taxYear()}-01-01` : ['months','debt'].includes(inp.view) ? addDays(today(), -400) : '' }[name];
+  if (histFrom) await ensureTxns(histFrom);
   const coll = inp.collection;
   if (['add_record','update_record','delete_record'].includes(name) && !COLL_ENUM.includes(coll)) throw new Error(`collection must be one of ${COLL_ENUM.join(', ')}`);
   if (name==='search_records') return searchRecords(inp);
@@ -2218,6 +2290,7 @@ async function onStatement(e){
       for (const s of j.subscriptions||[]) rows.push({ i:i++, src, sub:s, skip:true });
     }
     // Duplicates: exact match with an earlier import, or a hand-entered item with the same amount within 3 days.
+    await ensureTxns(rows.map(r => r.date).filter(Boolean).sort()[0]);
     const fps = new Set(S.txns.map(x => x.fp).filter(Boolean)), used = new Set();
     for (const r of rows){ if (r.skip) continue;
       let dup = fps.has(r.fp);
@@ -2402,9 +2475,16 @@ function openHub(id){
   hid = id; mountShell(); render(); sync('syncing'); checkUpdate();
   const timer = setTimeout(() => { if (!navigator.onLine) sync('off'); }, 10000);
   unsubs.push(onSnapshot(doc(fs,'households',hid), { includeMetadataChanges:true }, s => { S.home = s.exists() ? s.data() : {}; if (!s.metadata.fromCache){ clearTimeout(timer); sync('live'); } render(); }, () => sync('off')));
+  txRecent = []; txOld = new Map(); txFrom = null;
   for (const c of COLLS){
-    const q = c==='txns' ? query(collection(fs,'households',hid,c), orderBy('date','desc'), limit(8000)) : collection(fs,'households',hid,c);
-    unsubs.push(onSnapshot(q, { includeMetadataChanges:false }, s => { S[c] = s.docs.map(d => ({ id:d.id, ...d.data() })); if ((c==='bills' || c==='txns') && !s.metadata.fromCache) dedupeBills(); if (c==='txns') applyRules(); render(); }, () => sync('off')));
+    // transactions: only the recent months are live (a restart re-reads far fewer documents); older ones on demand
+    const q = c==='txns' ? query(collection(fs,'households',hid,c), where('date','>=',txCut()), orderBy('date','desc')) : collection(fs,'households',hid,c);
+    let first = true;
+    unsubs.push(onSnapshot(q, { includeMetadataChanges:true }, s => {
+      if (!s.metadata.fromCache){ countReads(c, first ? (Date.now() - LAST_SEEN > 30*60e3 ? Math.max(1, s.size) : s.docChanges().length) : s.docChanges().length); first = false; }
+      if (!s.docChanges().length && S[c].length + s.size > 0 && !(c==='txns' && !txRecent.length && s.size)) return; // metadata only: nothing to redraw
+      if (c==='txns'){ txRecent = s.docs.map(d => ({ id:d.id, ...d.data() })); mergeTx(); } else S[c] = s.docs.map(d => ({ id:d.id, ...d.data() }));
+      if ((c==='bills' || c==='txns') && !s.metadata.fromCache) dedupeBills(); if (c==='txns') applyRules(); render(); }, () => sync('off')));
   }
   let chatFirst = true;
   unsubs.push(onSnapshot(query(collection(fs,'households',hid,'chat'), orderBy('at','desc'), limit(120)), s => {

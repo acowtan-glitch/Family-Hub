@@ -29,18 +29,25 @@ const nextUtcMidnight = () => { const d = new Date(); d.setUTCHours(24, 0, 0, 0)
 const torontoDay = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Toronto' });
 
 // ---------- usage and provider state (Firestore: aiUsage/{UTC day}, aiChain/state) ----------
+// short in-memory caches per Worker instance, so an AI call doesn't re-read Firestore each time
+let usedMemo = { day:'', v:0, at:0 }, stateMemo = null, stateAt = 0;
 export async function usedToday(env, getDoc){
+  if (usedMemo.day === dayKey() && Date.now() - usedMemo.at < 30000) return usedMemo.v;
   const d = await getDoc(env, `aiUsage/${dayKey()}`);
-  return +(d?.neurons || 0);
+  usedMemo = { day:dayKey(), v:+(d?.neurons || 0), at:Date.now() }; return usedMemo.v;
 }
 async function addUsage(env, fs, pid, tokens, neurons){
   const t = [{ fieldPath:`calls_${pid}`, increment:{ integerValue:'1' } }, { fieldPath:`tokens_${pid}`, increment:{ integerValue:String(Math.round(tokens)) } }];
+  if (neurons && usedMemo.day === dayKey()) usedMemo.v += neurons;
   if (neurons) t.push({ fieldPath:'neurons', increment:{ doubleValue:Math.round(neurons * 100) / 100 } }, { fieldPath:'calls', increment:{ integerValue:'1' } });
   await fs.commit(env, [{ transform:{ document:fs.docName(env, `aiUsage/${dayKey()}`), fieldTransforms:t } }]);
 }
 const neuronsOf = u => (u?.prompt_tokens || 0) * NEURONS_IN + (u?.completion_tokens || 0) * NEURONS_OUT;
-async function getState(env, fs){ return (await fs.getDoc(env, 'aiChain/state').catch(() => null)) || {}; }
-async function saveState(env, fs, patch){ await fs.commit(env, [fs.mergeW(env, 'aiChain/state', patch)]).catch(() => {}); }
+async function getState(env, fs){
+  if (stateMemo && Date.now() - stateAt < 20000) return stateMemo;
+  stateMemo = (await fs.getDoc(env, 'aiChain/state').catch(() => null)) || {}; stateAt = Date.now(); return stateMemo;
+}
+async function saveState(env, fs, patch){ if (stateMemo) stateMemo = { ...stateMemo, ...patch }; await fs.commit(env, [fs.mergeW(env, 'aiChain/state', patch)]).catch(() => {}); }
 
 class ProviderError extends Error {
   // kind: limit (rate limit / quota: skip until `until`), down (outage, timeout), bad (malformed reply: just try the next one)

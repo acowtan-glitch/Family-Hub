@@ -32,6 +32,8 @@ const docName = (env, path) => `projects/${env.FIREBASE_PROJECT}/databases/(defa
 async function fsFetch(env, url, init = {}){
   const r = await fetch(url, { ...init, headers:{ 'content-type':'application/json', authorization:`Bearer ${await googleToken(env)}`, ...(init.headers||{}) } });
   if (r.status === 404) return null;
+  // the free Firestore plan has a daily limit; it resets at midnight Pacific time (3 am Eastern)
+  if (r.status === 429) throw new Fail('The family database has used today’s free limit. It resets at 3 am; your phones still show and save everything, and it syncs then.', 503);
   if (!r.ok) throw new Fail(`Firestore ${r.status}: ${(await r.text()).slice(0,200)}`, 500);
   return r.json();
 }
@@ -41,12 +43,32 @@ const toF = o => Object.fromEntries(Object.entries(o).filter(([,v]) => v !== und
 const fromV = v => 'stringValue' in v ? v.stringValue : 'integerValue' in v ? Number(v.integerValue) : 'doubleValue' in v ? v.doubleValue : 'booleanValue' in v ? v.booleanValue
   : 'nullValue' in v ? null : 'arrayValue' in v ? (v.arrayValue.values||[]).map(fromV) : 'mapValue' in v ? fromF(v.mapValue.fields||{}) : 'timestampValue' in v ? v.timestampValue : null;
 const fromF = f => Object.fromEntries(Object.entries(f||{}).map(([k,v]) => [k, fromV(v)]));
-const getDoc = async (env, path) => { const d = await fsFetch(env, `${fsBase(env)}/${path}`); return d ? { id:d.name.split('/').pop(), ...fromF(d.fields) } : null; };
+// ---------- Firestore use counter (the free plan allows 50,000 reads and 20,000 writes a day, Pacific time) ----------
+// Counted per Worker instance in memory and added to fsUsage/{day} at most once a minute (one write).
+const FSC = { day:'', reads:{}, writes:{}, at:0, dirty:0 };
+const pacDay = () => new Date().toLocaleDateString('en-CA', { timeZone:'America/Los_Angeles' });
+function fsCount(kind, path, n = 1){
+  const d = pacDay(); if (FSC.day !== d){ Object.assign(FSC, { day:d, reads:{}, writes:{}, dirty:0 }); }
+  const k = (String(path).replace(/^households\/[^/]+\/?/, '').split('/')[0] || 'household').replace(/[^A-Za-z0-9_]/g, '').slice(0, 30) || 'other';
+  FSC[kind][k] = (FSC[kind][k] || 0) + n; FSC.dirty += n;
+}
+async function flushFs(env, force){
+  if (!FSC.dirty || (!force && Date.now() - FSC.at < 60000)) return;
+  const { day, reads, writes } = FSC; Object.assign(FSC, { reads:{}, writes:{}, dirty:0, at:Date.now() });
+  const t = [...Object.entries(reads).map(([k, n]) => ({ fieldPath:`r_${k}`, increment:{ integerValue:String(n) } })),
+    ...Object.entries(writes).map(([k, n]) => ({ fieldPath:`w_${k}`, increment:{ integerValue:String(n) } }))];
+  if (t.length) await fsFetch(env, `${fsBase(env)}:commit`, { method:'POST', body:JSON.stringify({ writes:[{ transform:{ document:docName(env, `fsUsage/${day}`), fieldTransforms:t } }] }) }).catch(() => {});
+}
+const fsPending = () => ({ day:FSC.day, reads:{ ...FSC.reads }, writes:{ ...FSC.writes } });
+const getDoc = async (env, path) => { fsCount('reads', path); const d = await fsFetch(env, `${fsBase(env)}/${path}`); return d ? { id:d.name.split('/').pop(), ...fromF(d.fields) } : null; };
 async function runQuery(env, parent, structuredQuery){
   const rows = await fsFetch(env, `${fsBase(env)}${parent ? '/'+parent : ''}:runQuery`, { method:'POST', body:JSON.stringify({ structuredQuery }) }) || [];
-  return rows.filter(r => r.document).map(r => ({ id:r.document.name.split('/').pop(), ...fromF(r.document.fields) }));
+  const out = rows.filter(r => r.document).map(r => ({ id:r.document.name.split('/').pop(), ...fromF(r.document.fields) }));
+  fsCount('reads', `${parent ? parent + '/' : ''}${structuredQuery.from?.[0]?.collectionId || ''}`, Math.max(1, out.length)); // an empty result still costs one read
+  return out;
 }
 async function commit(env, writes){
+  for (const w of writes) fsCount('writes', String(w.update?.name || w.delete || w.transform?.document || '').replace(/^.*\/documents\//, ''));
   for (let i = 0; i < writes.length; i += 400)
     await fsFetch(env, `${fsBase(env)}:commit`, { method:'POST', body:JSON.stringify({ writes:writes.slice(i, i+400) }) });
 }
@@ -57,15 +79,26 @@ const delW = (env, path) => ({ delete:docName(env, path) });
 const FS = { getDoc, runQuery, commit, mergeW, delW, docName, token:googleToken };
 
 // ---------- who is calling ----------
+const TOKENS = new Map(), MEMBERS = new Map(), MEMO_MS = 10 * 60e3;
 async function member(env, req, hid){
   const idToken = (req.headers.get('authorization')||'').replace(/^Bearer\s+/i, '');
   if (!idToken || !hid || !/^[A-Za-z0-9_-]{6,64}$/.test(hid)) throw new Fail('Sign in again and retry.', 401);
   const authHost = env.AUTH_EMULATOR ? `${env.AUTH_EMULATOR}/identitytoolkit.googleapis.com` : 'https://identitytoolkit.googleapis.com';
-  const r = await fetch(`${authHost}/v1/accounts:lookup?key=${env.FIREBASE_API_KEY}`, { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({ idToken }) });
-  const uid = r.ok ? (await r.json()).users?.[0]?.localId : null;
-  if (!uid) throw new Fail('Sign in again and retry.', 401);
+  // Remembered for up to 10 minutes per Worker instance (never past the token's own expiry), so every request doesn't
+  // cost a Firestore read. Only confirmed members are remembered; a removed member keeps access for at most 10 minutes.
+  const now = Date.now(), seen = TOKENS.get(idToken);
+  let uid = seen && seen.exp > now ? seen.uid : null;
+  if (!uid){
+    const r = await fetch(`${authHost}/v1/accounts:lookup?key=${env.FIREBASE_API_KEY}`, { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({ idToken }) });
+    uid = r.ok ? (await r.json()).users?.[0]?.localId : null;
+    if (!uid) throw new Fail('Sign in again and retry.', 401);
+    let exp = now + MEMO_MS; try { exp = Math.min(exp, JSON.parse(atob(idToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp * 1000); } catch {}
+    if (TOKENS.size > 200) TOKENS.clear(); TOKENS.set(idToken, { uid, exp });
+  }
+  const mk = `${uid}|${hid}`; if ((MEMBERS.get(mk) || 0) > now) return uid;
   const home = await getDoc(env, `households/${hid}`);
   if (!home || !(home.members||[]).includes(uid)) throw new Fail('You are not a member of this hub.', 403);
+  if (MEMBERS.size > 200) MEMBERS.clear(); MEMBERS.set(mk, now + MEMO_MS);
   return uid;
 }
 
@@ -311,6 +344,9 @@ async function handle(req, env, ctx){
       return J({ ok:true, ...r });
     } catch (e){ if (e.code === 'AI_RESTING' || e.code === 'AI_DOWN') return J({ error:e.message, code:e.code, until:e.until, tried:e.tried }, e.status); throw e; }
   }
+  if (path === '/fs-usage'){ const p = fsPending(), d = await getDoc(env, `fsUsage/${pacDay()}`).catch(() => null) || {};
+    const sum = pre => { const o = {}; for (const [k, v] of Object.entries(d)) if (k.startsWith(pre)) o[k.slice(2)] = +v || 0; for (const [k, v] of Object.entries(pre==='r_' ? p.reads : p.writes)) if (p.day===pacDay()) o[k] = (o[k] || 0) + v; return o; };
+    return J({ ok:true, day:pacDay(), reads:sum('r_'), writes:sum('w_') }); }
   if (path === '/ai-usage') return J({ ok:true, used:Math.round(await AI.usedToday(env, getDoc)), daily:AI.DAILY, ...(await AI.usage(env, FS)) });
   // This week's flyer prices (Flipp's public search) for the household's postal code; cached 6 h per search.
   if (path === '/flyers'){
@@ -364,10 +400,11 @@ export default {
   async fetch(req, env, ctx){
     try { return await handle(req, env, ctx); }
     catch (e){ return J({ error:e.message || 'Something went wrong' }, e.status || 500); }
+    finally { ctx.waitUntil(flushFs(env).catch(() => {})); }
   },
   async scheduled(event, env, ctx){
     const items = await runQuery(env, '', { from:[{ collectionId:'plaidItems' }] });
     // Sync banks first, then the once-a-day review for each household (skips if already done today).
-    ctx.waitUntil(syncAll(env, items).then(async () => { for (const hid of [...new Set(items.map(i => i.hid))]) await reviewAndTell(env, hid).catch(() => {}); }));
+    ctx.waitUntil(syncAll(env, items).then(async () => { for (const hid of [...new Set(items.map(i => i.hid))]) await reviewAndTell(env, hid).catch(() => {}); }).finally(() => flushFs(env, true).catch(() => {})));
   },
 };
