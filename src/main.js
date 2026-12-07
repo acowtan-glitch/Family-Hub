@@ -2017,9 +2017,9 @@ const MEAL_SYS = 'You plan home-cooked family meals for a household in Ontario, 
 function mealPrompt(slots, keep, cheaper){
   const P = mealPrefs(), sv = P.servings, pp = weekBudget(P, sv) / (7 * sv), learned = S.home.learned || {};
   const pantry = leftover(keep, planPantry()).sort((a, b) => a.days - b.days);
-  const kind = p => p.cat==='Pantry' ? ' (packaged)' : p.cat==='Frozen' || p.location==='Freezer' ? ' (frozen)' : '';
+  const kind = p => produceKind(p.name, p.cat)==='fruit' ? ' (fruit)' : p.cat==='Pantry' ? ' (packaged)' : p.cat==='Frozen' || p.location==='Freezer' ? ' (frozen)' : '';
   const amt = p => kind(p) + (p.rest.loose ? (p.rest.a > 1 ? ` x${Math.round(p.rest.a)}` : '') : ` ${amountText(p.rest)}`);
-  const soon = pantry.filter(p => p.days <= 5 || (['Produce','Meat & fish','Dairy & eggs'].includes(p.cat) && p.days <= 8)), rest = pantry.filter(p => !soon.includes(p));
+  const soon = pantry.filter(p => ['Produce','Meat & fish','Dairy & eggs','Bakery'].includes(p.cat) && p.days <= 8), rest = pantry.filter(p => !soon.includes(p));
   const deals = (S.home.flyers?.results || []).map(r => { const d = (r.deals||[]).find(x => sameKind(r.q, x.name)); const c = classifyGrocery(r.q, learned)?.cat;
     return d && !NOT_FOOD.has(c) && !['Snacks','Drinks'].includes(c) ? `${r.q} ${fmt(d.price)}${d.unit?'/'+d.unit:''} (${d.store})` : ''; }).filter(Boolean).slice(0, 12);
   const usual = S.products.filter(p => !NOT_FOOD.has(p.cat) && !['Snacks','Drinks'].includes(p.cat)).sort((a, b) => (b.count||0) - (a.count||0)).slice(0, 12).map(pname);
@@ -2033,15 +2033,32 @@ function mealPrompt(slots, keep, cheaper){
     `We usually buy: ${usual.join(', ') || 'unknown'}.`,
     S.recipes.length ? `Family recipes (reuse one when it fits): ${S.recipes.slice(0, 12).map(r => r.name).join(', ')}.` : '',
     `Already planned this week (don't repeat; vary the main protein): ${keep.map(m => `${day(m.date)} ${m.name}`).join('; ') || 'nothing'}.`,
-    `Rules: real, everyday dishes a family would cook, each a different main dish. Use the Use-first items before they spoil where they fit naturally, then other things in the house, then flyer deals, then what we usually buy; buying fresh ingredients is fine. Items are what their product name says (packaged "Beef noodles" are instant noodles, not beef; "Peach slices" are canned fruit). Fruit goes on the side or as dessert, never inside a savoury dish. Each meal: about half the plate vegetables or fruit, a quarter protein, a quarter whole grains (Canada's Food Guide). When you use something we have, write its name as listed. Amounts for ${sv} servings: unit each only for whole pieces (eggs, onions, peppers, chicken breasts, tortillas); g or ml for everything else (pasta, rice, perogies, cheese, bread, meat by weight). staple=true only for small amounts of oil, butter, salt, pepper, spices, dried herbs, vinegar, sugar, flour, soy sauce, ketchup or mustard. 3 to 6 short steps; mins = total time; weeknight dinners under 45 minutes${P.lunches ? '; lunches quick, leftovers welcome' : ''}. n = the meal's number above.`
+    `Rules: real, everyday dishes a family would cook; no two meals alike (different main ingredient and style). Use the Use-first items before they spoil where they fit naturally, then other things in the house, then flyer deals, then what we usually buy; buying fresh ingredients is fine. Items are what their product name says (packaged "Beef noodles" are instant noodles, not beef; "Peach slices" are canned fruit). Fruit goes on the side or as dessert, never inside a savoury dish. Each meal: about half the plate vegetables or fruit, a quarter protein, a quarter whole grains (Canada's Food Guide). When you use something we have, write its name as listed. Amounts for ${sv} servings: unit each only for whole pieces (eggs, onions, peppers, chicken breasts, tortillas); g or ml for everything else (pasta, rice, perogies, cheese, bread, meat by weight). staple=true only for small amounts of oil, butter, salt, pepper, spices, dried herbs, vinegar, sugar, flour, soy sauce, ketchup or mustard. 3 to 6 short steps; mins = total time; weeknight dinners under 45 minutes${P.lunches ? '; lunches quick, leftovers welcome' : ''}. n = the meal's number above.`,
+    `Reply with only this JSON: {"meals":[{"n":1,"name":"...","mins":30,"ingredients":[{"name":"...","qty":400,"unit":"g","staple":false}],"steps":["..."]}]}`
   ].filter(Boolean).join('\n');
 }
+// The whole provider chain answers (Groq Qwen gave the best meals); the reply is read leniently. If it isn't usable,
+// one retry with a strict JSON schema (Groq GPT-OSS / Cloudflare).
+const looseJson = t => { t = String(t||'').replace(/```(?:json)?/gi, ''); const a = t.indexOf('{'), b = t.lastIndexOf('}'); try { return JSON.parse(t.slice(a, b + 1)); } catch { return {}; } };
 async function askMeals(slots, keep, cheaper){
-  const j = await bankCall('/ai', { messages:[{ role:'system', content:MEAL_SYS }, { role:'user', content:mealPrompt(slots, keep, cheaper) }], json:MEAL_SCHEMA, max:4000, ...aiTestOpts() });
-  let r = {}; try { r = JSON.parse(j.message?.content || '{}'); } catch {}
-  aiLog('mealplan-call', { slots:slots.length, provider:j.provider, ms:j.ms, failover:j.failover });
-  return cleanMeals(r, slots.length);
+  const messages = [{ role:'system', content:MEAL_SYS }, { role:'user', content:mealPrompt(slots, keep, cheaper) }], tr = traceStart(MEAL_SYS, messages.slice(1)), t0 = Date.now();
+  let got = [];
+  for (const strict of [false, true]){
+    const st = { ms:0, chars:JSON.stringify(messages).length, finish:'', reply:'', calls:[] }, s0 = Date.now(); tr?.steps.push(st);
+    try {
+      const j = await bankCall('/ai', { messages, ...(strict ? { json:MEAL_SCHEMA } : {}), max:4000, ...aiTestOpts() });
+      Object.assign(st, { ms:Date.now() - s0, finish:j.finish || '', reply:j.message?.content || '', provider:j.label || j.provider, failover:j.failover?.length ? j.failover : undefined });
+      got = cleanMeals(looseJson(j.message?.content), slots.length);
+      aiLog('mealplan-call', { slots:slots.length, got:got.length, strict, provider:j.provider, ms:j.ms, failover:j.failover });
+    } catch (e){ st.ms = Date.now() - s0; if (tr) tr.error = String(e?.message || e); if (strict || e?.code==='AI_RESTING') throw e; }
+    if (got.length >= slots.length) break;
+  }
+  if (tr) tr.ms = Date.now() - t0;
+  return got;
 }
+// a new meal that is basically one we already have ("Beef stir-fry" twice) is dropped and planned again
+const alike = (a, b) => { const x = new Set(foodKey(a).split(' ').filter(Boolean)), y = foodKey(b).split(' ').filter(Boolean); if (!x.size || !y.length) return false;
+  return y.filter(w => x.has(w)).length / Math.min(x.size, y.length) >= 0.75; };
 // Plan the given slots (locked meals are skipped): 2, 2, then the rest, so dinners fill in as they arrive and each
 // part knows what the earlier ones already use from the pantry. Then one cheaper redo if the week is over budget.
 async function planWeek(targets, label = 'Planning'){
@@ -2059,7 +2076,14 @@ async function planWeek(targets, label = 'Planning'){
   const draftOf = (x, m) => ({ date:x.date, slot:x.slot, name:m.name, mins:m.mins, servings:P.servings, ingredients:m.ingredients, steps:m.steps, locked:false, by:me.uid });
   try {
     for (const ch of chunks){
-      for (const m of await askMeals(ch, keepNow())){ const x = ch[m.n - 1], k = mealKey(x.date, x.slot); if (done.has(k)) continue; mealDraft[k] = draftOf(x, m); done.add(k); }
+      for (const m of await askMeals(ch, keepNow())){ const x = ch[m.n - 1], k = mealKey(x.date, x.slot); if (done.has(k) || keepNow().some(o => alike(o.name, m.name))) continue;
+        mealDraft[k] = draftOf(x, m); done.add(k); }
+      saveDraft(); planBusy.done = done.size; render();
+    }
+    const missing = targets.filter(x => !done.has(mealKey(x.date, x.slot)));
+    if (missing.length){ // one more try for days that came back empty or repeated an earlier meal
+      for (const m of await askMeals(missing, keepNow())){ const x = missing[m.n - 1], k = mealKey(x.date, x.slot); if (done.has(k) || keepNow().some(o => alike(o.name, m.name))) continue;
+        mealDraft[k] = draftOf(x, m); done.add(k); }
       saveDraft(); planBusy.done = done.size; render();
     }
     const wp = weekPlan();
