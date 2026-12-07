@@ -43,6 +43,11 @@ const EACH_KG = [[/egg/, 0.05], [/sweet potato|yam/, 0.25], [/onion|shallot/, 0.
   [/lettuce|romaine/, 0.5], [/cabbage/, 1], [/celery/, 0.5], [/squash/, 1], [/mushroom/, 0.02], [/tortilla|wrap/, 0.06], [/bun|roll|pita|naan/, 0.07],
   [/sausage/, 0.1], [/pork chop/, 0.2], [/fillet/, 0.15]];
 export const eachKg = n => (EACH_KG.find(([re]) => re.test(String(n).toLowerCase())) || [])[1] || null;
+// pieces in one package when the name doesn't say (a carton of eggs, a bag of tortillas)
+const PACK_N = [[/eggs?/, 12], [/tortilla|wrap/, 10], [/hot dog bun|hamburger bun|buns?/, 8], [/bagel|pita|english muffin/, 6]];
+const packN = n => (PACK_N.find(([re]) => re.test(String(n).toLowerCase())) || [])[1] || null;
+// counted in pieces ("2 eggs", "3 onions"); anything else counted "each" is a package of unknown size
+const pieces = n => !!(eachKg(n) || packN(n));
 // amount x of food `name` in dimension d (kg and L count as equal for cooking); null when it can't be converted
 export function convert(x, d, name){
   if (x.d === d) return x.a;
@@ -58,6 +63,8 @@ export function pantryAmount(item){
   if (MASS.test(u)){ const p = parsePackage(`${q} ${u}`); if (p.qty) return { a:p.qty, d:p.unit }; }
   const p = parsePackage(`${item.name} ${u}`);
   if (p.qty) return { a:p.qty * q, d:p.unit, pk:p.qty };
+  const n = p.packs > 1 ? p.packs : q <= 4 ? packN(item.name) : null; // "12 pk" eggs, or a few cartons of eggs
+  if (n) return { a:q * n, d:'each', pk:n };
   return { a:q, d:'each', loose:true };
 }
 export const amountText = x => !x ? '' : x.d === 'each' ? `${r2(x.a)}` : x.d === 'kg' ? (x.a < 1 ? `${Math.round(x.a * 1000)} g` : `${r2(x.a)} kg`)
@@ -97,7 +104,7 @@ export function allocate(meals, pantry){
     for (const p of order){
       if (need.a <= 1e-9) break;
       const L = left.get(p.id); if (L.a <= 1e-9 || !sameFood(ing.name, p.name)) continue;
-      const want = L.loose && need.d !== 'each' ? null : convert(need, L.d, ing.name);
+      const want = L.loose && (need.d !== 'each' || !pieces(ing.name)) ? null : convert(need, L.d, ing.name);
       if (want == null){ // a package or piece of unknown size covers this ingredient
         const unit = L.loose ? 1 : L.pk; if (!unit) continue;
         L.a = Math.max(0, L.a - unit); from.push({ id:p.id, name:p.name, amt:1, d:'pkg' }); need = { ...need, a:0 }; break;
@@ -126,11 +133,13 @@ export function priceOf(price, unit, name){
   if (/^lb/.test(u)) return { per:price * 2.20462, d:'kg' };
   if (/^100 ?g/.test(u)) return { per:price * 10, d:'kg' };
   const pk = parsePackage(name); if (pk.qty) return { per:price / pk.qty, d:pk.unit, pkg:price };
+  const n = pk.packs > 1 ? pk.packs : packN(name); if (n) return { per:price / n, d:'each', pkg:price };
   return { per:price, d:'each', pkg:price, loose:true };
 }
 // what amount x of food `name` costs at price pr; null when the units can't be lined up
 export function costAt(x, pr, name){
   if (x.d === 'each' && pr.d !== 'each'){ const a = convert(x, pr.d, name); return a != null ? a * pr.per : pr.pkg != null ? x.a * pr.pkg : null; }
+  if (pr.loose && x.d === 'each' && !pieces(name)) return pr.pkg; // "8 perogies" = one bag, not 8 bags
   if (x.d !== 'each' && pr.loose){ const a = convert(x, 'each', name); return a != null ? Math.max(1, Math.ceil(a - 0.2)) * pr.per : pr.pkg; } // one piece or package
   const a = convert(x, pr.d, name); return a != null ? a * pr.per : pr.pkg ?? null;
 }

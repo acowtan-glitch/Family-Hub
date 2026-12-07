@@ -1946,7 +1946,7 @@ const weekMeals = (draft = true) => weekSlots().map(x => mealAt(mealKey(x.date, 
 function planPantry(){
   const td = today();
   return S.items.filter(i => +i.qty > 0 && i.location !== 'Household').map(i => {
-    const cat = classifyGrocery(i.name, S.home.learned)?.cat || 'Other'; if (NOT_FOOD.has(cat)) return null;
+    const cat = classifyGrocery(i.name, S.home.learned)?.cat || 'Other'; if (NOT_FOOD.has(cat) || cat==='Snacks' || cat==='Drinks') return null;
     const p = i.boughtOn ? null : S.products.find(x => sameFood(i.name, pname(x)));
     const boughtOn = i.boughtOn || p?.lastDate || (i.updated ? ymd(new Date(+i.updated)) : td);
     return { id:i.id, name:i.name, qty:+i.qty, unit:i.unit || '', location:i.location, cat, openedOn:i.openedOn || '', days:daysLeft(i, { today:td, boughtOn, cat }) };
@@ -2017,7 +2017,8 @@ const MEAL_SYS = 'You plan home-cooked family meals for a household in Ontario, 
 function mealPrompt(slots, keep, cheaper){
   const P = mealPrefs(), sv = P.servings, pp = weekBudget(P, sv) / (7 * sv), learned = S.home.learned || {};
   const pantry = leftover(keep, planPantry()).sort((a, b) => a.days - b.days);
-  const amt = p => p.rest.loose ? (p.rest.a > 1 ? ` x${Math.round(p.rest.a)}` : '') : ` ${amountText(p.rest)}`;
+  const kind = p => p.cat==='Pantry' ? ' (packaged)' : p.cat==='Frozen' || p.location==='Freezer' ? ' (frozen)' : '';
+  const amt = p => kind(p) + (p.rest.loose ? (p.rest.a > 1 ? ` x${Math.round(p.rest.a)}` : '') : ` ${amountText(p.rest)}`);
   const soon = pantry.filter(p => p.days <= 5 || (['Produce','Meat & fish','Dairy & eggs'].includes(p.cat) && p.days <= 8)), rest = pantry.filter(p => !soon.includes(p));
   const deals = (S.home.flyers?.results || []).map(r => { const d = (r.deals||[]).find(x => sameKind(r.q, x.name)); const c = classifyGrocery(r.q, learned)?.cat;
     return d && !NOT_FOOD.has(c) && !['Snacks','Drinks'].includes(c) ? `${r.q} ${fmt(d.price)}${d.unit?'/'+d.unit:''} (${d.store})` : ''; }).filter(Boolean).slice(0, 12);
@@ -2032,7 +2033,7 @@ function mealPrompt(slots, keep, cheaper){
     `We usually buy: ${usual.join(', ') || 'unknown'}.`,
     S.recipes.length ? `Family recipes (reuse one when it fits): ${S.recipes.slice(0, 12).map(r => r.name).join(', ')}.` : '',
     `Already planned this week (don't repeat; vary the main protein): ${keep.map(m => `${day(m.date)} ${m.name}`).join('; ') || 'nothing'}.`,
-    `Rules: use the Use-first items before they spoil, then other things in the house, then flyer deals, then what we usually buy. Each meal: about half the plate vegetables or fruit, a quarter protein, a quarter whole grains (Canada's Food Guide). When you use something we have, write its name as listed. Amounts for ${sv} servings, unit g, ml or each. staple=true only for small amounts of oil, butter, salt, pepper, spices, dried herbs, vinegar, sugar, flour, soy sauce, ketchup or mustard. 3 to 6 short steps; mins = total time; weeknight dinners under 45 minutes${P.lunches ? '; lunches quick, leftovers welcome' : ''}. n = the meal's number above.`
+    `Rules: real, everyday dishes a family would cook, each a different main dish. Use the Use-first items before they spoil where they fit naturally, then other things in the house, then flyer deals, then what we usually buy; buying fresh ingredients is fine. Items are what their product name says (packaged "Beef noodles" are instant noodles, not beef; "Peach slices" are canned fruit). Fruit goes on the side or as dessert, never inside a savoury dish. Each meal: about half the plate vegetables or fruit, a quarter protein, a quarter whole grains (Canada's Food Guide). When you use something we have, write its name as listed. Amounts for ${sv} servings: unit each only for whole pieces (eggs, onions, peppers, chicken breasts, tortillas); g or ml for everything else (pasta, rice, perogies, cheese, bread, meat by weight). staple=true only for small amounts of oil, butter, salt, pepper, spices, dried herbs, vinegar, sugar, flour, soy sauce, ketchup or mustard. 3 to 6 short steps; mins = total time; weeknight dinners under 45 minutes${P.lunches ? '; lunches quick, leftovers welcome' : ''}. n = the meal's number above.`
   ].filter(Boolean).join('\n');
 }
 async function askMeals(slots, keep, cheaper){
