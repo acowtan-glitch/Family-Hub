@@ -11,6 +11,8 @@ Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\L
   one arguments string; now split/sanitised), biggest bill, offline hang, question cut off by closing the app.
 - To check by the user after the free AI quota resets (7pm): banana questions, add eggs (no "I've added" before
   Confirm), a non-existent bill ("can't find" instead of Confirm). Delete the to-do "Sync test from Claude (delete me)".
+- **Branch `ai/provider-chain` (final, not merged; keys are in, providers tested, waiting for `/code-review ultra`;
+  test logging already off):** free multi-provider AI chain, see §10. Test builds talk to the test Worker `family-hub-bank-test`.
 - Confirm on a chat change needs internet (it is claimed in a Firestore transaction so it runs once on both phones).
 
 ## 2. Stack
@@ -128,3 +130,41 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
 | Whole app: all tabs, Money sections, sheets, Back, kill/relaunch | no errors | no console errors, Back closes sheet -> Today -> out | yes |
 | Re-import sample Walmart order | no duplicates | 1 order, 20 products, each bought 1x | yes |
 | Live sync: new to-do | server confirms | `[sync] server confirmed write tasks` | yes (S25: user checks) |
+
+## 10. Free AI provider chain (branch ai/provider-chain)
+- `worker/src/ai.js` `PROVIDERS`, tried in order: Groq qwen3.8-27b (best answers) -> Groq gpt-oss-120b -> Cloudflare Gemma 4 26B ->
+  OpenRouter gemma-4-31b-it:free (`provider.data_collection: deny`). Nemotron 3 Ultra was dropped: OpenRouter serves it
+  free only to accounts that allow training on prompts (404 "No endpoints found matching your data policy"). All OpenAI format,
+  so tools, snapshot, rules and Confirm work the same everywhere. Groq/OpenRouter are streamed: no first token in 8 s = next.
+- Failover on 429/quota (rests until the provider's retry-after / reset header, else 00:00 UTC), 401/402/403 (1 h), 404
+  (6 h), 5xx (2 min), stall/no first token in 8 s/cut stream (1 min); 413 too large and malformed tool call or empty reply:
+  next provider, no rest (if no provider does better, the malformed reply is returned and the app repairs it). Stops that
+  only apply to one caller (Cloudflare chat cap 9,000 of 10,000 neurons, test `/fail`) are not saved for everyone.
+  JSON-schema calls are not streamed (Groq structured outputs can't stream); photo calls only go to Cloudflare (vision).
+  The test Worker (`TEST_WORKER=1`) refuses bank link/relink/remove so a bank's Plaid webhook can't point at it. State in
+  Firestore `aiChain/state` (until, why, recent answers); usage per UTC day in `aiUsage/{day}` (`calls_<id>`, `tokens_<id>`).
+  All resting -> `AI_RESTING` + time -> app shows "AI is resting until HH:MM". JSON-schema calls use Groq gpt-oss or Cloudflare.
+- Keys (Worker secrets, from GitHub Actions secrets via `secret bulk`; empty = provider skipped): `GROQ_API_KEY`,
+  `OPENROUTER_API_KEY`. Neither expires unless one is set when created. Free limits: Groq 30 req/min, 1,000 req/day,
+  8k tokens/min, 200k tokens/day per model (rolling); Cloudflare 10k neurons/day (00:00 UTC = 7pm EST); OpenRouter 50
+  req/day for all free models together (00:00 UTC; 1,000/day after a one-time $10 credit, which the user declined for now).
+- Privacy: only providers that don't train on prompts. Gemini's free tier does (and humans may read it), so it's out.
+- App: chat uses the compact `CHAT_SYS()` + `CHAT_TOOLS` (short descriptions); tool results capped at 6,000 chars.
+  Settings > "Free AI usage" (per provider: ready/resting/no key, today's use vs limit, reset; recent answers) and
+  "Show which AI answered" (off by default). With AI debug on, that sheet can force one provider and fake a limit.
+- Tokens: a typical question = 2 calls, about 2,500 + 3,300 tokens (compact prompt + compact order_items text). Groq
+  per-minute limits (8k TPM; Qwen also counts input per minute) mean about one question a minute per Groq model; the
+  chain hands the next call to the next provider (tested: GPT-OSS limit mid-question -> Qwen finished, ~5 s, no break).
+  Groq 200k tokens/day = about 35 questions per model.
+- Testing (AI debug on): type `/use groq_qwen` (or groq_oss, cf_gemma, or_gemma, all) or `/fail <id>` / `/fail none` in
+  Ask AI; not sent to the AI. Logs: `[ai] call` has `provider` and `failover`; `[ai] error` has `tried` (reasons).
+- Results 2026-12-06 (v71-v75, quick set: fruit count, "Bananas?", order total, budget, dentist (no data), add eggs):
+  | Provider | Pass | Typical time | Notes |
+  |---|---|---|---|
+  | Groq GPT-OSS 120B | 11/11 (6 quick + 5 core) | 4.8 s | terse; once mixed the forecast's lowest balance into the budget answer |
+  | Groq Qwen 3.8 27B | 6/6 | 4.8 s | best answers (names items, offers next step) |
+  | Cloudflare Gemma 4 26B | 5/6, then 3/3 banana retest | 5.0 s | once read "Bananas?" as house stock; echoed "Alex:" (now stripped) |
+  | OpenRouter Gemma 4 31B | not testable | - | "temporarily rate-limited upstream" all evening (shared free capacity) |
+  Failover: fake limits on both Groq -> Cloudflare answered, ~5 s. All exhausted -> "AI is resting until HH:MM"; a
+  short per-minute wait -> "busy for a moment, try again at HH:MM".
+- Test Worker: `ai/**` pushes deploy `family-hub-bank-test` (wrangler `[env.test]`, no cron) with the same secrets.

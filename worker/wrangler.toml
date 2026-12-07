@@ -17,3 +17,19 @@ FIREBASE_PROJECT = "family-hub-ec46c"
 FIREBASE_API_KEY = "AIzaSyDZ__P0OPvBgiM8X7kZwP8xC7xKSMRbpHM"
 PLAID_ENV = "production"
 # Secrets (set by GitHub Actions): PLAID_CLIENT_ID, PLAID_SECRET, FIREBASE_SERVICE_ACCOUNT
+
+# Test copy for ai/** branches (deployed by CI with --env test): same code and secrets, no schedule, so branch test
+# builds can try Worker changes without touching the live Worker.
+[env.test]
+name = "family-hub-bank-test"
+workers_dev = true
+triggers = { crons = [] }
+
+[env.test.ai]
+binding = "AI"
+
+[env.test.vars]
+TEST_WORKER = "1"
+FIREBASE_PROJECT = "family-hub-ec46c"
+FIREBASE_API_KEY = "AIzaSyDZ__P0OPvBgiM8X7kZwP8xC7xKSMRbpHM"
+PLAID_ENV = "production"
