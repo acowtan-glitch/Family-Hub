@@ -195,4 +195,5 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   with deals; Walmart subtotal checked by hand ($21.11 = 11.18 + 0.15 + 1.97 + 3.93 + 2.98 + 0.90; the onion/potato lines
   then turned out to match perogies, fixed); kill/relaunch keeps drafts and plan; Back closes sheet -> Today -> exits.
   2026-12-07 (v91): swap 3.5 s; week $66.36 of $70; Ask AI "dinner tonight" (2.0 s) and "where to shop" (Walmart,
-  1.2 s) correct. Found: the cheaper redo after a swap skipped the repeat check (tonight's stir-fry came back) -> fixed.
+  1.2 s) correct. Found: the cheaper redo after a swap skipped the repeat check (tonight's stir-fry came back) -> fixed (v93). Regenerate 6 (v93): ~20 s, $64.93 of $70.
+  Still weak: AI-invented dishes (fruit in mains, 3 stir-fries a week) -> replace with real recipes (next steps 1).
