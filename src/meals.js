@@ -267,7 +267,7 @@ export const MEAL_SCHEMA = { type:'object', additionalProperties:false, required
 // keep only well-formed meals; slot numbers 1..n
 export function cleanMeals(j, n){
   return (Array.isArray(j?.meals) ? j.meals : []).map(m => ({ n:+m.n, name:String(m.name || '').trim().slice(0, 80), mins:Math.max(5, Math.min(240, Math.round(+m.mins || 30))),
-    ingredients:(Array.isArray(m.ingredients) ? m.ingredients : []).slice(0, 20).map(i => ({ name:String(i?.name || '').trim().slice(0, 50),
+    ingredients:(Array.isArray(m.ingredients) ? m.ingredients : []).slice(0, 20).map(i => ({ name:String(i?.name || '').replace(/\s*\((packaged|fruit|frozen)\)/gi, '').trim().slice(0, 50),
       qty:Math.max(0, Math.min(5000, +i?.qty || 0)) || 1, unit:['g', 'ml', 'each'].includes(i?.unit) ? i.unit : 'each', staple:!!i?.staple })).filter(i => i.name),
     steps:(Array.isArray(m.steps) ? m.steps : []).slice(0, 8).map(s => String(s).trim().slice(0, 240)).filter(Boolean) }))
     .filter(m => m.n >= 1 && m.n <= n && m.name && m.ingredients.length);

@@ -5,7 +5,7 @@ import { initializeFirestore, connectFirestoreEmulator, persistentLocalCache, pe
 import Anthropic from '@anthropic-ai/sdk';
 import { readOrderFile, productKey, mergeProduct, priceMove, restockDue, GROCERY_CATS, CAT_LOC, SORT_SCHEMA, ORDER_SCHEMA } from './orders.js';
 import { classify as classifyGrocery, learnKey, sameKind, unitPrice } from './grocery.js';
-import { allocate, leftover, priceContext as mealPriceCtx, priceIng, mealCost, weekBudget, plate, needsOf, compareStores, cleanMeals, sameFood, foodKey, amountText, daysLeft, NOT_FOOD, DEFAULT_STORES, MEAL_SCHEMA } from './meals.js';
+import { allocate, leftover, storeMatch, priceContext as mealPriceCtx, priceIng, mealCost, weekBudget, plate, needsOf, compareStores, cleanMeals, sameFood, foodKey, amountText, daysLeft, NOT_FOOD, DEFAULT_STORES, MEAL_SCHEMA } from './meals.js';
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { PushNotifications } from '@capacitor/push-notifications';
@@ -1873,8 +1873,8 @@ async function onReceipt(e){
 // ---------- flyer deals (Flipp, through the Worker) and the kitchen_manager import ----------
 let flyerBusy = false;
 const lbKg = (price, unit) => /^lb$/i.test(unit) ? price * 2.20462 : /^kg$/i.test(unit) ? price : /^100 ?g$/i.test(unit) ? price * 10 : null; // $/kg
-function flyerTerms(){
-  const want = [...listItems().map(i => i.name), ...weekPlan(false).needs.map(n => n.name), ...restockDue(S.products, today()).map(x => pname(x.p)),
+function flyerTerms(planning){
+  const want = [...(planning ? ['chicken', 'ground beef', 'pork', 'salmon', 'broccoli', 'peppers'] : []), ...listItems().map(i => i.name), ...weekPlan(false).needs.map(n => n.name), ...restockDue(S.products, today()).map(x => pname(x.p)),
     ...[...S.products].sort((a,b) => (b.count||0) - (a.count||0)).slice(0, 6).map(pname), ...(S.home.snacks||[]).filter(s => s.fav).map(s => s.search || s.name)];
   const seen = new Set(); // banana and bananas are one search
   return want.map(w => String(w).toLowerCase().trim()).filter(w => { const k = w.replace(/s$/, ''); return w && !seen.has(k) && seen.add(k); }).slice(0, 15);
@@ -1884,7 +1884,7 @@ async function checkFlyers(quiet){
   const v = String($('postalI')?.value || '').toUpperCase().replace(/\s+/g, '');
   if (v && v !== S.home.postal) await saveHome({ postal:v });
   if (!S.home.postal){ if (!quiet) toast('Add your postal code first'); return; }
-  const terms = flyerTerms(); if (!terms.length){ if (!quiet) toast('Add things to the shopping list first'); return; }
+  const terms = flyerTerms(quiet === 'plan'); if (!terms.length){ if (!quiet) toast('Add things to the shopping list first'); return; }
   flyerBusy = true; render();
   try { const j = await bankCall('/flyers', { postal:S.home.postal, terms }); await saveHome({ flyers:{ at:j.at, results:j.results } }); }
   catch (e){ if (!quiet) toast(e?.message || 'Could not check the flyers'); }
@@ -1946,8 +1946,9 @@ const weekMeals = (draft = true) => weekSlots().map(x => mealAt(mealKey(x.date, 
 function planPantry(){
   const td = today();
   return S.items.filter(i => +i.qty > 0 && i.location !== 'Household').map(i => {
-    const cat = classifyGrocery(i.name, S.home.learned)?.cat || 'Other'; if (NOT_FOOD.has(cat) || cat==='Snacks' || cat==='Drinks') return null;
-    const p = i.boughtOn ? null : S.products.find(x => sameFood(i.name, pname(x)));
+    // the price book's category (sorted by the AI or the family) beats the keyword rules ("Beef noodles" are Pantry, not meat)
+    const p = S.products.find(x => String(pname(x)).toLowerCase()===String(i.name).toLowerCase()) || S.products.find(x => sameFood(i.name, pname(x)));
+    const cat = p?.cat || classifyGrocery(i.name, S.home.learned)?.cat || 'Other'; if (NOT_FOOD.has(cat) || cat==='Snacks' || cat==='Drinks') return null;
     const boughtOn = i.boughtOn || p?.lastDate || (i.updated ? ymd(new Date(+i.updated)) : td);
     return { id:i.id, name:i.name, qty:+i.qty, unit:i.unit || '', location:i.location, cat, openedOn:i.openedOn || '', days:daysLeft(i, { today:td, boughtOn, cat }) };
   }).filter(Boolean);
@@ -2020,7 +2021,8 @@ function mealPrompt(slots, keep, cheaper){
   const kind = p => produceKind(p.name, p.cat)==='fruit' ? ' (fruit)' : p.cat==='Pantry' ? ' (packaged)' : p.cat==='Frozen' || p.location==='Freezer' ? ' (frozen)' : '';
   const amt = p => kind(p) + (p.rest.loose ? (p.rest.a > 1 ? ` x${Math.round(p.rest.a)}` : '') : ` ${amountText(p.rest)}`);
   const soon = pantry.filter(p => ['Produce','Meat & fish','Dairy & eggs','Bakery'].includes(p.cat) && p.days <= 8), rest = pantry.filter(p => !soon.includes(p));
-  const deals = (S.home.flyers?.results || []).map(r => { const d = (r.deals||[]).find(x => sameKind(r.q, x.name)); const c = classifyGrocery(r.q, learned)?.cat;
+  const ours = d => P.stores.some(st => storeMatch(st, d.store)), all = (S.home.flyers?.results || []).flatMap(r => r.deals || []), mine = all.some(ours);
+  const deals = (S.home.flyers?.results || []).map(r => { const d = (r.deals||[]).find(x => sameKind(r.q, x.name) && (!mine || ours(x))); const c = classifyGrocery(r.q, learned)?.cat;
     return d && !NOT_FOOD.has(c) && !['Snacks','Drinks'].includes(c) ? `${r.q} ${fmt(d.price)}${d.unit?'/'+d.unit:''} (${d.store})` : ''; }).filter(Boolean).slice(0, 12);
   const usual = S.products.filter(p => !NOT_FOOD.has(p.cat) && !['Snacks','Drinks'].includes(p.cat)).sort((a, b) => (b.count||0) - (a.count||0)).slice(0, 12).map(pname);
   const day = d => pd(d).toLocaleDateString('en-CA', { weekday:'short' });
@@ -2031,9 +2033,9 @@ function mealPrompt(slots, keep, cheaper){
     `Also in the house: ${rest.slice(0, 30).map(p => p.name + amt(p)).join('; ') || 'nothing'}.`,
     `Flyer deals near us this week: ${deals.join('; ') || 'none known'}.`,
     `We usually buy: ${usual.join(', ') || 'unknown'}.`,
-    S.recipes.length ? `Family recipes (reuse one when it fits): ${S.recipes.slice(0, 12).map(r => r.name).join(', ')}.` : '',
+    S.recipes.length ? `Family recipes they like (prefer these; pick ones that use what we have or what's on sale): ${S.recipes.slice(0, 25).map(r => r.name).join(', ')}.` : '',
     `Already planned this week (don't repeat; vary the main protein): ${keep.map(m => `${day(m.date)} ${m.name}`).join('; ') || 'nothing'}.`,
-    `Rules: real, everyday dishes a family would cook; no two meals alike (different main ingredient and style). Use the Use-first items before they spoil where they fit naturally, then other things in the house, then flyer deals, then what we usually buy; buying fresh ingredients is fine. Items are what their product name says (packaged "Beef noodles" are instant noodles, not beef; "Peach slices" are canned fruit). Fruit goes on the side or as dessert, never inside a savoury dish. Each meal: about half the plate vegetables or fruit, a quarter protein, a quarter whole grains (Canada's Food Guide). When you use something we have, write its name as listed. Amounts for ${sv} servings: unit each only for whole pieces (eggs, onions, peppers, chicken breasts, tortillas); g or ml for everything else (pasta, rice, perogies, cheese, bread, meat by weight). staple=true only for small amounts of oil, butter, salt, pepper, spices, dried herbs, vinegar, sugar, flour, soy sauce, ketchup or mustard. 3 to 6 short steps; mins = total time; weeknight dinners under 45 minutes${P.lunches ? '; lunches quick, leftovers welcome' : ''}. n = the meal's number above.`,
+    `Rules: real, everyday dishes a family would cook; no two meals alike (different main ingredient and style). Use the Use-first items before they spoil where they fit naturally, then other things in the house, then flyer deals, then what we usually buy; every dinner needs a main protein and vegetables, so buy them when the house doesn't have them. Items are what their product name says (packaged "Beef noodles" are instant noodles, not beef; "Peach slices" are canned fruit). Fruit goes on the side or as dessert, never inside a savoury dish. Each meal: about half the plate vegetables or fruit, a quarter protein, a quarter whole grains (Canada's Food Guide). When you use something we have, write its name as listed. Amounts for ${sv} servings: unit each only for whole pieces (eggs, onions, peppers, chicken breasts, tortillas); g or ml for everything else (pasta, rice, perogies, cheese, bread, meat by weight). staple=true only for small amounts of oil, butter, salt, pepper, spices, dried herbs, vinegar, sugar, flour, soy sauce, ketchup or mustard. 3 to 6 short steps; mins = total time; weeknight dinners under 45 minutes${P.lunches ? '; lunches quick, leftovers welcome' : ''}. n = the meal's number above.`,
     `Reply with only this JSON: {"meals":[{"n":1,"name":"...","mins":30,"ingredients":[{"name":"...","qty":400,"unit":"g","staple":false}],"steps":["..."]}]}`
   ].filter(Boolean).join('\n');
 }
@@ -2069,7 +2071,9 @@ async function planWeek(targets, label = 'Planning'){
   if (!targets.length){ toast('Every meal is locked'); return; }
   const t0 = Date.now(), done = new Set(), replace = new Set(targets.map(x => mealKey(x.date, x.slot))), P = mealPrefs();
   planBusy = { done:0, total:targets.length, label }; render();
-  if (S.home.postal && Date.now() - (S.home.flyers?.at || 0) > 3 * 864e5) await Promise.race([checkFlyers(true), new Promise(r => setTimeout(r, 6000))]);
+  // deals on dinner basics (chicken, beef, vegetables...) near us: refresh when stale or never searched (cached 6 h by the Worker)
+  if (S.home.postal && (Date.now() - (S.home.flyers?.at || 0) > 3 * 864e5 || !(S.home.flyers?.results || []).some(r => r.q==='chicken')))
+    await Promise.race([checkFlyers('plan'), new Promise(r => setTimeout(r, 8000))]);
   const chunks = []; let i = 0; for (const n of [2, 2]) if (i < targets.length){ chunks.push(targets.slice(i, i + n)); i += n; }
   while (i < targets.length){ chunks.push(targets.slice(i, i + 4)); i += 4; }
   const keepNow = () => weekMeals().filter(m => !replace.has(m.id) || done.has(m.id));
