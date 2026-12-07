@@ -64,7 +64,8 @@ async function callOpenAI(env, p, { messages, tools, json, think, max }){
       if (r.status === 429){
         const ra = secs(r.headers.get('retry-after')), rs = +r.headers.get('x-ratelimit-reset');
         const until = ra != null ? Date.now() + Math.max(5, ra) * 1000 : rs > 1e12 ? rs : rs > 1e9 ? rs * 1000 : /day|daily|per-day|RPD|TPD/i.test(txt) ? nextUtcMidnight() : Date.now() + 60000;
-        throw new ProviderError('limit', `rate limit: ${txt.slice(0, 160)}`, until);
+        let msg = txt; try { msg = JSON.parse(txt).error?.message || txt; } catch {}
+        throw new ProviderError('limit', `rate limit (retry after ${ra ?? '?'} s): ${String(msg).replace(/organization `[^`]*`/, 'org').slice(0, 300)}`, until);
       }
       if (r.status === 402 || r.status === 401 || r.status === 403) throw new ProviderError('limit', `${r.status}: ${txt.slice(0, 160)}`, Date.now() + 3600e3);
       if (r.status === 404) throw new ProviderError('limit', `not available: ${txt.slice(0, 160)}`, Date.now() + 6 * 3600e3); // e.g. no free endpoint meets "no data collection"
@@ -161,7 +162,7 @@ export async function run(env, fs, { messages, tools, json, think = false, max =
       return { message:r.message, finish:r.finish, provider:p.id, label:p.label, ms, failover:tried, left: Math.max(0, Math.round(DAILY - used)) };
     } catch (e){
       if (!(e instanceof ProviderError)) e = new ProviderError('down', String(e?.message || e).slice(0, 160), Date.now() + 120000);
-      tried.push(`${p.id}: ${e.kind} ${e.message}`.slice(0, 220));
+      tried.push(`${p.id}: ${e.kind} ${e.message}`.slice(0, 400));
       if (e.until){ (patch.until ||= {})[poolOf(p)] = e.until; (patch.why ||= { ...(state.why || {}) })[poolOf(p)] = `${e.kind}: ${e.message}`.slice(0, 160); rest = Math.min(rest, e.until); }
     }
   }
