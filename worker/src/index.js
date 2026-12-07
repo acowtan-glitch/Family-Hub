@@ -330,7 +330,10 @@ async function handle(req, env, ctx){
         store:String(x.merchant_name||'').slice(0, 40), price:+x.current_price, unit:String(x.post_price_text||'').replace(/^\//, '').slice(0, 12),
         story:String(x.sale_story||'').slice(0, 40), until:String(x.valid_to||'').slice(0, 10) }));
       const hit = all.filter(x => words.every(w => x.name.toLowerCase().includes(w)));
-      return { q, deals:(hit.length ? hit : all).sort((a, b) => a.price - b.price).slice(0, 4) };
+      // the 4 cheapest, plus the cheapest at every other store (for "which store is cheapest for our list")
+      const pool = (hit.length ? hit : all).sort((a, b) => a.price - b.price), seen = new Set(), deals = [];
+      for (const d of pool){ const st = d.store.toLowerCase(); if (deals.length < 4 || !seen.has(st)){ deals.push(d); seen.add(st); } if (deals.length >= 12) break; }
+      return { q, deals };
     }));
     return J({ ok:true, at:Date.now(), results });
   }
