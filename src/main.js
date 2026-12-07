@@ -1595,7 +1595,7 @@ async function converse1(system, messages, { tools = true, maxSteps = 8, log = [
     const body = { messages:[{ role:'system', content:system }, ...messages], ...(tools ? { tools:compact ? CHAT_TOOLS : HUB_TOOLS } : {}), ...(max ? { max } : {}), ...aiTestOpts() };
     const chars = JSON.stringify(body).length, t0 = Date.now(); aiDump(body);
     const st = { ms:0, chars, finish:'', reply:'', calls:[] }; tr?.steps.push(st);
-    let j; try { j = await bankCall('/ai', body); } catch (e){ st.ms = Date.now()-t0; aiLog('error', { step, chars, ms:st.ms, error:String(e?.message||e).slice(0, 300) }); throw e; }
+    let j; try { j = await bankCall('/ai', body); } catch (e){ st.ms = Date.now()-t0; aiLog('error', { step, chars, ms:st.ms, error:String(e?.message||e).slice(0, 300), tried:e?.tried }); st.failover = e?.tried; throw e; }
     st.ms = Date.now()-t0; st.finish = j.finish || ''; st.provider = j.label || j.provider || ''; if (j.failover?.length) st.failover = j.failover; if (tr) tr.provider = st.provider; aiLastBy = st.provider;
     aiLog('call', { step, chars, estTokens:Math.round(chars/4), ms:st.ms, finish:j.finish, tools:(j.message?.tool_calls||[]).map(t => t.function?.name), provider:j.provider, failover:j.failover?.length ? j.failover : undefined });
     aiLeft = j.left; const m = j.message || { role:'assistant', content:'' };
