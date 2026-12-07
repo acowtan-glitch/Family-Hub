@@ -35,7 +35,8 @@ export function parseIngredient(line){
   // a package size in brackets wins for cans and packs: "1 (400 g) can tomatoes", "2 x 400g tins"
   const br = s.match(new RegExp(String.raw`\(\s*(${NUM})\s*-?\s*(g|kg|ml|l|oz|lb|lbs|fl\.? ?oz)\b[^)]*\)`, 'i'));
   if (br){ const u = UNITS.find(([re]) => re.test(br[2].toLowerCase())); if (u) size = [num(br[1]) * u[2], u[1]]; s = s.replace(br[0], ' '); }
-  s = s.replace(/\([^)]*\)/g, ' ');
+  for (let n = 0; n < 4 && /\([^()]*\)/.test(s); n++) s = s.replace(/\([^()]*\)/g, ' '); // nested brackets, innermost first
+  s = s.replace(/[()]/g, ' ').replace(/\$\s?\d+(?:\.\d+)?\**/g, ' ');                  // stray brackets, prices ("$4.59*")
   // amount at the start: "2-3", "2 to 3", "1 ½", "400g"
   const lead = s.match(new RegExp(String.raw`^\s*(${NUM})(?:\s*(?:-|–|to|or)\s*(${NUM}))?\s*(?:x\s+)?`, 'i'));
   if (lead){
@@ -51,12 +52,15 @@ export function parseIngredient(line){
   }
   // "1 can" with a bracketed size -> that many cans' worth in g/ml
   if (size && (unit === 'each' || unit === null)){ qty = (qty || 1) * size[0]; unit = size[1]; }
-  let name = s.split(/,| – | - |;/)[0].replace(/^\s*(of|x)\s+/i, '').replace(/\b(fresh(ly)?|finely|roughly|thinly|coarsely)\b/gi, ' ').replace(/\s+/g, ' ').trim().replace(/^[^a-zA-Z]+/, '');
+  let name = s.split(/,| – | - |;/)[0].replace(/^\s*(of|x)\s+/i, '').replace(/\b(fresh(ly)?|finely|roughly|thinly|coarsely)\b/gi, ' ')
+    .replace(/\b(ontario|canadian|local|organic|foodland)\s+/gi, ' ').replace(/\s+/g, ' ').trim().replace(/^[^a-zA-Z]+/, '').replace(/[\s*.]+$/, '');
   if (!name) name = text.replace(/\([^)]*\)/g, '').trim();
   const lower = name.toLowerCase().replace(/\s+/g, ' ');
-  if (unit === 'clove'){ qty = (qty || 1) * 5; unit = 'g'; if (!/garlic/.test(lower)) name = `${name} (garlic)`.trim(); }
+  if (unit === 'clove' || (unit === 'each' && /^(garlic cloves?|cloves? (of )?garlic)$/.test(lower))){ qty = (qty || 1) * 5; unit = 'g'; name = 'garlic'; }
+  if ((unit === 'g' || unit === 'ml') && qty !== null && qty >= 10) qty = Math.round(qty);
   if (unit === 'ml' && qty !== null && qty < 0.5) qty = 0.5;
-  const staple = STAPLE.test(lower.replace(/^(extra[- ]virgin|light|good|ground|dried|kosher|fine|coarse|granulated|white) /, '')) || (/\b(salt|black pepper)\b/.test(lower) && !/bell/.test(lower));
+  const plain = lower.replace(/^((extra[- ]virgin|extra[- ]light|light|good|good quality|ground|dried|kosher|fine|coarse|granulated|white|freshly ground|fresh ground)\s+)+/, '');
+  const staple = STAPLE.test(plain) || /\b(olive|vegetable|canola|sunflower|cooking|avocado|sesame|neutral) oil$/.test(plain) || (/\b(salt|black pepper)\b/.test(lower) && !/bell/.test(lower));
   return { name:name.slice(0, 80), qty:qty === null ? null : Math.round(qty * 100) / 100, unit, staple:!!staple, text:text.slice(0, 200) };
 }
 

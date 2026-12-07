@@ -2109,7 +2109,8 @@ const libRecipes = () => { const have = new Set(S.recipes.map(r => r.mealdbId).f
   return [...S.recipes, ...mdbCache.filter(r => !have.has(r.mealdbId))]; };
 function recipeDoc(r, source){
   const ings = (r.ingredients || []).map(x => typeof x === 'string' ? parseIngredient(x) : x).filter(x => x && x.name);
-  return { name:String(r.name || 'Recipe').trim().slice(0, 140), source, url:r.url || '', site:r.site || (source==='family' ? 'Family recipe' : ''), original:r.original || '',
+  const nm = String(r.name || 'Recipe').trim().replace(/^(the )?(best|easiest|easy|simple|perfect|ultimate|quick)( ever)?\s+/i, '').replace(/\s+recipe$/i, '').trim() || String(r.name || 'Recipe');
+  return { name:nm.charAt(0).toUpperCase() + nm.slice(1, 140), source, url:r.url || '', site:r.site || (source==='family' ? 'Family recipe' : ''), original:r.original || '',
     author:r.author || '', image:/^https:\/\//.test(r.image || '') ? r.image : '', servings:Math.max(0, Math.round(+r.servings || 0)), mins:Math.max(0, Math.round(+r.mins || 0)),
     category:r.category || '', cuisine:r.cuisine || '', mealdbId:r.mealdbId || '', ingredients:ings.slice(0, 60), steps:(r.steps || []).map(String).filter(Boolean).slice(0, 40),
     tags:r.tags || '', kid:!!r.kid, added:r.added || today() };
