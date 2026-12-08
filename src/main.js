@@ -2248,11 +2248,11 @@ function pickWeek(targets, avoid = {}){
   const ctx = mealPriceCtx({ products:S.products, flyers:S.home.flyers?.results || [], learned:S.home.learned || {}, stores:P.stores });
   const bad = wordsOf(P.dislikes), liked = wordsOf(P.likes), pantry0 = planPantry().filter(p => !isSweet(p.name));
   const lib = libRecipes().filter(r => { const L = recipeLabels(r); if (!L.d) return false; const h = hayOf(r); return !bad.some(w => h.includes(w) || L.p === w.replace(/s$/, '')) && dietOk(r, diet, L); }); // "pork" also rules out sausage, bacon, ham
-  const chosen = {}, why = [], empty = [];
+  const chosen = {}, why = [], empty = [], vegDiet = /vegan|vegetarian|veggie|no meat/.test(diet);
   const others = k => [...keep, ...Object.entries(chosen).filter(([kk]) => kk !== k).map(([, m]) => m)];
   const valid = (r, k) => { const os = others(k), L = recipeLabels(r);
     if (os.some(m => (m.recipeId && m.recipeId === (r.id || docIdOf(r, r.source))) || foodKey(m.name) === foodKey(r.name))) return false;
-    if (L.p !== 'none' && os.filter(m => mealLabels(m).p === L.p).length >= 2) return false;
+    if (L.p !== 'none' && os.filter(m => mealLabels(m).p === L.p).length >= (vegDiet && (L.p === 'plant' || L.p === 'eggs') ? 4 : 2)) return false; // beans/lentils most nights for a vegetarian family
     if (L.s !== 'other' && os.filter(m => mealLabels(m).s === L.s).length >= 2) return false;
     return true; };
   const score = (r, x, left) => {
