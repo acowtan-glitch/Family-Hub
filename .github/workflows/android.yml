@@ -52,6 +52,8 @@ jobs:
           # free AI providers for Ask AI (optional: a provider without a key is skipped)
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          # optional TheMealDB supporter key (the free test key "1" is used without it)
+          MEALDB_KEY: ${{ secrets.MEALDB_KEY }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$PLAID_SECRET" ] || [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then
             echo "::warning::Bank sync secrets missing; building the app without it."; echo "url=" >> "$GITHUB_OUTPUT"; exit 0
@@ -67,8 +69,8 @@ jobs:
           npx --yes wrangler@4 deploy $ENVARG
           umask 077
           # empty optional keys are left out (a provider without a key is skipped)
-          jq -n --arg a "$PLAID_CLIENT_ID" --arg b "$PLAID_SECRET" --arg c "$FIREBASE_SERVICE_ACCOUNT" --arg g "$GROQ_API_KEY" --arg o "$OPENROUTER_API_KEY" \
-            '{PLAID_CLIENT_ID:$a, PLAID_SECRET:$b, FIREBASE_SERVICE_ACCOUNT:$c, GROQ_API_KEY:$g, OPENROUTER_API_KEY:$o} | with_entries(select(.value != ""))' > "$RUNNER_TEMP/secrets.json"
+          jq -n --arg a "$PLAID_CLIENT_ID" --arg b "$PLAID_SECRET" --arg c "$FIREBASE_SERVICE_ACCOUNT" --arg g "$GROQ_API_KEY" --arg o "$OPENROUTER_API_KEY" --arg m "$MEALDB_KEY" \
+            '{PLAID_CLIENT_ID:$a, PLAID_SECRET:$b, FIREBASE_SERVICE_ACCOUNT:$c, GROQ_API_KEY:$g, OPENROUTER_API_KEY:$o, MEALDB_KEY:$m} | with_entries(select(.value != ""))' > "$RUNNER_TEMP/secrets.json"
           npx --yes wrangler@4 secret bulk "$RUNNER_TEMP/secrets.json" $ENVARG
           rm -f "$RUNNER_TEMP/secrets.json"
           URL="https://$NAME.$SUB.workers.dev"
