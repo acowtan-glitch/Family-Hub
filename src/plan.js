@@ -86,6 +86,17 @@ export function debtNow(d, txns, today) {
   const days = d.asOf ? Math.max(0, dayDiff(d.asOf, today)) : 0;
   return Math.max(0, r2((+d.balance || 0) * (1 + (+d.apr || 0) / 100 * days / 365) - paid));
 }
+// Installment loan known only by its payment and last payment date: what's left today (payments still to come,
+// discounted at the loan's rate; 0% = payments x count). Used when the balance isn't to hand.
+export function balanceFromEnd(d, today) {
+  const rep = PER_MONTH[d.repeat] ? d.repeat : 'monthly', pay = +d.payment || 0;
+  if (!pay || !/^\d{4}-\d\d-\d\d$/.test(d.ends || '') || d.ends < today) return 0;
+  let next = d.next && d.next >= today ? d.next : nextDue(today, rep), n = 0;
+  const last = addDays(d.ends, 3);
+  while (next <= last && n < 2000) { n++; next = nextDue(next, rep); }
+  const i = (+d.apr || 0) / 100 / (12 * PER_MONTH[rep]);
+  return r2(i ? pay * (1 - (1 + i) ** -n) / i : pay * n);
+}
 // Day by day, on each debt's real payment dates. Every debt gets its payment; the extra amount (added on the 1st),
 // plus payments freed by debts already gone, goes to one target at a time.
 // Avalanche = highest interest first, snowball = smallest balance first. d.next = next payment date.

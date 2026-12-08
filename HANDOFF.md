@@ -4,15 +4,13 @@ Read this first (rules: `AGENTS.md`). Keep under ~200 lines; replace stale text 
 Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md` (local, private).
 
 ## 1. Current state (update every session)
-- On main: Ask AI overhaul (§9) and the free AI provider chain (§10). The 2026-12-07 money review ran on Groq GPT-OSS
-  120B (Settings: "Last money review ... answered by ...").
-- **Firestore free quota:** ran out 2026-12-06 (all Worker routes failed until 3 am). Fixed and released on main as
-  v96 (see §8): a cold start costs ~1,350 reads for transactions instead of up to 8,000; Settings > Database use shows
-  today's reads (this phone, other phone, hub server). Older months load on demand (checked May/June 2026).
-- **Branch `ai/meal-plan` (not merged; waiting for the user):** meal plan from real recipes only, shopping list,
-  cheapest store, recipe library with import from link / Share, TheMealDB, typed recipes (§11). Test builds use the
-  test Worker but the SAME Firestore (changes made while testing are real household data). The user keeps the old
-  AI-planned meals and drafts on the S26 Ultra and will discard them.
+- On main: Ask AI overhaul (§9), free AI provider chain (§10), Firestore read fixes (§8, Settings > Database use).
+- **2026-12-07: merged to main** `ai/meal-plan` (meal plan from real recipes only, recipe library, shopping list,
+  cheapest store; §11) and `ai/debt-plan` (Money > Debt: add a loan by payment + last payment date when the balance is
+  unknown (`balanceFromEnd` in plan.js, marked "estimated"); the debt-free date flags loans found in bills that aren't
+  added; warning when the plan ends later than the lender's date). Debt test: $200/mo, 10%, last payment 2027-12-01 ->
+  $2,093.86 (11 payments, matches by hand).
+- Waiting on the user: enter the loans found in bills (Money > Debt chips) and check the 0% rates.
 - Confirm on a chat change needs internet (it is claimed in a Firestore transaction so it runs once on both phones).
 
 ## 2. Stack
@@ -108,6 +106,9 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   phone in localStorage, shared via `households/{hid}/meta/reads-{Pacific day}` (one write per 10 min). Worker: verified
   token -> uid and membership remembered in memory up to 10 min (never past token expiry; only positive results);
   AI usage/state cached 20-30 s; Worker reads/writes counted into `fsUsage/{day}` (one write per minute), `/fs-usage`.
+
+- 2026-12 (branch ai/debt-plan): `debts` docs gain `ends` (last payment date) and `estBal` (balance worked out from
+  payment + ends at the loan's rate). No rules change.
 
 ## 9. Ask AI (branch ai/ask-ai-overhaul)
 - What it sees: `RULES()` + `SHARED()` + `CHAT_RULES` (system), then one user message: `snapshot()` (today, 7-day
