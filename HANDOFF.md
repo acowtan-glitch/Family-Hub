@@ -5,15 +5,10 @@ Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\L
 
 ## 1. Current state (update every session)
 - On main: Ask AI overhaul (§9), free AI provider chain (§10), Firestore read fixes (§8, Settings > Database use).
-- **2026-12-07: merged to main** `ai/meal-plan` (meal plan from real recipes only, recipe library, shopping list,
-  cheapest store; §11) and `ai/debt-plan` (Money > Debt: add a loan by payment + last payment date when the balance is
-  unknown (`balanceFromEnd` in plan.js, marked "estimated"); the debt-free date flags loans found in bills that aren't
-  added; warning when the plan ends later than the lender's date). Debt test: $200/mo, 10%, last payment 2027-12-01 ->
-  $2,093.86 (11 payments, matches by hand).
-- **Branch `ai/loan-import` (not merged; waiting for the user):** Money > Debt > "Read a statement" (photo, app
-  screenshot or PDF) -> Worker `/loan-doc` -> the debt form filled in to check; matches a debt in the plan (update) or a
-  loan in the bills (links it). Tested v114 with a made-up statement: PDF and photo both read every field right; a
-  statement from a lender in the bills was matched to that bill. Not tested: a real lender's PDF, a scanned PDF.
+- **2026-12-07 merged:** meal plan from real recipes (§11); Money > Debt additions (a loan by payment + last payment
+  date via `balanceFromEnd`, "leaves out N loans" on the debt-free date, lender-date warning); "Read a statement"
+  (photo/screenshot/PDF -> Worker `/loan-doc` -> debt form to check; matches a debt or a loan in the bills). Tested with
+  made-up statements only; not tested: a real lender's PDF, a scanned PDF.
 - Waiting on the user: enter the loans found in bills (Money > Debt) and check the 0% rates.
 - Confirm on a chat change needs internet (it is claimed in a Firestore transaction so it runs once on both phones).
 
@@ -135,9 +130,6 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
 - Stress test 2026-12-06 on the S26 Ultra (v53-v62, free Gemma). Exact answers with real figures are private:
   `C:\Users\ACowt\Family Hub\ai-stress-test-2026-12-06.md`. Times: median 5.3 s, average 7.1 s, slowest 27.1 s.
 
-  Summary of the 2026-12-06 stress test (full table with real figures in that private file): order counts incl. weighed
-  items, calendar, to-dos, list/house/restock, prices and flyer deals, spending and budget follow-ups, bills, writes
-  held for Confirm, rapid-fire and long questions, offline, kill mid-answer, re-import, live sync: all pass after fixes.
 
 ## 10. Free AI provider chain
 - `worker/src/ai.js` `PROVIDERS`, tried in order: Groq qwen3.8-27b (best answers) -> Groq gpt-oss-120b -> Cloudflare Gemma 4 26B ->
@@ -201,8 +193,6 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   Make shopping list (preview, Confirm) merges needs per food, skips what's on the list, groups by store with price/deal.
   Cheapest store: per store subtotal, X of Y priced, unknown items, low-coverage warning, 2-store split over threshold.
   Ask AI: `meal_plan`, `where_to_shop` (read), `plan_meal` (stored recipe names only, held for Confirm).
-- Tested (AI planner era, v83-v93): list 11 items no duplicates, Walmart subtotal checked by hand ($21.11), pantry
-  allocation, kill/relaunch, Back, Ask AI tonight/where to shop, swap, budget.
 - Tested 2026-12-07 (v97-v103, S26 Ultra): imported by link Budget Bytes (via Share), Ontario Foodland, Natasha's
   Kitchen; Share also from a closed app; Wikipedia -> "No recipe found" + "Type it in instead" (title + link filled);
   TheMealDB search (free key). Plan from the library: 6 dinners in ~1 s, all stored recipes, $43.62 of $70, beef and
