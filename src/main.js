@@ -646,7 +646,7 @@ const BAG = [
 const bagCount = () => { const b = fam().bag || {}, all = BAG.flatMap(([, xs]) => xs); return { done:all.filter(([k]) => b[k]).length, total:all.length }; };
 const babyDone = k => k==='bag' ? !!fam().done.bag || bagCount().done === bagCount().total : !!fam().done[k];
 const telOf = p => String(p||'').replace(/[^\d+]/g, '');
-const mmss = s => `${Math.floor(s / 60)}:${pad(Math.floor(s % 60))}`;
+const mmss = s => { s = Math.max(0, Math.round(s)); return `${Math.floor(s / 60)}:${pad(s % 60)}`; };
 // Contractions: [{ s, e }] in ms, last 24 hours. The 5-1-1 rule: about every 5 minutes, about a minute long, for an hour.
 const ctxList = () => (fam().ctx || []).filter(c => +c.s > Date.now() - 24*3600e3).sort((a, b) => a.s - b.s);
 function ctxStats(){
@@ -664,10 +664,10 @@ function ctxBox(){
   const st = ctxStats(), g = fam().go || {}, sitTel = telOf(g.sit1Phone);
   const clock = st.running ? `<div class="muted">Contraction going</div><div id="ctxClock" data-s="${st.last.s}" style="font-size:44px;font-weight:800">${mmss((Date.now() - st.last.s) / 1000)}</div>`
     : st.last ? `<div class="muted">Since the last one started</div><div id="ctxClock" data-s="${st.last.s}" style="font-size:44px;font-weight:800">${mmss((Date.now() - st.last.s) / 1000)}</div>` : '<div class="muted" style="margin:10px 0">Tap when a contraction starts, and again when it ends.</div>';
-  const sum = st.hr.length ? `Last hour: ${plural(st.hr.length, 'contraction')}${st.gap ? `, about every ${st.gap.toFixed(1)} min` : ''}${st.len ? `, lasting about ${Math.round(st.len)} s` : ''}.` : '';
+  const sum = st.hr.length ? `Last hour: ${plural(st.hr.length, 'contraction')}${st.gap ? `, about ${mmss(st.gap * 60)} apart` : ''}${st.len ? `, lasting about ${mmss(st.len)}` : ''}.` : '';
   const alert = st.go ? `<div class="card" style="border-color:var(--warn);margin:10px 0 0"><b style="color:var(--warn)">About every 5 minutes, a minute long, for an hour: time to call.</b><p class="muted" style="margin:6px 0 8px">Call the hospital or your midwife now (or do what they told you). Second babies often come faster.</p><div class="acts" style="margin:0;flex-wrap:wrap">${callBtns(['hosp','care'])}${sitTel ? `<a class="btn sm ghost" style="display:inline-flex;align-items:center;text-decoration:none" href="sms:${esc(sitTel)}?body=${encodeURIComponent('We are heading to the hospital. Can you come for the kids now?')}">💬 Text ${esc(g.sit1 || 'the sitter')}</a>` : ''}</div></div>`
     : st.close ? `<div class="card" style="border-color:var(--hi);margin:10px 0 0"><b>Getting closer together.</b><p class="muted" style="margin:6px 0 0">Bag by the door, and give ${esc(g.sit1 || 'whoever watches the kids')} a heads-up.</p></div>` : '';
-  const rows = st.L.slice(-8).reverse().map((c, i, a) => { const prev = st.L[st.L.length - 2 - i]; return `<div class="row"><span class="main"><span class="t">${esc(new Date(c.s).toLocaleTimeString('en-CA', { hour:'numeric', minute:'2-digit' }))}</span><span class="m">${c.e ? `lasted ${mmss((c.e - c.s) / 1000)}` : 'going now'}${prev && c.s - prev.s < 30*60e3 ? ` · ${((c.s - prev.s) / 60e3).toFixed(1)} min after the one before` : ''}</span></span></div>`; }).join('');
+  const rows = st.L.slice(-8).reverse().map((c, i, a) => { const prev = st.L[st.L.length - 2 - i]; return `<div class="row"><span class="main"><span class="t">${esc(new Date(c.s).toLocaleTimeString('en-CA', { hour:'numeric', minute:'2-digit' }))}</span><span class="m">${c.e ? `lasted ${mmss((c.e - c.s) / 1000)}` : 'going now'}${prev && c.s - prev.s < 30*60e3 ? ` · ${mmss((c.s - prev.s) / 1000)} after the one before` : ''}</span></span></div>`; }).join('');
   return `<div id="ctxBox" data-sig="${esc(JSON.stringify(fam().ctx || []))}"><div style="text-align:center">${clock}</div>
    <button class="btn" data-act="ctxgo" style="width:100%;min-height:72px;font-size:20px;margin-top:10px;${st.running ? 'background:var(--warn)' : ''}">${st.running ? '■ It ended' : '▶ Contraction started'}</button>
    ${sum ? `<p style="margin:10px 4px 0">${esc(sum)}</p>` : ''}${alert}
@@ -688,7 +688,7 @@ function ctxTap(){
 setInterval(() => { const b = $('ctxBox'); if (!b) return; if (b.dataset.sig !== JSON.stringify(fam().ctx || [])){ b.outerHTML = ctxBox(); return; } const c = $('ctxClock'); if (c) c.textContent = mmss((Date.now() - +c.dataset.s) / 1000); }, 1000);
 function todayLabour(){
   const st = ctxStats(); if (fam().born || !st.active) return '';
-  return `<button class="row card" data-act="ctx" style="margin-bottom:12px;border-color:var(--warn)"><span class="main"><span class="t">⏱ ${st.running ? 'Contraction going now' : 'Timing contractions'}</span><span class="m">${st.hr.length ? `${esc(plural(st.hr.length, 'contraction'))} in the last hour${st.gap ? `, about every ${st.gap.toFixed(1)} min` : ''}` : 'Tap to open the timer'}${st.go ? ' · time to call' : ''}</span></span><span class="tag ${st.go ? 'warn' : ''}">Open</span></button>`;
+  return `<button class="row card" data-act="ctx" style="margin-bottom:12px;border-color:var(--warn)"><span class="main"><span class="t">⏱ ${st.running ? 'Contraction going now' : 'Timing contractions'}</span><span class="m">${st.hr.length ? `${esc(plural(st.hr.length, 'contraction'))} in the last hour${st.gap ? `, about ${mmss(st.gap * 60)} apart` : ''}` : 'Tap to open the timer'}${st.go ? ' · time to call' : ''}</span></span><span class="tag ${st.go ? 'warn' : ''}">Open</span></button>`;
 }
 // one line for Ask AI's snapshot
 function babySnap(){
