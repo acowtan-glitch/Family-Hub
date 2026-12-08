@@ -249,7 +249,8 @@ function todayForecast(){
 }
 // Today shows the 4 most useful cards; the rest wait behind one "more" row (they're all still one tap away).
 function todayCards(){
-  const cards = [todayDinner(), todayForecast(), todayPayday(), todayStub(), todayQA(), todayFamily(), todayGifts(), todayFree(), todayTax(), todayGoal(), todaySafety(), todayCheckin()].filter(Boolean);
+  const bd = babyDays(), soon = bd !== null && bd <= 60 && bd >= -14, fc = todayFamily(); // a baby due within 2 months goes to the top
+  const cards = [todayLabour(), soon ? fc : '', todayDinner(), todayForecast(), todayPayday(), todayStub(), todayQA(), soon ? '' : fc, todayGifts(), todayFree(), todayTax(), todayGoal(), todaySafety(), todayCheckin()].filter(Boolean);
   const shown = cards.slice(0, 4), more = cards.slice(4); if (!more.length) return shown.join('');
   const ttl = h => (h.match(/class="t"[^>]*>([\s\S]*?)<\/span>/) || [])[1]?.replace(/<[^>]+>/g, '').replace(/^[^\p{L}\d]+/u, '').split(':')[0].trim();
   const names = more.map(ttl).filter(Boolean).slice(0, 3).join(' · ');
@@ -354,7 +355,7 @@ function vPantry(){
 }
 function vPlan(){
   const ag = agenda(today(),14), open = S.tasks.filter(t => !t.done).sort((a,b) => String(a.due||'9').localeCompare(b.due||'9'));
-  return `<div class="acts" style="margin-top:0"><button class="btn sm" data-act="new" data-c="events">+ Event</button><button class="btn sm ghost" data-act="new" data-c="tasks">+ To-do</button><button class="btn sm ghost" data-act="binder">🛡️ Family binder</button></div>
+  return `<div class="acts" style="margin-top:0"><button class="btn sm" data-act="new" data-c="events">+ Event</button><button class="btn sm ghost" data-act="new" data-c="tasks">+ To-do</button><button class="btn sm ghost" data-act="binder">🛡️ Family binder</button>${fam().due && !fam().born ? '<button class="btn sm ghost" data-act="baby">👶 Baby</button>' : ''}</div>
   <h2>To-dos <small>${open.length} open</small></h2>
   <div class="list">${open.map(t => `<div class="row"><button class="chk" data-act="done" data-id="${esc(t.id)}" aria-label="Mark done"></button><span class="main" data-act="edit" data-c="tasks" data-id="${esc(t.id)}" role="button" tabindex="0"><span class="t">${esc(t.title)}</span><span class="m">${esc(nm(t.who||'both'))}${t.due?' · '+esc(dayLabel(t.due)):''}${t.repeat&&t.repeat!=='none'?' · '+esc(t.repeat):''}</span></span>${t.due&&t.due<today()?'<span class="tag warn">Late</span>':''}</div>`).join('') || '<div class="empty">No open to-dos.</div>'}</div>
   <h2>Next two weeks</h2>
@@ -403,8 +404,8 @@ function openSheet(html){ $('sheet').innerHTML = html; $('sheet').scrollTop = 0;
 function closeSheet(){ $('sheetBg')?.classList.remove('on'); }
 // Android Back (MainActivity calls this): close a sheet, then return to Today; false lets the app go to the background.
 window.fhBack = () => { if ($('sheetBg')?.classList.contains('on')){ closeSheet(); return true; } if (tab !== 'today'){ tab = 'today'; render(); scrollTo(0,0); return true; } return false; };
-function openForm(coll,id){
-  const sp = SPEC[coll], rec = id ? S[coll].find(x => x.id===id) : { ...sp.def() }; if (!rec) return;
+function openForm(coll,id,preset){
+  const sp = SPEC[coll], rec = id ? S[coll].find(x => x.id===id) : { ...sp.def(), ...(preset||{}) }; if (!rec) return;
   openSheet(`<h3>${id?'Edit':'New'} ${sp.label.toLowerCase()}</h3><form data-form="rec" data-c="${coll}" data-id="${esc(id||'')}">${sp.f.map(([k,l,t,o]) => t==='check'
     ? `<label class="f c"><input type="checkbox" name="${k}" ${rec[k]?'checked':''}><span>${esc(l)}</span></label>`
     : t==='select' ? `<label class="f"><span>${esc(l)}</span><select name="${k}">${optList(o).map(([v,lb]) => `<option value="${esc(v)}" ${String(rec[k])===String(v)?'selected':''}>${esc(String(lb).replace(/^./, c => c.toUpperCase()))}</option>`).join('')}</select></label>`
@@ -622,8 +623,97 @@ function todayFamily(){
   const f = fam(), d = babyDays();
   if (!f.kids.length && !f.due) return `<button class="row card" data-act="family" style="margin-bottom:12px"><span class="main"><span class="t">👨‍👩‍👧 Add your kids</span><span class="m">For child benefits, RESP grants and a new-baby checklist</span></span><span class="tag">Set up</span></button>`;
   if (d === null || d < -90) return '';
-  const done = BABY.filter(([,k]) => f.done[k]).length, next = BABY.find(([w,k]) => !f.done[k] && (d > 0 ? w==='before' : true));
-  return `<button class="row card" data-act="baby" style="margin-bottom:12px;border-color:var(--hi)"><span class="main"><span class="t">👶 ${d > 0 ? `Baby in ${esc(plural(d,'day'))}` : d===0 ? 'Baby due today!' : 'Welcome, little one'} · ${done} of ${BABY.length} done</span><span class="m">${next ? esc(next[2]) : 'All set 🎉'}</span></span><span class="tag">Open</span></button>`;
+  const done = BABY.filter(([,k]) => babyDone(k)).length, next = BABY.find(([w,k]) => !babyDone(k) && (!f.born ? w==='before' : true));
+  const ap = !f.born && babyAppts()[0], g = gestLabel(), b = bagCount();
+  const sub = ap ? `Next: ${ap.r.title}, ${dayLabel(ap.d)}${ap.r.time ? ' ' + t12(ap.r.time) : ''}` : !f.born && b.done < b.total && d <= 42 ? `Hospital bag: ${b.done} of ${b.total} packed` : next ? next[2] : 'All set 🎉';
+  return `<button class="row card" data-act="baby" style="margin-bottom:12px;border-color:var(--hi)"><span class="main"><span class="t">👶 ${f.born ? 'Welcome, little one' : d > 0 ? `Baby in ${esc(plural(d,'day'))}` : d===0 ? 'Baby due today!' : `Baby ${esc(plural(-d,'day'))} past the due date`}${g && !f.born ? ` · ${esc(g)}` : ''} · ${done} of ${BABY.length} done</span><span class="m">${esc(sub)}</span></span><span class="tag">Open</span></button>`;
+}
+// ---------- baby mode, stage 1: countdown, appointments, hospital bag, contraction timer, go-time plan ----------
+// All in the household doc's `family` map. The timer, bag and plan are written by key (family.ctx, family.bag, family.go)
+// so the two phones changing different parts never overwrite each other.
+function saveFamKey(k, v){ S.home = { ...S.home, family:{ ...fam(), [k]:v } }; render(); return updateDoc(doc(fs,'households',hid), { [`family.${k}`]:v }).catch(() => toast('Could not save. Check the internet.')); }
+const gest = () => { const d = babyDays(); return d === null || fam().born ? null : { w:Math.floor((280 - d) / 7), d:(280 - d) % 7, left:d }; };
+const gestLabel = () => { const g = gest(); return g && g.w >= 4 && g.w < 44 ? `${g.w}w ${g.d}d` : ''; };
+const BABY_APPT = /prenatal|midwi|\bob\b|ob ?\/? ?gyn|obstet|ultrasound|glucose|\bgbs\b|non.?stress|\bnst\b|labou?r|deliver|hospital tour|antenatal|baby/i;
+const babyAppts = () => Object.entries(agenda(today(), 60)).flatMap(([d, xs]) => xs.filter(x => x.k==='event' && BABY_APPT.test(`${x.r.title} ${x.r.notes||''}`)).map(x => ({ d, r:x.r })));
+const BAG = [
+  ['Papers', [['card','Health cards (OHIP) and photo ID'],['prereg','Hospital pre-registration papers'],['benefit','Work benefits / insurance card'],['plan','Birth plan and a list of medications (optional)']]],
+  ['Mom', [['gown','Nightgown or robe, comfy loose clothes'],['bras','Nursing or soft bras (2)'],['pads','Big underwear and maternity pads (the hospital gives only a few)'],['slip','Slippers and warm socks'],['toil','Toiletries, lip balm, hair ties, glasses or contacts'],['home','Going-home clothes (still maternity size)'],['charge','Phone and a long charger cord'],['snack','Snacks and a water bottle']]],
+  ['Baby', [['sleep','2 sleepers and an undershirt'],['hat','Hat, mittens and socks'],['blank','Warm blanket to tuck over the straps (no bulky snowsuit in the car seat)'],['diap','Newborn diapers and wipes'],['feed','Formula and bottles, if you plan to use them']]],
+  ['Partner', [['pclothes','Change of clothes, toiletries, medications'],['pillow','Pillow and a blanket'],['psnack','Snacks, drinks, a card or coins for parking'],['pcharge','Phone charger or power bank']]],
+  ['At home', [['kidbag','A bag for the kids (clothes, medicine, favourite things)'],['gas','Gas in the car, route and parking figured out'],['keys','Spare house key for whoever watches the kids']]]
+];
+const bagCount = () => { const b = fam().bag || {}, all = BAG.flatMap(([, xs]) => xs); return { done:all.filter(([k]) => b[k]).length, total:all.length }; };
+const babyDone = k => k==='bag' ? !!fam().done.bag || bagCount().done === bagCount().total : !!fam().done[k];
+const telOf = p => String(p||'').replace(/[^\d+]/g, '');
+const mmss = s => { s = Math.max(0, Math.round(s)); return `${Math.floor(s / 60)}:${pad(s % 60)}`; };
+// Contractions: [{ s, e }] in ms, last 24 hours. The 5-1-1 rule: about every 5 minutes, about a minute long, for an hour.
+const ctxList = () => (fam().ctx || []).filter(c => +c.s > Date.now() - 24*3600e3).sort((a, b) => a.s - b.s);
+function ctxStats(){
+  const L = ctxList(), now = Date.now(), hr = L.filter(c => c.s > now - 3600e3), lens = hr.filter(c => c.e).map(c => (c.e - c.s) / 1000);
+  const gaps = []; for (let i = 1; i < L.length; i++) if (L[i].s > now - 3600e3 && L[i].s - L[i-1].s < 30*60e3) gaps.push((L[i].s - L[i-1].s) / 60e3);
+  const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0, len = avg(lens), gap = avg(gaps), span = hr.length ? (now - hr[0].s) / 60e3 : 0;
+  const last = L[L.length - 1], running = !!(last && !last.e);
+  return { L, hr, len, gap, running, last, active:running || !!(last && now - last.s < 90*60e3),
+    go:hr.length >= 6 && gap > 0 && gap <= 5.5 && len >= 50 && span >= 50, close:hr.length >= 3 && gap > 0 && gap <= 8 };
+}
+const callBtns = (only) => { const g = fam().go || {}, lbl = { hosp:'Hospital', care:'Midwife / doctor', sit1:g.sit1 || 'Sitter', sit2:g.sit2 || 'Backup' };
+  return Object.keys(lbl).filter(k => (!only || only.includes(k)) && telOf(g[k+'Phone']))
+  .map(k => `<a class="btn sm${k==='hosp'?'':' ghost'}" href="tel:${esc(telOf(g[k+'Phone']))}" style="display:inline-flex;align-items:center;text-decoration:none">📞 ${esc(lbl[k])}</a>`).join(''); };
+function ctxBox(){
+  const st = ctxStats(), g = fam().go || {}, sitTel = telOf(g.sit1Phone);
+  const clock = st.running ? `<div class="muted">Contraction going</div><div id="ctxClock" data-s="${st.last.s}" style="font-size:44px;font-weight:800">${mmss((Date.now() - st.last.s) / 1000)}</div>`
+    : st.last ? `<div class="muted">Since the last one started</div><div id="ctxClock" data-s="${st.last.s}" style="font-size:44px;font-weight:800">${mmss((Date.now() - st.last.s) / 1000)}</div>` : '<div class="muted" style="margin:10px 0">Tap when a contraction starts, and again when it ends.</div>';
+  const sum = st.hr.length ? `Last hour: ${plural(st.hr.length, 'contraction')}${st.gap ? `, about ${mmss(st.gap * 60)} apart` : ''}${st.len ? `, lasting about ${mmss(st.len)}` : ''}.` : '';
+  const alert = st.go ? `<div class="card" style="border-color:var(--warn);margin:10px 0 0"><b style="color:var(--warn)">About every 5 minutes, a minute long, for an hour: time to call.</b><p class="muted" style="margin:6px 0 8px">Call the hospital or your midwife now (or do what they told you). Second babies often come faster.</p><div class="acts" style="margin:0;flex-wrap:wrap">${callBtns(['hosp','care'])}${sitTel ? `<a class="btn sm ghost" style="display:inline-flex;align-items:center;text-decoration:none" href="sms:${esc(sitTel)}?body=${encodeURIComponent('We are heading to the hospital. Can you come for the kids now?')}">💬 Text ${esc(g.sit1 || 'the sitter')}</a>` : ''}</div></div>`
+    : st.close ? `<div class="card" style="border-color:var(--hi);margin:10px 0 0"><b>Getting closer together.</b><p class="muted" style="margin:6px 0 0">Bag by the door, and give ${esc(g.sit1 || 'whoever watches the kids')} a heads-up.</p></div>` : '';
+  const rows = st.L.slice(-8).reverse().map((c, i, a) => { const prev = st.L[st.L.length - 2 - i]; return `<div class="row"><span class="main"><span class="t">${esc(new Date(c.s).toLocaleTimeString('en-CA', { hour:'numeric', minute:'2-digit' }))}</span><span class="m">${c.e ? `lasted ${mmss((c.e - c.s) / 1000)}` : 'going now'}${prev && c.s - prev.s < 30*60e3 ? ` · ${mmss((c.s - prev.s) / 1000)} after the one before` : ''}</span></span></div>`; }).join('');
+  return `<div id="ctxBox" data-sig="${esc(JSON.stringify(fam().ctx || []))}"><div style="text-align:center">${clock}</div>
+   <button class="btn" data-act="ctxgo" style="width:100%;min-height:72px;font-size:20px;margin-top:10px;${st.running ? 'background:var(--warn)' : ''}">${st.running ? '■ It ended' : '▶ Contraction started'}</button>
+   ${sum ? `<p style="margin:10px 4px 0">${esc(sum)}</p>` : ''}${alert}
+   ${rows ? `<div class="list" style="margin-top:10px">${rows}</div><div class="acts"><button class="btn sm ghost" data-act="ctxundo">Remove the last one</button><button class="btn sm ghost" data-act="ctxclear">Start over</button></div>` : ''}</div>`;
+}
+function openCtx(){
+  openSheet(`<h3>⏱ Contraction timer</h3>${ctxBox()}
+  <div class="card" style="margin-top:12px"><b>Call right away, don’t wait</b><p class="muted" style="margin:6px 0 8px">if her water breaks, there’s bleeding, the baby moves less than usual, the pain doesn’t ease between contractions, or she has a fever or a bad headache.</p><div class="acts" style="margin:0;flex-wrap:wrap">${callBtns(['hosp','care']) || '<button class="btn sm ghost" data-act="go">Add the hospital’s number</button>'}</div></div>
+  <p class="muted" style="font-size:12px;margin:8px 4px 0">Both phones see the same timer. It’s a guide; follow what your midwife or doctor told you.</p>
+  <div class="acts" style="justify-content:flex-end"><button class="btn ghost" data-act="baby">Back</button><button class="btn" data-act="close">Done</button></div>`);
+}
+function ctxTap(){
+  const L = [...(fam().ctx || [])].filter(c => +c.s > Date.now() - 24*3600e3), last = L[L.length - 1], now = Date.now();
+  if (last && !last.e) L[L.length - 1] = { ...last, e:now }; else L.push({ s:now });
+  saveFamKey('ctx', L.slice(-60)); if ($('ctxBox')) $('ctxBox').outerHTML = ctxBox();
+}
+// live clock + changes from the other phone
+setInterval(() => { const b = $('ctxBox'); if (!b) return; if (b.dataset.sig !== JSON.stringify(fam().ctx || [])){ b.outerHTML = ctxBox(); return; } const c = $('ctxClock'); if (c) c.textContent = mmss((Date.now() - +c.dataset.s) / 1000); }, 1000);
+function todayLabour(){
+  const st = ctxStats(); if (fam().born || !st.active) return '';
+  return `<button class="row card" data-act="ctx" style="margin-bottom:12px;border-color:var(--warn)"><span class="main"><span class="t">⏱ ${st.running ? 'Contraction going now' : 'Timing contractions'}</span><span class="m">${st.hr.length ? `${esc(plural(st.hr.length, 'contraction'))} in the last hour${st.gap ? `, about ${mmss(st.gap * 60)} apart` : ''}` : 'Tap to open the timer'}${st.go ? ' · time to call' : ''}</span></span><span class="tag ${st.go ? 'warn' : ''}">Open</span></button>`;
+}
+// one line for Ask AI's snapshot
+function babySnap(){
+  const f = fam(), d = babyDays(); if (d === null || f.born || d < -30) return '';
+  const st = ctxStats(), ap = babyAppts().slice(0, 3).map(a => `${a.d}${a.r.time ? ' ' + a.r.time : ''} ${a.r.title}`), b = bagCount();
+  return `Baby: due ${f.due} (${d} days${gestLabel() ? `, now ${gestLabel()}` : ''}); hospital bag ${b.done}/${b.total} packed; baby appointments: ${ap.join('; ') || 'none in 60 days'}${f.go?.sit1 ? `; kids go to ${f.go.sit1}${f.go.sit2 ? ` (backup ${f.go.sit2})` : ''}` : ''}${st.active ? `; contractions being timed: ${st.hr.length} in the last hour${st.gap ? `, every ${st.gap.toFixed(1)} min` : ''}${st.len ? `, ${Math.round(st.len)} s long` : ''}` : ''}.`;
+}
+function openBag(){
+  const b = fam().bag || {}, c = bagCount();
+  openSheet(`<h3>🧳 Hospital bag <small class="muted" style="font-weight:500">${c.done} of ${c.total} packed</small></h3>
+  <div class="bar" style="margin-bottom:6px"><i style="width:${c.done / c.total * 100}%"></i></div>
+  ${BAG.map(([sec, xs]) => `<p style="margin:14px 4px 6px"><b>${esc(sec)}</b></p><div class="list">${xs.map(([k, l]) => `<button class="row" data-act="bagdo" data-k="${k}"><span class="chk ${b[k]?'on':''}">${b[k]?'✓':''}</span><span class="main"><span class="t" style="${b[k]?'opacity:.6':''}">${esc(l)}</span></span></button>`).join('')}</div>`).join('')}
+  <p class="muted" style="font-size:12px;margin:10px 4px 0">Both of you see the same list. Pack it by 36 weeks; with a second baby things can move fast.</p>
+  <div class="acts" style="justify-content:flex-end"><button class="btn ghost" data-act="baby">Back</button><button class="btn" data-act="close">Done</button></div>`);
+}
+function openGo(){
+  const g = fam().go || {}, fld = (k, l, ph, t = 'text') => `<label class="f"><span>${l}</span><input name="${k}" type="${t}" value="${esc(g[k]||'')}" placeholder="${esc(ph)}" ${t==='tel'?'inputmode="tel"':''}></label>`;
+  openSheet(`<h3>📞 Go-time plan</h3>
+  <p class="muted" style="margin:0 0 10px">Who to call when it starts, and who watches the kids. The numbers become one-tap call buttons in the contraction timer.</p>
+  <form data-form="gogo">
+   <div class="card">${fld('hosp','Hospital (labour & delivery)','Name of the hospital')}${fld('hospPhone','Its phone number','Labour & delivery line','tel')}${fld('care','Midwife or doctor','Name')}${fld('carePhone','Their phone (after-hours line if they have one)','Phone','tel')}</div>
+   <div class="card">${fld('sit1','Who watches the kids','Name')}${fld('sit1Phone','Their phone','Phone','tel')}${fld('sit2','Backup if they can’t','Name')}${fld('sit2Phone','Backup’s phone','Phone','tel')}
+    <label class="f"><span>Notes for them (routine, food, school, medicine, speech practice…)</span><textarea name="notes" rows="4">${esc(g.notes||'')}</textarea></label></div>
+   <div class="acts" style="justify-content:flex-end"><button type="button" class="btn ghost" data-act="baby">Back</button><button class="btn">Save</button></div>
+  </form>`);
 }
 function openFamily(){
   const f = fam();
@@ -635,13 +725,20 @@ function openFamily(){
   <div class="acts" style="justify-content:flex-end"><button class="btn ghost" data-act="close">Close</button></div>`);
 }
 function openBaby(){
-  const f = fam(), d = babyDays(), sec = w => BABY.filter(x => x[0]===w).map(([,k,l,why]) => `<button class="row" data-act="babydo" data-k="${k}"><span class="chk ${f.done[k]?'on':''}">${f.done[k]?'✓':''}</span><span class="main"><span class="t" style="${f.done[k]?'opacity:.6':''}">${esc(l)}</span><span class="m">${esc(why)}</span></span></button>`).join('');
-  openSheet(`<h3>👶 ${esc(f.babyName || 'Baby')} ${d > 0 ? `<small class="muted" style="font-weight:500">due ${esc(short(f.due))} · ${esc(plural(d,'day'))}</small>` : ''}</h3>
+  const f = fam(), d = babyDays(), g = gest(), bc = bagCount(), go = f.go || {}, aps = babyAppts().slice(0, 5);
+  const sec = w => BABY.filter(x => x[0]===w).map(([,k,l,why]) => { const on = babyDone(k); return `<button class="row" data-act="${k==='bag'?'bag':'babydo'}" data-k="${k}"><span class="chk ${on?'on':''}">${on?'✓':''}</span><span class="main"><span class="t" style="${on?'opacity:.6':''}">${esc(l)}${k==='bag'?` (${bc.done} of ${bc.total})`:''}</span><span class="m">${esc(why)}</span></span></button>`; }).join('');
+  const term = g ? (g.w >= 37 ? 'Full term: she could come any day.' : `Full term at 37 weeks (${short(addDays(f.due, -21))}).`) : '';
+  openSheet(`<h3>👶 ${esc(f.babyName || 'Baby')}</h3>
+  ${g ? `<div class="card" style="text-align:center;border-color:var(--hi)"><div style="font-size:40px;font-weight:800;line-height:1.1">${d > 0 ? esc(plural(d, 'day')) : d === 0 ? 'Today!' : esc(plural(-d, 'day')) + ' late'}</div><div class="muted">${d > 0 ? 'to go · ' : ''}due ${esc(fullDate(pd(f.due)))}${gestLabel() ? ` · ${esc(g.w)} weeks ${esc(g.d)} days` : ''}</div><p style="margin:8px 0 0">${esc(term)}</p></div>` : ''}
+  ${!f.born ? `<div class="acts" style="flex-wrap:wrap"><button class="btn sm" data-act="ctx">⏱ Contraction timer</button><button class="btn sm ghost" data-act="bag">🧳 Bag ${bc.done}/${bc.total}</button><button class="btn sm ghost" data-act="go">📞 Go-time plan</button></div>
+  ${go.sit1 || go.hospPhone ? `<p class="muted" style="margin:0 4px 8px">${go.hosp ? `Hospital: ${esc(go.hosp)}. ` : ''}${go.sit1 ? `Kids: ${esc(go.sit1)}${go.sit2 ? `, backup ${esc(go.sit2)}` : ''}.` : ''}</p>` : `<p class="muted" style="margin:0 4px 8px">Set up the go-time plan: the hospital’s number and who watches the kids.</p>`}
+  <p style="margin:14px 4px 6px;display:flex;justify-content:space-between;align-items:center"><b>Appointments</b><button type="button" class="btn sm ghost" data-act="bappt">+ Appointment</button></p>
+  <div class="list">${aps.map(a => `<button class="row" data-act="edit" data-c="events" data-id="${esc(a.r.id)}"><span class="time">${esc(t12(a.r.time))}</span><span class="main"><span class="t">${esc(a.r.title)}</span><span class="m">${esc(dayLabel(a.d))}${a.r.notes ? ' · ' + esc(a.r.notes) : ''}</span></span></button>`).join('') || '<div class="empty">No appointments in the next 2 months. Add checkups, ultrasounds and tests here; they show in Schedule with reminders.</div>'}</div>` : ''}
   <p style="margin:12px 4px 6px"><b>Before she arrives</b></p><div class="list">${sec('before')}</div>
   <p style="margin:16px 4px 6px"><b>After she’s born</b></p><div class="list">${sec('after')}</div>
   <div class="card" style="margin-top:12px"><b>Money during leave</b><p class="muted" style="margin:6px 0 10px">EI pays 55% of insured earnings (up to a weekly maximum) for maternity and standard parental leave, or 33% for extended. If a paycheque changes, update Money → Forecast → Pay so the forecast and payday plan stay right.</p>
   <div class="acts" style="margin:0;flex-wrap:wrap"><button class="btn sm ghost" data-act="addyearly" data-n="Baby supplies" data-c="Kids">+ Baby supplies cost</button><button class="btn sm" data-act="idea" data-ask="We have ${esc(kidsNow().map(k => `${k.name||'a child'} (${ageOf(k.born)})`).join(' and ') || 'no other kids')} and a baby due ${esc(f.due)}. Using our real numbers (forecast, payday plan, debts), help us plan the money for the next 6 months: maternity/parental leave income, baby costs, the Canada Child Benefit, and what to cut or pause. Ask me what you need to know.">Plan the money with the assistant</button></div></div>
-  ${d !== null && d <= 3 ? `<div class="acts" style="justify-content:center"><button class="btn" data-act="babyhere">She’s here! 🎉</button></div>` : ''}
+  ${d !== null && d <= 42 && !f.born ? `<div class="acts" style="justify-content:center"><button class="btn" data-act="babyhere">She’s here! 🎉</button></div>` : ''}
   <div class="acts" style="justify-content:flex-end"><button class="btn ghost" data-act="family">Family details</button><button class="btn" data-act="close">Done</button></div>`);
 }
 
@@ -1149,7 +1246,11 @@ document.addEventListener('click', e => {
     budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), order:()=>$('orderFile').click(), flyers:()=>checkFlyers(), tidy:()=>tidyGroceries(), fixprod:()=>fixProduct(t.dataset.id), orderview:()=>showOrder(t.dataset.id), restock:()=>restock(t.dataset.id), stmt:()=>$('stmtFile').click(), bank:()=>connectBank(), banksync:()=>bankSync(true), relink:()=>connectBank(id), unbank:()=>removeBank(id), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
     family:()=>openFamily(), baby:()=>openBaby(),
     babydo:()=>{ const f = fam(); f.done = { ...f.done, [t.dataset.k]:!f.done[t.dataset.k] }; saveFam(f); openBaby(); },
-    babyhere:()=>{ const f = fam(); f.kids = [...f.kids, { name:f.babyName || '', born:today() }]; f.due = today(); saveFam(f); closeSheet(); toast('Congratulations! 🎉 Check the “after she’s born” list'); },
+    babyhere:()=>{ const was = fam(), f = { ...was, kids:[...was.kids, { name:was.babyName || '', born:today() }], born:today(), dueWas:was.due, due:today() }; saveFam(f); closeSheet(); undoFn = () => saveFam(was); toast('Congratulations! 🎉 Check the “after she’s born” list', true); },
+    ctx:openCtx, ctxgo:ctxTap, bag:openBag, go:openGo, bappt:()=>openForm('events', null, { title:'Prenatal checkup', who:'both' }),
+    ctxundo:()=>{ const L = [...(fam().ctx || [])]; L.pop(); saveFamKey('ctx', L); if ($('ctxBox')) $('ctxBox').outerHTML = ctxBox(); },
+    ctxclear:()=>{ const was = fam().ctx || []; saveFamKey('ctx', []); if ($('ctxBox')) $('ctxBox').outerHTML = ctxBox(); undoFn = () => { saveFamKey('ctx', was); if ($('ctxBox')) $('ctxBox').outerHTML = ctxBox(); }; toast('Timer cleared', true); },
+    bagdo:()=>{ const b = { ...(fam().bag || {}) }; b[t.dataset.k] = !b[t.dataset.k]; saveFamKey('bag', b); const y = $('sheet').scrollTop; openBag(); $('sheet').scrollTop = y; },
     kidrm:()=>{ const f = fam(); f.kids.splice(+t.dataset.i, 1); saveFam(f); openFamily(); },
     free:()=>openFree(), fmset:()=>{ const h = fmHome(); h[t.dataset.k] = h[t.dataset.k]===t.dataset.v ? '' : t.dataset.v; saveHome({ 'fm.home':h }); S.home.fm = { ...(S.home.fm||{}), home:h }; openFree(); },
     stubs:()=>openStubs(), stubscan:()=>$('stubFile').click(), loanscan:()=>$('loanFile').click(),
@@ -1196,6 +1297,9 @@ document.addEventListener('submit', async e => {
     const e = f.elements; if (!/^\d{4}-\d\d-\d\d$/.test(e.born.value)) return; const fm2 = fam(); fm2.kids = [...fm2.kids, { name:e.name.value.trim().slice(0,40), born:e.born.value }].sort((a,b) => a.born.localeCompare(b.born)); saveFam(fm2); openFamily(); toast('Added');
   } else if (k==='due'){
     const e = f.elements, fm2 = fam(); fm2.due = /^\d{4}-\d\d-\d\d$/.test(e.due.value) ? e.due.value : ''; fm2.babyName = e.bname.value.trim().slice(0,40); saveFam(fm2); fm2.due ? openBaby() : openFamily();
+  } else if (k==='gogo'){
+    const e = f.elements, go = {}; for (const n of ['hosp','hospPhone','care','carePhone','sit1','sit1Phone','sit2','sit2Phone']) go[n] = String(e[n].value||'').trim().slice(0, 60);
+    go.notes = String(e.notes.value||'').trim().slice(0, 1500); saveFamKey('go', go); openBaby(); toast('Go-time plan saved');
   } else if (k==='fm'){
     const e = f.elements, num = n => Math.max(0, Math.round(parseFloat(String(e[n]?.value||'').replace(/[$,]/g,''))||0)), patch = {};
     for (const uid of members()){ const u = uid.slice(0,8);
@@ -1307,6 +1411,7 @@ function snapshot(){
     `In the house: ${S.items.filter(i => +i.qty>0).length} items; running low: ${low.slice(0, 12).join(', ') || 'nothing'}.`,
     `Restock due (from buying habits): ${due.join(', ') || 'nothing'}.`,
     `This month so far: spent ${fmt0(m.out)}, income ${fmt0(m.inc)}${budTot?`, budget ${fmt0(budTot)}`:', no budget set'}${over.length?`; over budget: ${over.join(', ')}`:''}.`,
+    babySnap(),
     `Last grocery order: ${lo ? `${lo.store} on ${lo.date}, ${(lo.items||[]).length} lines, total ${fmt(lo.total)} (use order_items for the lines)` : 'none imported'}.`,
     (S.home.memory||[]).length ? `Remembered notes: ${(S.home.memory||[]).map((x,i) => `${i+1}. ${x}`).join(' ').slice(0, 600)}` : ''
   ].filter(Boolean).join('\n');

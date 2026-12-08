@@ -9,10 +9,11 @@ Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\L
   date via `balanceFromEnd`, "leaves out N loans" on the debt-free date, lender-date warning); "Read a statement"
   (photo/screenshot/PDF -> Worker `/loan-doc` -> debt form to check; matches a debt or a loan in the bills). Tested with
   made-up statements only; not tested: a real lender's PDF, a scanned PDF.
-- **Branch `ai/cleanup` (v117-v118, waiting for the user):** Today = 4 cards + "N more things" row (`todayCards`),
-  assistant ideas in one row; Month bigger stats, 15 transactions then "Show all"; Forecast 30-day breakdown up front;
-  Ask AI date line per day + time per message (`chatWithDays`); meal photos (`mealImg`). Full restyle decided against
-  for now (revisit with the assistant home).
+- **Merged v120:** cleanup (Today 4 cards + "more" row, Month/Forecast tidy, chat date lines, meal photos).
+- **Branch `ai/baby-mode` (stage 1):** the baby sheet (`openBaby`, Today card, Schedule > Baby) gains a countdown
+  (weeks + days), baby appointments (events matching `BABY_APPT`, "+ Appointment"), hospital bag checklist (`BAG`),
+  contraction timer (`ctxBox`, live on both phones, 5-1-1 alert, Today card while timing), go-time plan (hospital,
+  midwife, who watches the kids, one-tap call/text). Ask AI snapshot gets a `babySnap()` line.
 - Waiting on the user: enter the loans found in bills (Money > Debt) and check the 0% rates.
 - Confirm on a chat change needs internet (it is claimed in a Firestore transaction so it runs once on both phones).
 
@@ -116,6 +117,10 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
 - 2026-12 (branch ai/loan-import): loan statements are read by the Worker, not stored: a PDF becomes text with Workers
   AI `toMarkdown` (free) and goes through the free chain with `LOAN_SCHEMA`; photos go to Cloudflare vision. The prompt
   asks only for loan figures (no account numbers, names, addresses). Nothing new in Firestore beyond the debt fields.
+
+- 2026-12 (branch ai/baby-mode): household `family` map gains `bag` {key:true}, `ctx` [{s,e} ms, last 60, 24 h],
+  `go` {hosp, hospPhone, care, carePhone, sit1, sit1Phone, sit2, sit2Phone, notes}, `born`, `dueWas`. Written by dotted
+  key (`family.ctx`...) so both phones can change different parts at once. No rules change.
 
 ## 9. Ask AI (branch ai/ask-ai-overhaul)
 - What it sees: `RULES()` + `SHARED()` + `CHAT_RULES` (system), then one user message: `snapshot()` (today, 7-day
