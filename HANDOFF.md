@@ -18,6 +18,11 @@ Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\L
 - **Checked 2026-12-07:** the first daily money review on the live Worker after the merge ran on schedule and was
   answered by Groq GPT-OSS 120B (Settings: "Last money review: 2026-12-07 · answered by Groq · GPT-OSS 120B"). The
   previous evening's Firestore quota outage had reset by then and did not stop it.
+- **Branch `ai/debt-plan` (not merged; waiting for the user):** Money > Debt already had the full plan (avalanche/
+  snowball, freed payments roll into the next debt, extra per month, debt-free date). Added: a loan can be entered with
+  payment + last payment date instead of the balance (`balanceFromEnd` in plan.js, marked "estimated"); the debt-free
+  date says when loans found in bills aren't added; a warning when the plan ends later than the lender's date. Tested
+  on the S26 Ultra (v107-v109): $200/mo, 10%, last payment 2027-12-01 -> $2,093.86 (11 payments, matches by hand).
 - Confirm on a chat change needs internet (it is claimed in a Firestore transaction so it runs once on both phones).
 
 ## 2. Stack
@@ -103,6 +108,9 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   verified token -> uid and membership remembered in memory up to 10 min (never past token expiry; only positive
   results); AI usage/state cached 20-30 s; Worker reads/writes counted into `fsUsage/{day}`, shown via `/fs-usage`.
   Settings > Database use shows today's reads (this phone, other phone, Worker). A 429 from Firestore is a plain message.
+
+- 2026-12 (branch ai/debt-plan): `debts` docs gain `ends` (last payment date) and `estBal` (balance worked out from
+  payment + ends at the loan's rate). No rules change.
 
 ## 9. Ask AI (branch ai/ask-ai-overhaul)
 - What it sees: `RULES()` + `SHARED()` + `CHAT_RULES` (system), then one user message: `snapshot()` (today, 7-day
