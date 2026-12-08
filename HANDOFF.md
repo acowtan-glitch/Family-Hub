@@ -200,3 +200,9 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   chicken twice at most; swap gave a different recipe instantly. Ask AI planned a stored recipe (held for Confirm,
   cancelled) and refused an invented one. Not tested: "nothing fits" message, TheMealDB top-up while planning (library
   had 55 recipes), saving a typed recipe. Old family recipes have no amounts -> estimated (marked) until edited.
+- Tested 2026-12-07 evening (v104-v105): typed recipe saved and parsed (cups->ml, cloves->g, staples), then deleted;
+  "nothing fits" message (diet note "vegan", app offline); TheMealDB top-up (dislikes beef/pork/chicken -> fish pie,
+  lentils, shrimp; diet "vegetarian" -> TheMealDB Vegetarian/Vegan categories). Fixed from those runs: an empty day
+  drops its old draft; a disliked protein also rules out its forms (pork -> sausage, bacon); top-up follows the diet;
+  plant/egg dinners up to 4 a week for vegetarian/vegan; "PKG OF 4" flyer deals read as 4-packs (3 peppers had cost
+  3 packs). Not re-tested on the phone: the 4-a-week veg cap (v106) and the pack fix (lists made earlier keep their price).
