@@ -146,6 +146,9 @@ function malformed(message, tools){
 }
 
 export const PAYSTUB_SCHEMA = { type:'object', additionalProperties:false, required:['employer','payDate','regHours','regRate','otHours','otRate','gross','net','cpp','ei','tax','union','rrsp','other','ytdGross'], properties:{ employer:{ type:'string' }, payDate:{ type:'string' }, regHours:{ type:'number' }, regRate:{ type:'number' }, otHours:{ type:'number' }, otRate:{ type:'number' }, gross:{ type:'number' }, net:{ type:'number' }, cpp:{ type:'number' }, ei:{ type:'number' }, tax:{ type:'number' }, union:{ type:'number' }, rrsp:{ type:'number' }, other:{ type:'number' }, ytdGross:{ type:'number' } } };
+export const LOAN_SCHEMA = { type:'object', additionalProperties:false, required:['lender','balance','apr','payment','frequency','nextDue','lastPayment','asOf','original'], properties:{
+  lender:{ type:'string' }, balance:{ type:'number' }, apr:{ type:'number' }, payment:{ type:'number' }, frequency:{ type:'string', enum:['weekly','biweekly','semimonthly','monthly',''] },
+  nextDue:{ type:'string' }, lastPayment:{ type:'string' }, asOf:{ type:'string' }, original:{ type:'number' } } };
 export const RECEIPT_SCHEMA = { type:'object', additionalProperties:false, required:['store','date','total','category','items'], properties:{
   store:{ type:'string' }, date:{ type:'string', description:'YYYY-MM-DD or empty' }, total:{ type:'number' }, category:{ type:'string' },
   items:{ type:'array', items:{ type:'object', additionalProperties:false, required:['name','qty'], properties:{ name:{ type:'string' }, qty:{ type:'number' } } } } } };
