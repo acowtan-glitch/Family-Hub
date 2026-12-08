@@ -10,7 +10,7 @@ import { LocalNotifications } from '@capacitor/local-notifications';
 import { PushNotifications } from '@capacitor/push-notifications';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { firebaseConfig as builtInConfig } from './firebase-config.js';
-import { forecast, debtPlan, debtNow, leaks, weekSummary, goalPace, paydayPlan, taxGuess, TAX_TYPES, PER_MONTH } from './plan.js';
+import { forecast, debtPlan, debtNow, balanceFromEnd, leaks, weekSummary, goalPace, paydayPlan, taxGuess, TAX_TYPES, PER_MONTH } from './plan.js';
 import { PAY_RE, parseQuick, ALL_CATS, BILL_CATS, CANON, CATS, INC_CATS, RULES_TABLE, WS_TRANSFER, addDays, addMonths, canonName, cleanDesc, dayDiff, nextDue, pad, payeeKey, pd, ruleCategory, ruleClassify, titleCase, today, ymd } from './shared.js';
 
 const REPO = 'acowtan-glitch/Family-Hub';
@@ -48,7 +48,7 @@ const SPEC = {
   items:{label:'Pantry item',f:[['name','Item','text'],['qty','How many we have','number'],['unit','Unit (optional)','text'],['low','Restock when at or below','number'],['location','Where','select',()=>LOCS],['expires','Best before (optional)','date'],['onList','On the shopping list','check']],def:()=>({qty:1,low:0,location:'Pantry'})},
   events:{label:'Event',f:[['title','What','text'],['date','Date','date'],['time','Time (blank = all day)','time'],['who','Who','select',whoOpts],['repeat','Repeats','select',()=>['none','weekly']],['notes','Notes','text']],def:()=>({date:today(),who:'both',repeat:'none'})},
   goals:{label:'Goal',f:[['name','Saving for','text'],['target','Goal amount ($)','number'],['account','Where the money is kept','select',()=>[['','Not in a connected account (I\'ll add it here)'], ...bankAccts().map(a => [a.name, a.name])]],['saved','Saved so far ($)','number'],['per','Put aside each payday ($)','number'],['by','Reach it by (optional)','date']],def:()=>({name:'Emergency fund',target:1000})},
-  debts:{label:'Debt',f:[['name','Name','text'],['balance','Balance owing ($)','number'],['apr','Interest rate (% per year)','number'],['payment','Payment ($)','number'],['repeat','Payment every','select',()=>[['weekly','Week'],['biweekly','2 weeks'],['monthly','Month']]],['next','Next payment','date'],['asOf','Balance as of','date']],def:()=>({repeat:'monthly',asOf:today()})},
+  debts:{label:'Debt',f:[['name','Name','text'],['balance','Balance owing ($)','number'],['apr','Interest rate (% per year)','number'],['payment','Payment ($)','number'],['repeat','Payment every','select',()=>[['weekly','Week'],['biweekly','2 weeks'],['monthly','Month']]],['next','Next payment','date'],['ends','Last payment date (optional: if you don’t know the balance, the app works it out from this)','date'],['asOf','Balance as of','date']],def:()=>({repeat:'monthly',asOf:today()})},
   gifts:{label:'Gift',f:[['person','For','text'],['idea','Gift idea','text'],['price','Price ($)','number'],['bought','Bought','check'],['occasion','Occasion','text'],['when','Needed by (optional)','date']],def:()=>({occasion:giftOcc()})},
   paystubs:{label:'Paystub',f:[['payDate','Pay date','date'],['employer','Employer','text'],['regHours','Regular hours','number'],['regRate','Regular rate ($/h)','number'],['otHours','Overtime hours','number'],['otRate','Overtime rate ($/h)','number'],['gross','Gross pay ($)','number'],['cpp','CPP ($)','number'],['ei','EI ($)','number'],['tax','Income tax ($)','number'],['union','Union dues ($)','number'],['rrsp','RRSP / pension ($)','number'],['other','Other deductions ($)','number'],['net','Take-home ($)','number'],['ytdGross','Year-to-date gross ($, optional)','number']],def:()=>({payDate:today(),employer:(pays()[0]||{}).name||''})},
   binder:{label:'Binder entry',f:[['section','Section','select',()=>BINDER_SECTIONS],['title','Title','text'],['details','Details','area']],def:()=>({section:'Emergency contacts'})},
@@ -462,9 +462,9 @@ function vDebt(){
   const total = debts.reduce((a,d) => a + d.now, 0), start = debts.reduce((a,d) => a + Math.max(+d.original||+d.balance||0, d.now), 0);
   const monthly = debts.filter(d => d.now>0).reduce((a,d) => a + (+d.payment||0)*(PER_MONTH[d.repeat] ?? 1), 0);
   const mlabel = d => d ? d.toLocaleDateString('en-CA',{month:'long',year:'numeric'}) : 'never at these payments';
-  const head = debts.length ? `<div class="grid"><div class="stat"><span>Owing now</span><b>${fmt0(total)}</b><span>${plural(debts.filter(d=>d.now>0).length,'debt')}</span></div><div class="stat"><span>Debt-free</span><b style="font-size:19px">${esc(plan.date ? fullDate(plan.date) : '—')}</b><span>${esc(until(plan.days))}</span></div></div>
+  const head = debts.length ? `<div class="grid"><div class="stat"><span>Owing now</span><b>${fmt0(total)}</b><span>${plural(debts.filter(d=>d.now>0).length,'debt')}</span></div><div class="stat"><span>Debt-free</span><b style="font-size:19px">${esc(plan.date ? fullDate(plan.date) : '—')}</b><span>${sugg.length ? `<b style="color:var(--warn)">leaves out ${esc(plural(sugg.length,'loan'))} below</b>` : esc(until(plan.days))}</span></div></div>
     <div class="card"><div class="bar"><i style="width:${start?Math.min(100,(1-total/start)*100):0}%"></i></div><p class="muted" style="margin:8px 0 0">${start?Math.round((1-total/start)*100):0}% paid off since you started tracking. Payments are taken off automatically when the bank sees them.</p></div>` : '';
-  const order = plan.order.length ? `<h2>Pay off in this order</h2><div class="list">${plan.order.map((o,i) => { const d = debts.find(x => x.id===o.id); return `<button class="row" data-act="edit" data-c="debts" data-id="${esc(o.id)}"><span class="main"><span class="t">${i+1}. ${esc(o.name)}</span><span class="m">${esc(fmt(d.now))} at ${esc(d.apr||0)}% · ${o.date?'paid off '+esc(fullDate(o.date)):'<b style="color:var(--warn)">payment too small to ever finish</b>'}</span></span><span class="amt">${esc(fmt(d.payment))}<br><small class="muted">${esc({weekly:'weekly',biweekly:'every 2 wks',monthly:'monthly'}[d.repeat]||'')}</small></span></button>`; }).join('')}</div>` : '';
+  const order = plan.order.length ? `<h2>Pay off in this order</h2><div class="list">${plan.order.map((o,i) => { const d = debts.find(x => x.id===o.id); return `<button class="row" data-act="edit" data-c="debts" data-id="${esc(o.id)}"><span class="main"><span class="t">${i+1}. ${esc(o.name)}</span><span class="m">${esc(fmt(d.now))}${d.estBal?' (estimated)':''} at ${esc(d.apr||0)}% · ${o.date?'paid off '+esc(fullDate(o.date)):'<b style="color:var(--warn)">payment too small to ever finish</b>'}${d.ends && o.paidOn && Math.abs(dayDiff(d.ends, o.paidOn)) > 45 && !extra ? ` · <b style="color:var(--warn)">lender says ${esc(fullDate(pd(d.ends)))}: check the balance or rate</b>` : ''}</span></span><span class="amt">${esc(fmt(d.payment))}<br><small class="muted">${esc({weekly:'weekly',biweekly:'every 2 wks',monthly:'monthly'}[d.repeat]||'')}</small></span></button>`; }).join('')}</div>` : '';
   const saved = base.interest - plan.interest, faster = (base.days||0) - (plan.days||0);
   return `${head}
   ${debts.length?`<div class="card"><p style="margin:0 0 6px"><b>Speed it up</b></p><p class="muted" style="margin:0 0 10px">Every extra dollar goes to one debt at a time. When it's gone, its payment rolls into the next one.</p>
@@ -475,7 +475,7 @@ function vDebt(){
   <p class="muted" style="margin:6px 0 0">Minimum payments: ${esc(fmt0(monthly))}/month.</p></div>`:''}
   ${order}
   ${plan.stuck.length?`<div class="card" style="border-color:var(--warn)"><b style="color:var(--warn)">${esc(plan.stuck.join(', '))} won't finish at current payments</b><p class="muted" style="margin:6px 0 0">The interest is as big as the payment. Add an extra amount above, or check the rate and payment.</p></div>`:''}
-  ${sugg.length?`<h2>Loans found in your bills</h2><p class="muted" style="margin:-4px 4px 8px">Add each one with its balance and interest rate (on your loan agreement or the lender's app).</p><div class="chips" style="flex-wrap:wrap">${sugg.map(b => `<button type="button" data-act="adddebt" data-id="${esc(b.id)}">+ ${esc(b.name)}</button>`).join('')}</div>`:''}
+  ${sugg.length?`<h2>Loans found in your bills</h2><p class="muted" style="margin:-4px 4px 8px">Not in the plan yet. Add each one with its balance and interest rate (on your statement or the lender's app). Don't have the balance? The last payment date is enough.</p><div class="chips" style="flex-wrap:wrap">${sugg.map(b => `<button type="button" data-act="adddebt" data-id="${esc(b.id)}">+ ${esc(b.name)}</button>`).join('')}</div>`:''}
   <div class="acts"><button class="btn sm${debts.length?' ghost':''}" data-act="new" data-c="debts">+ Add a debt</button></div>
   ${!debts.length?`<div class="card"><p style="margin:0 0 6px"><b>Your road to debt-free</b></p><p class="muted" style="margin:0">Add each loan or card with what you owe and its interest rate. The hub works out the order that costs least, your debt-free date, and how much an extra $50 or $100 a month saves. Payments the bank sees are taken off automatically.</p></div>`:''}
   <p class="muted" style="margin:10px 4px">Payday loans and high-cost installment loans charge far more than anything else, so they usually go first. If a lender lets you pay early without a fee, every early payment saves interest.</p>`;
@@ -1129,7 +1129,12 @@ document.addEventListener('submit', async e => {
     if (c==='txns' && !(+fd.amount>0)){ f.elements.amount.focus(); return; }
     const base = id ? S[c].find(x => x.id===id) : {};
     if (c==='paystubs') setTimeout(openStubs, 50);
-    put(c, id||newId(), { ...clean(c, fd, base), ...(base?.source==='bank' ? { edited:true, generic:false } : {}), ...(c==='debts' && !id && debtBill ? { billName:debtBill } : {}) }); debtBill = null; closeSheet();
+    const rec = clean(c, fd, base);
+    if (c==='debts'){ // balance unknown: work it out from the payment and the last payment date
+      if (+rec.balance > 0) rec.estBal = false;
+      else { const est = balanceFromEnd(rec, today()); if (!est){ toast('Add the balance owing, or the payment and the last payment date'); f.elements.balance.focus(); return; }
+        rec.balance = est; rec.asOf = today(); rec.estBal = true; toast(`Balance worked out from the end date: ${fmt(est)}`); } }
+    put(c, id||newId(), { ...rec, ...(base?.source==='bank' ? { edited:true, generic:false } : {}), ...(c==='debts' && !id && debtBill ? { billName:debtBill } : {}) }); debtBill = null; closeSheet();
   } else if (k==='otafter'){
     const h = Math.round((parseFloat(f.elements.h.value)||0)*10)/10; if (h >= 20 && h <= 60){ await saveHome({ otAfter:h }); openStubs(); toast(`Overtime after ${h} hours saved`); }
   } else if (k==='kid'){
@@ -1402,7 +1407,7 @@ Collections and fields:
 - items (pantry and shopping list in one): name, qty, unit, low (restock level), location (Fridge|Freezer|Pantry|Household|Other), expires, onList (bool)
 - events: title, date, time, who, repeat (none|weekly), notes
 - tasks: title, who, due, repeat (none|daily|weekly|monthly), done (bool)
-- debts: name, balance, apr (% per year), payment, repeat (weekly|biweekly|monthly), next (next payment date), asOf (date of the balance)
+- debts: name, balance, apr (% per year), payment, repeat (weekly|biweekly|monthly), next (next payment date), ends (last payment date), asOf (date of the balance)
 - goals: name, target, account (bank account name or empty), saved, per (amount per payday), by (date)
 - gifts: person, idea, price, bought (bool), occasion (e.g. "Christmas 2026", "Natalie's birthday"), when (date needed by, optional)
 Spending categories: ${CATS.join(', ')}. Money-in categories: ${INC_CATS.join(', ')} (Paycheque for job pay).
