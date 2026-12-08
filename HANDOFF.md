@@ -9,6 +9,10 @@ Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\L
   date via `balanceFromEnd`, "leaves out N loans" on the debt-free date, lender-date warning); "Read a statement"
   (photo/screenshot/PDF -> Worker `/loan-doc` -> debt form to check; matches a debt or a loan in the bills). Tested with
   made-up statements only; not tested: a real lender's PDF, a scanned PDF.
+- **Branch `ai/cleanup` (v117-v118, waiting for the user):** Today = 4 cards + "N more things" row (`todayCards`),
+  assistant ideas in one row; Month bigger stats, 15 transactions then "Show all"; Forecast 30-day breakdown up front;
+  Ask AI date line per day + time per message (`chatWithDays`); meal photos (`mealImg`). Full restyle decided against
+  for now (revisit with the assistant home).
 - Waiting on the user: enter the loans found in bills (Money > Debt) and check the 0% rates.
 - Confirm on a chat change needs internet (it is claimed in a Firestore transaction so it runs once on both phones).
 
