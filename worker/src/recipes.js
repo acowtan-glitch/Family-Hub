@@ -89,14 +89,16 @@ const mdbMeal = m => {
     original:/^https?:\/\//.test(m.strSource || '') ? clean(m.strSource, 400) : '', category:clean(m.strCategory, 40), cuisine:clean(m.strArea, 40), mealdbId:String(m.idMeal) };
 };
 // { i:'chicken breast', have:[ids], n } -> up to n full recipes with that main ingredient that we don't have yet
+// { c:'Vegetarian'|'Vegan'|'Seafood', have, n } -> the same, from a whole TheMealDB category
 // { s:'lasagne' } -> recipes by name; { id } -> one recipe
 export async function mealdb(env, ctx, body){
   if (body.id){ if (!/^\d{1,8}$/.test(String(body.id))) throw new RecipeFail('Bad recipe id.'); return (await mdb(env, ctx, `lookup.php?i=${body.id}`)).map(mdbMeal); }
   if (body.s){ const s = String(body.s).trim().slice(0, 60); if (!s) return []; return (await mdb(env, ctx, `search.php?s=${encodeURIComponent(s)}`)).slice(0, 12).map(mdbMeal); }
   const i = String(body.i || '').trim().toLowerCase().replace(/\s+/g, '_').replace(/[^a-z_]/g, '').slice(0, 40);
-  if (!i) throw new RecipeFail('Say which ingredient.');
+  const c = ['Vegetarian', 'Vegan', 'Seafood'].find(x => x.toLowerCase() === String(body.c || '').toLowerCase()); // { c } = a whole category (diets)
+  if (!i && !c) throw new RecipeFail('Say which ingredient.');
   const have = new Set([].concat(body.have || []).map(String)), n = Math.min(4, Math.max(1, +body.n || 3));
-  const ids = (await mdb(env, ctx, `filter.php?i=${i}`)).map(m => String(m.idMeal)).filter(id => !have.has(id));
+  const ids = (await mdb(env, ctx, c ? `filter.php?c=${c}` : `filter.php?i=${i}`)).map(m => String(m.idMeal)).filter(id => !have.has(id));
   for (let k = ids.length - 1; k > 0; k--){ const j = Math.floor(Math.random() * (k + 1)); [ids[k], ids[j]] = [ids[j], ids[k]]; } // a different few each time
   const out = [];
   for (const id of ids.slice(0, n)) out.push(...(await mdb(env, ctx, `lookup.php?i=${id}`)).map(mdbMeal));

@@ -2139,7 +2139,7 @@ function recipeView(r, acts){
   return `${r.image ? `<img src="${esc(r.image)}" alt="" style="width:100%;max-height:180px;object-fit:cover;border-radius:12px;margin-bottom:8px" loading="lazy" referrerpolicy="no-referrer">` : ''}
    <h3 style="margin-bottom:4px">${esc(r.name)}</h3>
    <p class="muted" style="margin-top:0">${credit(r)}<br>${r.servings ? `${esc(r.servings)} servings` : 'servings not given (4 assumed)'}${r.mins ? ` · ${esc(r.mins)} min` : ''}${L.p!=='none' ? ` · ${esc(L.p)}` : ''}${L.s!=='other' ? ` · ${esc(L.s)}` : ''}${L.d ? '' : ' · <b>not used for dinners</b>'}</p>
-   <div class="list">${ings.map(g => `<div class="row"><span class="main"><span class="t" style="font-weight:500">${esc(ingLine(g))}</span>${g.text && g.text !== g.name ? `<span class="m">${esc(g.text)}</span>` : ''}</span>${g.staple ? '<span class="tag">staple</span>' : ''}</div>`).join('')}</div>
+   <div class="list">${ings.map(g => `<div class="row"><span class="main"><span class="t" style="font-weight:500">${esc(ingLine(g))}</span>${g.text && g.text !== g.name && g.text.replace(/\s+/g, ' ').trim().toLowerCase() !== ingLine(g).toLowerCase() ? `<span class="m">${esc(g.text)}</span>` : ''}</span>${g.staple ? '<span class="tag">staple</span>' : ''}</div>`).join('')}</div>
    ${(r.steps || []).length ? `<ol style="margin:8px 0 12px;padding-left:22px">${r.steps.map(x => `<li style="margin-bottom:6px">${esc(x)}</li>`).join('')}</ol>` : '<p class="muted">No steps saved.</p>'}
    <div class="acts">${acts}</div>`;
 }
@@ -2247,8 +2247,8 @@ function pickWeek(targets, avoid = {}){
   const tset = new Set(targets.map(x => mealKey(x.date, x.slot))), keep = weekMeals().filter(m => !tset.has(m.id));
   const ctx = mealPriceCtx({ products:S.products, flyers:S.home.flyers?.results || [], learned:S.home.learned || {}, stores:P.stores });
   const bad = wordsOf(P.dislikes), liked = wordsOf(P.likes), pantry0 = planPantry().filter(p => !isSweet(p.name));
-  const lib = libRecipes().filter(r => { const L = recipeLabels(r); if (!L.d) return false; const h = hayOf(r); return !bad.some(w => h.includes(w)) && dietOk(r, diet, L); });
-  const chosen = {}, why = [];
+  const lib = libRecipes().filter(r => { const L = recipeLabels(r); if (!L.d) return false; const h = hayOf(r); return !bad.some(w => h.includes(w) || L.p === w.replace(/s$/, '')) && dietOk(r, diet, L); }); // "pork" also rules out sausage, bacon, ham
+  const chosen = {}, why = [], empty = [];
   const others = k => [...keep, ...Object.entries(chosen).filter(([kk]) => kk !== k).map(([, m]) => m)];
   const valid = (r, k) => { const os = others(k), L = recipeLabels(r);
     if (os.some(m => (m.recipeId && m.recipeId === (r.id || docIdOf(r, r.source))) || foodKey(m.name) === foodKey(r.name))) return false;
@@ -2271,7 +2271,7 @@ function pickWeek(targets, avoid = {}){
     const k = mealKey(x.date, x.slot), left = leftover(others(k), pantry0); let best = null;
     for (const r of lib){ if (avoid[k] && (r.id === avoid[k] || r.name === avoid[k])) continue; if (!valid(r, k)) continue;
       const sc = score(r, x, left); if (!best || sc.s > best.s) best = sc; }
-    if (best) chosen[k] = best.meal; else why.push(dayLabel(x.date));
+    if (best) chosen[k] = best.meal; else { why.push(dayLabel(x.date)); empty.push(k); }
   }
   // over budget: swap the priciest new dinners (twice at most) for the cheapest recipe that still follows the rules
   const total = () => [...keep, ...Object.values(chosen)].filter(m => m.slot !== 'lunch').reduce((a, m) => a + mealCost(m, ctx).total, 0), budget = weekBudget(P, sv);
@@ -2281,7 +2281,7 @@ function pickWeek(targets, avoid = {}){
     const alt = lib.filter(r => r.name !== m.name && valid(r, k)).map(r => mealFromRecipe(r, x, sv)).map(mm => [mm, mealCost(mm, ctx).total]).filter(([, c]) => c < now).sort((a, b) => a[1] - b[1])[0];
     if (!alt) break; chosen[k] = alt[0];
   }
-  return { chosen, why, lib:lib.length };
+  return { chosen, why, empty, lib:lib.length };
 }
 // Few stored dinners to choose from: fetch a few TheMealDB recipes for the proteins we have or that are on sale (kept on this phone).
 async function topUpMealDb(want){
@@ -2289,10 +2289,13 @@ async function topUpMealDb(want){
   const pantry = planPantry().sort((a, b) => a.days - b.days).map(p => p.name.toLowerCase()).join(' '), deals = (S.home.flyers?.results || []).map(r => r.q).join(' ');
   const order = [['chicken', /chicken/], ['beef', /beef|steak/], ['pork', /pork/], ['salmon', /salmon|fish/], ['chicken_thighs', /thigh/], ['minced_beef', /ground beef|minced/], ['lentils', /lentil|bean/], ['prawns', /shrimp|prawn/], ['lamb', /lamb/]]
     .filter(([i]) => !bad.some(w => i.includes(w.replace(/s$/, '')))).sort((a, b) => (b[1].test(pantry) * 2 + b[1].test(deals)) - (a[1].test(pantry) * 2 + a[1].test(deals)));
+  const diet = String(P.diet || '').toLowerCase();
+  const cats = /vegan/.test(diet) ? ['Vegan', 'Vegetarian'] : /vegetarian|veggie|no meat/.test(diet) ? ['Vegetarian', 'Vegan'] : /pescatarian/.test(diet) ? ['Seafood', 'Vegetarian'] : null;
+  const asks = cats ? cats.map(c => ({ c })) : order.slice(0, 4).map(([i]) => ({ i }));
   let got = 0;
-  for (const [i] of order.slice(0, 4)){
+  for (const ask of asks){
     if (got >= want) break;
-    try { const rs = (await bankCall('/mealdb', { i, have, n:3 })).recipes || [];
+    try { const rs = (await bankCall('/mealdb', { ...ask, have, n:cats ? 4 : 3 })).recipes || [];
       for (const r of rs){ if (have.includes(r.mealdbId)) continue; const d = { ...recipeDoc(r, 'mealdb'), id:`mealdb-${r.mealdbId}` }; if (!recipeLabels(d).d) continue; mdbCache.push(d); have.push(r.mealdbId); got++; }
     } catch { break; }
   }
@@ -2314,8 +2317,9 @@ async function planWeek(targets, label = 'Planning'){
     if (online && (res.why.length || res.lib < targets.length * 3)){ planBusy.label = 'Finding more recipes'; render();
       if (await topUpMealDb(Math.max(4, targets.length * 3 - res.lib))) res = pickWeek(targets, avoid); }
     for (const [k, m] of Object.entries(res.chosen)) mealDraft[k] = m;
+    for (const k of res.empty) delete mealDraft[k]; // an old draft must not stay on a day the message calls empty
     saveDraft(); planBusy.done = Object.keys(res.chosen).length;
-    if (res.why.length) planNote = `No stored recipe fits ${res.why.join(', ')} (each main protein and cooking style at most twice a week, no repeats, nothing you don't eat). Import a few recipes from links, type one in, or search TheMealDB in Recipes.`;
+    if (res.why.length) planNote = `No stored recipe fits ${res.why.join(', ')} (each main protein and cooking style at most twice a week, no repeats, nothing you don't eat${P.diet ? ', your dietary notes' : ''}). Import a few recipes from links, type one in, or search TheMealDB in Recipes.`;
     aiLog('mealplan', { ms:Date.now() - t0, planned:planBusy.done, of:targets.length, lib:res.lib });
     if (res.why.length) toast(`Planned ${planBusy.done} of ${targets.length}. Add more recipes for the rest.`);
   } catch (e){ aiLog('mealplan-error', { message:String(e?.message||e).slice(0, 200) }); toast(String(e?.message || e)); }
