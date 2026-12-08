@@ -37,7 +37,7 @@ const ls = { get(k,d){ try{ const v = localStorage.getItem(k); return v===null?d
 const S = { bills:[], txns:[], items:[], events:[], tasks:[], statements:[], banks:[], debts:[], goals:[], gifts:[], paystubs:[], binder:[], orders:[], products:[], recipes:[], meals:[], home:{} };
 const COLLS = ['bills','txns','items','events','tasks','statements','banks','debts','goals','gifts','paystubs','binder','orders','products','recipes','meals'];
 let fb = null, auth = null, fs = null, me = null, hid = null, unsubs = [], aiKey = '', ai = null;
-let tab = 'today', pSeg = 'list', mSeg = 'month', debtBill = null, payEdit = null, mOff = 0, busy = false, undoFn = null, brief = (ls.get('fh-brief',{})[today()] || '');
+let tab = 'today', pSeg = 'list', mSeg = 'month', todayMore = false, ideasOpen = false, txAll = false, debtBill = null, payEdit = null, mOff = 0, busy = false, undoFn = null, brief = (ls.get('fh-brief',{})[today()] || '');
 const claiming = new Set(); // chat proposals this phone is confirming right now
 let chatMsgs = [], chatUndo = {}, chatSeen = +(localStorage.getItem('fh-chatseen')||0), update = null;
 
@@ -245,7 +245,15 @@ const aiHint = () => noAI() ? '<p class="muted" style="margin:6px 4px 14px">Type
 function todayForecast(){
   const c = cashNow(); if (!c) return '';
   const f = forecast({ start:c.amount, bills:S.bills, txns:S.txns, today:today(), pays:pays(), caps:debtCaps(), extra:giftExtras() });
-  return `<button class="row card" data-act="goplan" data-v="forecast" style="margin-bottom:12px;${f.short?'border-color:var(--warn)':''}"><span class="main"><span class="t">${f.short?`<span style="color:var(--warn)">⚠ Money runs short ${esc(dayLabel(f.short))}</span>`:'Next 30 days look covered'}</span><span class="m">Cash ${esc(fmt0(c.amount))} now · lowest ${esc(fmt0(f.low.bal))} on ${esc(short(f.low.date))}</span></span><span class="tag">Forecast</span></button>`;
+  return `<button class="row card" data-act="goplan" data-v="forecast" style="margin-bottom:12px;${f.short?'border-color:var(--warn)':''}"><span class="main"><span class="t">${f.short?`<span style="color:var(--warn)">⚠ Money runs short ${esc(dayLabel(f.short))}</span>`:'Next 30 days look covered'}</span><span class="m">Cash ${esc(fmt0(c.amount))} now · lowest ${esc(fmt0(f.low.bal))} on ${esc(short(f.low.date))}<br>30 days: <span style="color:var(--ok);white-space:nowrap">+${esc(fmt0(f.incomeTotal))} pay</span> · <span style="white-space:nowrap">−${esc(fmt0(f.billsTotal))} bills</span> · <span style="white-space:nowrap">−${esc(fmt0(f.daily*30))} spending</span></span></span><span class="tag">Forecast</span></button>`;
+}
+// Today shows the 4 most useful cards; the rest wait behind one "more" row (they're all still one tap away).
+function todayCards(){
+  const cards = [todayDinner(), todayForecast(), todayPayday(), todayStub(), todayQA(), todayFamily(), todayGifts(), todayFree(), todayTax(), todayGoal(), todaySafety(), todayCheckin()].filter(Boolean);
+  const shown = cards.slice(0, 4), more = cards.slice(4); if (!more.length) return shown.join('');
+  const ttl = h => (h.match(/class="t"[^>]*>([\s\S]*?)<\/span>/) || [])[1]?.replace(/<[^>]+>/g, '').replace(/^[^\p{L}\d]+/u, '').split(':')[0].trim();
+  const names = more.map(ttl).filter(Boolean).slice(0, 3).join(' · ');
+  return shown.join('') + `<button class="row card" data-act="tmore" style="margin-bottom:12px"><span class="main"><span class="t">${todayMore ? 'Show less' : `${esc(plural(more.length, 'more thing'))} to look at`}</span>${todayMore ? '' : `<span class="m">${esc(names)}</span>`}</span><span class="amt">${todayMore ? '▲' : '▼'}</span></button>${todayMore ? more.join('') : ''}`;
 }
 function vToday(){
   const h = new Date().getHours(), g = h<12?'Good morning':h<18?'Good afternoon':'Good evening';
@@ -254,8 +262,8 @@ function vToday(){
   return `${update?`<a class="update" href="${esc(APK_URL)}">Update available — tap to download version ${esc(update)}</a>`:''}
   <h2 style="margin-top:4px">${g}, ${esc(nm(me.uid))}</h2>
   <form class="ask" data-form="quick"><input id="quick" placeholder="Tell the hub anything: “dentist Thu 3pm”, “out of milk”" autocomplete="off" aria-label="Tell the hub">${micBtn('quick')}<button class="btn sm">Add</button></form>
-  <div class="chips" style="margin-top:12px">${['spent $42 groceries','dentist Thu 3pm','milk and eggs','got paid $1500','rent $1800 due the 1st','todo call the bank'].map(q => `<button type="button" data-act="qchip">${esc(q)}</button>`).join('')}</div>${aiHint()}
-  ${todayDinner()}${todayForecast()}${todayPayday()}${todayStub()}${todayQA()}${todayFamily()}${todayGifts()}${todayFree()}${todayTax()}${todayGoal()}${todaySafety()}${todayCheckin()}
+  <div class="chips" style="margin-top:12px">${['spent $42 groceries','dentist Thu 3pm','milk and eggs'].map(q => `<button type="button" data-act="qchip">${esc(q)}</button>`).join('')}</div>${aiHint()}
+  ${todayCards()}
   <div class="grid">
    <div class="stat"><span>Spent this month</span><b>${fmt0(m.out)}</b><span>${bud?`of ${fmt0(bud)} budget`:'No budget set'}</span></div>
    <div class="stat"><span>Bills next 7 days</span><b>${fmt0(wk.reduce((a,b)=>a+(+b.amount||0),0))}</b><span>${wk.length} bill${wk.length===1?'':'s'}</span></div>
@@ -310,7 +318,7 @@ function vMonth(){
   <div class="grid">
    <div class="stat"><span>Money in</span><b style="color:var(--ok)">${fmt0(m.inc)}</b></div>
    <div class="stat"><span>Money out</span><b>${fmt0(m.out)}</b></div>
-   <div class="stat"><span>Left over</span><b>${fmt0(m.inc-m.out)}</b></div>
+   <div class="stat"><span>Left over</span><b style="color:var(${m.inc-m.out<0?'--warn':'--ok'})">${fmt0(m.inc-m.out)}</b></div>
    <div class="stat"><span>${mOff===0?'On pace for':'Budget'}</span><b style="${budTotal&&pace>budTotal?'color:var(--warn)':''}">${fmt0(mOff===0?pace:budTotal)}</b><span>${budTotal?'vs '+fmt0(budTotal)+' budget':'set a budget'}</span></div>
   </div>
   <h2>Budget by category <button class="btn sm ghost" data-act="budget">Edit budget</button></h2>
@@ -326,7 +334,8 @@ function vMonth(){
   <div class="card">${stmtCard()}</div>
   ${taxRow()}${stubRow()}
   <h2>Transactions <span class="acts" style="margin:0"><button class="btn sm ghost" data-act="scan" ${noScan()?'disabled title="Needs the hub server (connect your bank) or a Claude key"':''}>Scan receipt</button><button class="btn sm" data-act="new" data-c="txns">+ Add</button></span></h2>
-  <div class="list">${m.tx.slice().sort((a,b) => String(b.date).localeCompare(a.date)).map(t => row(`<span class="main"><span class="t">${esc(t.note||t.category)}</span><span class="m">${esc(short(t.date))} · ${esc(t.category)}${t.source==='statement'?' · from statement':t.source==='bank'?(t.pending?' · pending':' · from bank'):t.by?' · '+esc(nm(t.by)):''}</span></span><span class="amt" style="${t.kind==='income'?'color:var(--ok)':''}">${t.kind==='income'?'+':''}${fmt(t.amount)}</span>`, `data-act="edit" data-c="txns" data-id="${esc(t.id)}"`)).join('') || '<div class="empty">No transactions this month yet.</div>'}</div>
+  <div class="list">${m.tx.slice().sort((a,b) => String(b.date).localeCompare(a.date)).slice(0, txAll ? 9999 : 15).map(t => row(`<span class="main"><span class="t">${esc(t.note||t.category)}</span><span class="m">${esc(short(t.date))} · ${esc(t.category)}${t.source==='statement'?' · from statement':t.source==='bank'?(t.pending?' · pending':' · from bank'):t.by?' · '+esc(nm(t.by)):''}</span></span><span class="amt" style="${t.kind==='income'?'color:var(--ok)':''}">${t.kind==='income'?'+':''}${fmt(t.amount)}</span>`, `data-act="edit" data-c="txns" data-id="${esc(t.id)}"`)).join('') || '<div class="empty">No transactions this month yet.</div>'}</div>
+  ${m.tx.length > 15 ? `<div class="acts"><button class="btn sm ghost" data-act="txall">${txAll ? 'Show fewer' : `Show all ${m.tx.length} transactions`}</button></div>` : ''}
   <p class="muted">Amounts in CAD. Don’t store bank passwords or full card numbers here.</p>`;
 }
 function vPantry(){
@@ -355,6 +364,9 @@ function vPlan(){
 const thread = () => S.home.chatThread || 'main';
 const threadMsgs = () => chatMsgs.filter(m => (m.thread||'main')===thread());
 const STALE = 3*60*1000, APP_START = Date.now(); // a question from this phone before the app restarted has no one answering it
+// A small date line whenever the day changes, so old answers ("busy, try again at 7:35") don't look current.
+const chatDay = at => { const d = new Date(+at || Date.now()), k = ymd(d), td = today(); return k === td ? 'Today' : k === addDays(td, -1) ? 'Yesterday' : d.toLocaleDateString('en-CA', { weekday:'short', month:'short', day:'numeric' }); };
+function chatWithDays(ms){ let last = ''; return ms.map(c => { const d = chatDay(c.at), sep = d !== last ? `<div class="chatday">${esc(d)}</div>` : ''; last = d; return sep + chatRow(c); }).join(''); }
 function chatRow(c){
   const mine = c.role==='user' && c.by===me.uid, who = c.role==='user' && !mine ? `<div class="who">${esc(nm(c.by))}</div>` : '';
   let text = c.text;
@@ -362,13 +374,14 @@ function chatRow(c){
   const chg = c.changes?.length ? `<div class="chg">${c.changes.map(x => `<div>✓ ${esc(x)}</div>`).join('')}${c.undone?'<div class="muted">Undone</div>':chatUndo[c.id]?`<button class="btn sm ghost" data-act="cundo" data-id="${esc(c.id)}">Undo</button>`:''}</div>` : '';
   const ps = claiming.has(c.id) && c.pendingState==='waiting' ? 'running' : c.pendingState, pend = c.pending?.length ? `<div class="chg">${c.pending.map(p => `<div>${ps==='confirmed'?'✓':ps==='cancelled'?'✗':'•'} ${esc(p.label)}</div>`).join('')}${ps==='waiting' ? `<div class="acts" style="margin-top:6px"><button class="btn sm" data-act="cok" data-id="${esc(c.id)}">Confirm</button><button class="btn sm ghost" data-act="cno" data-id="${esc(c.id)}">Cancel</button></div>` : `<div class="muted">${ps==='confirmed'?'Confirmed':ps==='running'?'Working…':'Cancelled'}${c.pendingErr?` · ${esc(c.pendingErr)}`:''}</div>`}</div>` : '';
   const by = c.aiBy && ls.get('fh-aiwho', false) && c.status!=='thinking' ? `<div class="muted" style="font-size:11px;margin-top:4px">answered by ${esc(c.aiBy)}</div>` : '';
-  return `<div class="msg ${c.role==='user'?(mine?'u':'u p'):'a'}">${who}${esc(text)}${pend}${chg}${by}</div>`;
+  const ts = +c.at ? `<div class="ts">${esc(new Date(+c.at).toLocaleTimeString('en-CA', { hour:'numeric', minute:'2-digit' }))}</div>` : '';
+  return `<div class="msg ${c.role==='user'?(mine?'u':'u p'):'a'}">${who}${esc(text)}${pend}${chg}${by}${ts}</div>`;
 }
 function vAsk(){
   const ms = threadMsgs(), two = members().length>1;
   return `<h2 style="margin-top:4px">Ask your hub ${aiDbgOn?'<button class="btn sm ghost" data-act="aidbgview">Debug</button>':''}${ms.length?'<button class="btn sm ghost" data-act="newchat">New chat</button>':''}</h2>
   <div class="chips">${['How are we doing on budget this month?','Plan dinners for this week from what we have','What bills are coming up?','Which bills could we cut or lower?','Make a shopping list for tacos','What does our week look like?'].map(q => `<button data-act="chip">${esc(q)}</button>`).join('')}</div>
-  <div class="chat" id="chat">${ms.map(chatRow).join('') || `<div class="card muted">${noAI()?'The assistant needs the hub server (bank connection) or a Claude key in Settings.':`Tell me what happened or what you need, and I’ll update the hub: “bought shoes for $50”, “we switched to Freedom Mobile at $45 a month”, “plan dinners for the week”. Every change shows here with an Undo.${two?` This chat is shared: ${esc(members().map(nm).join(' and '))} both see it live, so you can plan together from anywhere.`:''}`}</div>`}</div>
+  <div class="chat" id="chat">${chatWithDays(ms) || `<div class="card muted">${noAI()?'The assistant needs the hub server (bank connection) or a Claude key in Settings.':`Tell me what happened or what you need, and I’ll update the hub: “bought shoes for $50”, “we switched to Freedom Mobile at $45 a month”, “plan dinners for the week”. Every change shows here with an Undo.${two?` This chat is shared: ${esc(members().map(nm).join(' and '))} both see it live, so you can plan together from anywhere.`:''}`}</div>`}</div>
   <form class="ask" data-form="ask"><input id="askI" placeholder="${noAI()?'AI is off':'Ask or tell me something…'}" autocomplete="off" aria-label="Ask the assistant" ${noAI()?'disabled':''}>${noAI()?'':micBtn('askI')}<button class="btn sm" ${!noAI()&&!busy?'':'disabled'}>${busy?'…':'Send'}</button></form>`;
 }
 function render(){
@@ -449,10 +462,14 @@ function vForecast(){
     : f.low.bal < buf ? `<div class="card"><b>Tight but OK</b><p class="muted" style="margin:6px 0 0">Lowest point ${esc(fmt(f.low.bal))} on ${esc(short(f.low.date))}.</p></div>`
     : `<div class="card"><b style="color:var(--ok)">✓ You're covered for the next 30 days</b><p class="muted" style="margin:6px 0 0">Lowest point ${esc(fmt(f.low.bal))} on ${esc(short(f.low.date))}.</p></div>`;
   return `<div class="grid"><div class="stat"><span>Cash now</span><b>${fmt0(c.amount)}</b><span>${c.from==='bank'?'from your bank':'as of '+esc(short(c.at))}</span></div><div class="stat"><span>In 30 days</span><b style="${f.end<0?'color:var(--warn)':''}">${fmt0(f.end)}</b><span>if things go as usual</span></div></div>
+  <div class="card fcwhy"><p class="muted" style="margin:0 0 6px">Next 30 days, if things go as usual</p>
+   <div class="l"><span>Paycheques coming</span><b style="color:var(--ok)">+${esc(fmt0(f.incomeTotal))}</b></div>
+   <div class="l"><span>Bills & loan payments</span><b>−${esc(fmt0(f.billsTotal))}</b></div>
+   <div class="l"><span>Everyday spending <small class="muted">~${esc(fmt0(f.daily))}/day</small></span><b>−${esc(fmt0(f.daily*30))}</b></div></div>
   ${status}${fcChart(f)}
-  <div class="card"><div class="cat"><div class="l"><span>Paycheques coming</span><span style="color:var(--ok)">+${esc(fmt0(f.incomeTotal))}</span></div></div><div class="cat"><div class="l"><span>Bills & loan payments</span><span>−${esc(fmt0(f.billsTotal))}</span></div></div><div class="cat"><div class="l"><span>Everyday spending (~${esc(fmt0(f.daily))}/day)</span><span>−${esc(fmt0(f.daily*30))}</span></div></div>
+  ${(c.accts.length>1 || c.from==='manual') ? '<div class="card">' : ''}
   ${c.accts.length>1?`<p class="muted" style="margin:8px 0 4px">Counting:</p><div class="chips">${c.accts.map(a => `<button type="button" data-act="fcacct" data-v="${esc(a.name)}" ${a.goal?'disabled title="Savings for a goal"':''} style="${a.on?'border-color:var(--hi)':'opacity:.55'}">${a.on?'✓ ':''}${esc(a.name)} ${esc(fmt0(+(a.available ?? a.current)||0))}</button>`).join('')}</div>`:''}
-  ${c.from==='manual'?`<form class="ask" data-form="cash" style="margin-top:8px"><input name="cash" inputmode="decimal" placeholder="Update balance" aria-label="Update balance"><button class="btn sm ghost">Update</button></form>`:''}</div>
+  ${c.from==='manual'?`<form class="ask" data-form="cash" style="margin-top:8px"><input name="cash" inputmode="decimal" placeholder="Update balance" aria-label="Update balance"><button class="btn sm ghost">Update</button></form>`:''}${(c.accts.length>1 || c.from==='manual') ? '</div>' : ''}
   ${payCard(f)}
   <h2>Next 30 days</h2><div class="list">${f.events.map(e => `<div class="row"><span class="main"><span class="t">${esc(e.label)}</span><span class="m">${esc(dayLabel(e.date))}${e.late?' · overdue, counted today':''}</span></span><span class="amt" style="${e.amount>0?'color:var(--ok)':''}">${e.amount>0?'+':''}${esc(fmt(e.amount))}</span></div>`).join('') || '<div class="empty">No bills or paycheques found for the next 30 days. Add bills in Money → Month.</div>'}</div>
   <p class="muted" style="margin:10px 4px">Paycheques come from your pay schedule above (amount from your usual deposit unless you set one); everyday spending is your average from the last 60 days. Bills come from your Bills list${f.incomes.length?'':', and no regular paycheque was found yet'}.</p>`;
@@ -1027,7 +1044,8 @@ function todayIdeas(){
   if (!al.length && !ideas.length) return '';
   return `<h2>From your assistant <small>${esc(rv.date ? dayLabel(rv.date) : '')}</small></h2>
   ${al.map(a => `<div class="card" style="border-color:var(--warn)"><div style="display:flex;gap:8px;justify-content:space-between"><b style="color:var(--warn)">${a.kind==='increase'?'⚠ Bill went up':'⚠ Possible double charge'}</b><button class="btn sm ghost" data-act="ideax" data-id="${esc(a.id)}" aria-label="Dismiss">✕</button></div><p style="margin:6px 0 0">${esc(a.text)}</p></div>`).join('')}
-  ${ideas.map(i => `<div class="card"><div style="display:flex;gap:8px;justify-content:space-between"><b>💡 ${esc(i.title)}</b><button class="btn sm ghost" data-act="ideax" data-id="${esc(i.id)}" aria-label="Dismiss">✕</button></div><p class="muted" style="margin:6px 0 8px">${esc(i.detail)}</p><div class="acts" style="margin:0;justify-content:space-between">${i.yearly?`<span style="color:var(--ok);font-weight:700">≈ ${esc(fmt0(i.yearly))}/yr</span>`:'<span></span>'}${chatOn()?`<button class="btn sm" data-act="idea" data-ask="${esc(i.ask)}">Help me do it</button>`:''}</div></div>`).join('')}`;
+  ${ideas.length ? `<button class="row card" data-act="ideasopen" style="margin-bottom:12px"><span class="main"><span class="t">💡 ${esc(plural(ideas.length, 'money idea'))} from your assistant</span><span class="m">${ideasOpen ? 'Tap to hide' : esc(ideas.slice(0, 2).map(i => i.title).join(' · '))}</span></span><span class="amt">${ideasOpen ? '▲' : '▼'}</span></button>` : ''}
+  ${(ideasOpen ? ideas : []).map(i => `<div class="card"><div style="display:flex;gap:8px;justify-content:space-between"><b>💡 ${esc(i.title)}</b><button class="btn sm ghost" data-act="ideax" data-id="${esc(i.id)}" aria-label="Dismiss">✕</button></div><p class="muted" style="margin:6px 0 8px">${esc(i.detail)}</p><div class="acts" style="margin:0;justify-content:space-between">${i.yearly?`<span style="color:var(--ok);font-weight:700">≈ ${esc(fmt0(i.yearly))}/yr</span>`:'<span></span>'}${chatOn()?`<button class="btn sm" data-act="idea" data-ask="${esc(i.ask)}">Help me do it</button>`:''}</div></div>`).join('')}`;
 }
 // Remembered categories (from your answers or the assistant) apply to new bank transactions too.
 let rulesT = null;
@@ -1113,7 +1131,7 @@ document.addEventListener('click', e => {
     mklist:openMakeList, listok:makeList, stores:openStores, flyersL:async ()=>{ await checkFlyers(); openStores(); },
     opened:()=>{ const i = S.items.find(x => x.id===id); if (i) put('items', id, { ...i, openedOn:i.openedOn ? '' : today() }); },
     addLow:()=>{ lowItems().filter(i => !i.onList).forEach(i => put('items', i.id, { ...i, onList:true })); toast('Running-low items added'); },
-    mprev:()=>{ mOff--; render(); }, mseg:()=>{ mSeg = t.dataset.v; render(); scrollTo(0,0); }, goplan:()=>{ tab = 'money'; mSeg = t.dataset.v; render(); scrollTo(0,0); },
+    mprev:()=>{ mOff--; render(); }, mseg:()=>{ mSeg = t.dataset.v; txAll = false; render(); scrollTo(0,0); }, tmore:()=>{ todayMore = !todayMore; render(); }, ideasopen:()=>{ ideasOpen = !ideasOpen; render(); }, txall:()=>{ txAll = !txAll; render(); }, goplan:()=>{ tab = 'money'; mSeg = t.dataset.v; render(); scrollTo(0,0); },
     adddebt:()=>{ const b = S.bills.find(x => x.id===id); debtBill = b?.name || null; openForm('debts'); const f = $('sheet').querySelector('form'); if (b){ f.elements.name.value = b.name; f.elements.payment.value = b.amount; f.elements.repeat.value = ['weekly','biweekly','monthly'].includes(b.repeat) ? b.repeat : 'monthly'; if (b.due) f.elements.next.value = b.due; } f.elements.balance.focus(); },
     addgoal:()=>{ openForm('goals'); const f = $('sheet').querySelector('form'); f.elements.name.value = t.dataset.n; f.elements.target.value = t.dataset.t; const home = bankAccts().find(a => /savings/i.test(a.subtype||'') || /home|save/i.test(a.name)); if (home && /emergency/i.test(t.dataset.n)) f.elements.account.value = home.name; (t.dataset.n ? f.elements.target : f.elements.name).focus(); },
     checkin:()=>{ openSheet(checkinHtml()); },
@@ -2088,11 +2106,13 @@ function vMeals(){
   ${weekDates().map(d => `<div class="day">${esc(dayLabel(d))}</div><div class="list">${slotsOf().map(s => { const k = mealKey(d, s), i = at.get(k), lbl = two ? (s==='lunch'?'Lunch: ':'Dinner: ') : '';
     if (i == null) return `<div class="row"><span class="main"><span class="t muted" style="font-weight:500">${two?(s==='lunch'?'Lunch':'Dinner'):'Dinner'}: nothing planned</span></span><button class="btn sm ghost" data-act="mealswap" data-id="${esc(k)}" ${planBusy?'disabled':''}>Plan</button></div>`;
     const m = wp.meals[i], c = wp.costs[i], used = [...new Set(wp.alloc[i].flatMap(a => a.from.map(f => f.name)))];
-    return `<div class="row"><span class="main" data-act="meal" data-id="${esc(k)}" role="button" tabindex="0"><span class="t">${lbl}${esc(m.name)}${m.draft?' <span class="tag">Draft</span>':''}</span><span class="m">${esc(fmt(c.plate))}/plate ${srcTag(c.src)} ${plateTag(plate(m, S.home.learned))}${m.site?` · ${esc(m.site)}`:m.recipeId?'':' · <span class="tag warn">not from a recipe</span>'}${used.length?` · uses ${esc(used.slice(0, 3).join(', '))}`:''}</span></span><button class="btn sm ghost" data-act="mealswap" data-id="${esc(k)}" aria-label="Swap ${esc(m.name)}" ${planBusy||m.locked?'disabled':''}>↻</button><button class="btn sm ghost" data-act="meallock" data-id="${esc(k)}" aria-label="${m.locked?'Unlock':'Lock'} ${esc(m.name)}">${m.locked?'🔒':'🔓'}</button></div>`; }).join('')}</div>`).join('')}`;
+    return `<div class="row">${thumb(mealImg(m))}<span class="main" data-act="meal" data-id="${esc(k)}" role="button" tabindex="0"><span class="t">${lbl}${esc(m.name)}${m.draft?' <span class="tag">Draft</span>':''}</span><span class="m">${esc(fmt(c.plate))}/plate ${srcTag(c.src)} ${plateTag(plate(m, S.home.learned))}${m.site?` · ${esc(m.site)}`:m.recipeId?'':' · <span class="tag warn">not from a recipe</span>'}${used.length?` · uses ${esc(used.slice(0, 3).join(', '))}`:''}</span></span><button class="btn sm ghost" data-act="mealswap" data-id="${esc(k)}" aria-label="Swap ${esc(m.name)}" ${planBusy||m.locked?'disabled':''}>↻</button><button class="btn sm ghost" data-act="meallock" data-id="${esc(k)}" aria-label="${m.locked?'Unlock':'Lock'} ${esc(m.name)}">${m.locked?'🔒':'🔓'}</button></div>`; }).join('')}</div>`).join('')}`;
 }
+const mealImg = m => { const u = m.image || S.recipes.find(r => r.id === m.recipeId)?.image || ''; return /^https:\/\//.test(u) ? u : ''; };
+const thumb = (u, sz = 56) => u ? `<img src="${esc(u)}" alt="" loading="lazy" referrerpolicy="no-referrer" style="width:${sz}px;height:${sz}px;object-fit:cover;border-radius:10px;flex:none">` : '';
 function todayDinner(){
   const m = mealAt(mealKey(today(), 'dinner'), false); if (!m) return '';
-  return `<div class="card" data-act="meal" data-id="${esc(m.id)}" role="button" tabindex="0"><span class="muted" style="font-size:13px">Tonight's dinner</span><div style="font-weight:700;font-size:18px;margin:2px 0">${esc(m.name)}</div><span class="muted" style="font-size:13px">${m.mins?`${esc(m.mins)} min · `:''}tap for ingredients and steps</span></div>`;
+  return `<div class="card" data-act="meal" data-id="${esc(m.id)}" role="button" tabindex="0" style="display:flex;gap:12px;align-items:center"><span style="flex:1"><span class="muted" style="font-size:13px">Tonight's dinner</span><div style="font-weight:700;font-size:18px;margin:2px 0">${esc(m.name)}</div><span class="muted" style="font-size:13px">${m.mins?`${esc(m.mins)} min · `:''}tap for ingredients and steps</span></span>${thumb(mealImg(m), 84)}</div>`;
 }
 function openMeal(k){
   const wp = weekPlan(), i = wp.meals.findIndex(m => m.id===k), m = i >= 0 ? wp.meals[i] : mealAt(k); if (!m) return;
