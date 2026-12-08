@@ -10,7 +10,7 @@ Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\L
   (photo/screenshot/PDF -> Worker `/loan-doc` -> debt form to check; matches a debt or a loan in the bills). Tested with
   made-up statements only; not tested: a real lender's PDF, a scanned PDF.
 - **Merged v120:** cleanup (Today 4 cards + "more" row, Month/Forecast tidy, chat date lines, meal photos).
-- **Branch `ai/baby-mode` (stage 1):** the baby sheet (`openBaby`, Today card, Schedule > Baby) gains a countdown
+- **Merged (baby mode stage 1):** the baby sheet (`openBaby`, Today card, Schedule > Baby) gains a countdown
   (weeks + days), baby appointments (events matching `BABY_APPT`, "+ Appointment"), hospital bag checklist (`BAG`),
   contraction timer (`ctxBox`, live on both phones, 5-1-1 alert, Today card while timing), go-time plan (hospital,
   midwife, who watches the kids, one-tap call/text). Ask AI snapshot gets a `babySnap()` line.
