@@ -10,7 +10,11 @@ Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\L
   unknown (`balanceFromEnd` in plan.js, marked "estimated"); the debt-free date flags loans found in bills that aren't
   added; warning when the plan ends later than the lender's date). Debt test: $200/mo, 10%, last payment 2027-12-01 ->
   $2,093.86 (11 payments, matches by hand).
-- Waiting on the user: enter the loans found in bills (Money > Debt chips) and check the 0% rates.
+- **Branch `ai/loan-import` (not merged; waiting for the user):** Money > Debt > "Read a statement" (photo, app
+  screenshot or PDF) -> Worker `/loan-doc` -> the debt form filled in to check; matches a debt in the plan (update) or a
+  loan in the bills (links it). Tested v114 with a made-up statement: PDF and photo both read every field right; a
+  statement from a lender in the bills was matched to that bill. Not tested: a real lender's PDF, a scanned PDF.
+- Waiting on the user: enter the loans found in bills (Money > Debt) and check the 0% rates.
 - Confirm on a chat change needs internet (it is claimed in a Firestore transaction so it runs once on both phones).
 
 ## 2. Stack
@@ -109,6 +113,10 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
 
 - 2026-12 (branch ai/debt-plan): `debts` docs gain `ends` (last payment date) and `estBal` (balance worked out from
   payment + ends at the loan's rate). No rules change.
+
+- 2026-12 (branch ai/loan-import): loan statements are read by the Worker, not stored: a PDF becomes text with Workers
+  AI `toMarkdown` (free) and goes through the free chain with `LOAN_SCHEMA`; photos go to Cloudflare vision. The prompt
+  asks only for loan figures (no account numbers, names, addresses). Nothing new in Firestore beyond the debt fields.
 
 ## 9. Ask AI (branch ai/ask-ai-overhaul)
 - What it sees: `RULES()` + `SHARED()` + `CHAT_RULES` (system), then one user message: `snapshot()` (today, 7-day

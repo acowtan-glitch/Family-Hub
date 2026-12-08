@@ -398,6 +398,27 @@ async function handle(req, env, ctx){
     let out = {}; try { out = JSON.parse(r.message.content || '{}'); } catch { throw new Fail('Couldn’t read that receipt. Try a clearer photo.'); }
     return J({ ok:true, receipt:out, left:r.left });
   }
+  // Loan statement (photo, screenshot of the lender's app, or PDF) -> the numbers the debt plan needs. A PDF becomes
+  // text with Workers AI toMarkdown (free), then any provider reads it; photos go to the vision model.
+  if (path === '/loan-doc'){
+    const td = /^\d{4}-\d\d-\d\d$/.test(body.today) ? body.today : ymd(new Date());
+    const prompt = `Read this Canadian loan, line of credit or credit card statement (or a screenshot of the lender's app). Today is ${td}. Give only these facts about the loan: lender (company name, short), balance (amount owing now), apr (yearly interest rate in %, 0 if not shown), payment (the regular payment; for a credit card the minimum payment), frequency (weekly, biweekly, semimonthly or monthly; empty if not shown), nextDue (next payment date YYYY-MM-DD, empty if not shown), lastPayment (final payment or maturity date YYYY-MM-DD, empty if not shown), asOf (date of the statement or balance, YYYY-MM-DD, empty if not shown), original (original loan amount, 0 if not shown). Numbers without $ or commas. Never include account numbers, names or addresses.`;
+    let content;
+    if (body.pdf){
+      const pdf = String(body.pdf); if (!/^[A-Za-z0-9+/=]{100,}$/.test(pdf) || pdf.length > 6_000_000) throw new Fail('That PDF is too big (4 MB at most).');
+      const bin = atob(pdf), bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const [md] = await env.AI.toMarkdown([{ name:'statement.pdf', blob:new Blob([bytes], { type:'application/pdf' }) }]);
+      const text = String(md?.data || '').replace(/\n{3,}/g, '\n\n').trim();
+      if (text.replace(/[^a-z0-9]/gi, '').length < 80) throw new Fail('That PDF has no text in it (a scan). Take a screenshot or photo of the page instead.');
+      content = `${prompt}\n\nStatement text:\n${text.slice(0, 14000)}`;
+    } else {
+      const img = String(body.image || ''); if (!/^[A-Za-z0-9+/=]{100,}$/.test(img) || img.length > 2_500_000) throw new Fail('That photo is too big or not an image.');
+      content = [{ type:'text', text:prompt }, { type:'image_url', image_url:{ url:`data:image/jpeg;base64,${img}` } }];
+    }
+    const r = await AI.run(env, FS, { messages:[{ role:'user', content }], json:AI.LOAN_SCHEMA, max:1500 });
+    let out; try { out = JSON.parse(r.message.content || '{}'); } catch { throw new Fail('Couldn’t read that statement. Try a clearer photo, or the PDF.'); }
+    return J({ ok:true, loan:out, by:r.label || '' });
+  }
   if (path === '/push-test') return J({ ok:true, ...(await Push.send(env, FS, hid, { kind:'test', title:'Family Hub', body:'Notifications are working on this phone.', only:uid })) });
   if (path === '/relinked'){ const it = await getDoc(env, `plaidItems/${body.item}`); if (!it || it.hid !== hid) throw new Fail('Bank not found', 404); return J({ ok:true, ...(await syncAll(env, [it])) }); }
   if (path === '/remove'){

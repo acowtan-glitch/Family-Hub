@@ -218,11 +218,11 @@ function mountShell(){
   <main id="view"></main><nav class="tabs" id="tabs">${TABS.map(([id,l,ic]) => `<button class="tab" data-tab="${id}" aria-label="${l}"><svg viewBox="0 0 24 24">${ic}</svg>${l}</button>`).join('')}</nav>
   <div class="sheet-bg" id="sheetBg"><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div></div>
   <div class="toast" id="toast"><span id="toastT"></span><button id="toastU" hidden>Undo</button></div>
-  <input type="file" id="receipt" accept="image/*" hidden><input type="file" id="orderFile" hidden><input type="file" id="stubFile" accept="image/*" hidden>
+  <input type="file" id="receipt" accept="image/*" hidden><input type="file" id="orderFile" hidden><input type="file" id="stubFile" accept="image/*" hidden><input type="file" id="loanFile" accept="image/*,application/pdf,.pdf" hidden>
   <input type="file" id="stmtFile" accept="application/pdf,.pdf,text/csv,.csv,text/plain" multiple hidden>`;
   $('sheetBg').addEventListener('click', e => { if (e.target.id==='sheetBg') closeSheet(); });
   $('toastU').onclick = () => { if (undoFn){ undoFn(); undoFn = null; } $('toast').classList.remove('on'); };
-  $('receipt').addEventListener('change', onReceipt); $('orderFile').addEventListener('change', onOrderFile); $('stubFile').addEventListener('change', onStub);
+  $('receipt').addEventListener('change', onReceipt); $('orderFile').addEventListener('change', onOrderFile); $('stubFile').addEventListener('change', onStub); $('loanFile').addEventListener('change', onLoanFile);
   $('stmtFile').addEventListener('change', onStatement);
 }
 function sync(state){ const d = $('dot'), t = $('syncT'); if(!d) return; d.className = 'dot'+(state==='live'?' live':state==='off'?' off':''); t.textContent = state==='live'?'Live':state==='off'?'Offline':'Syncing'; }
@@ -480,7 +480,8 @@ function vDebt(){
   ${order}
   ${plan.stuck.length?`<div class="card" style="border-color:var(--warn)"><b style="color:var(--warn)">${esc(plan.stuck.join(', '))} won't finish at current payments</b><p class="muted" style="margin:6px 0 0">The interest is as big as the payment. Add an extra amount above, or check the rate and payment.</p></div>`:''}
   ${sugg.length?`<h2>Loans found in your bills</h2><p class="muted" style="margin:-4px 4px 8px">Not in the plan yet. Add each one with its balance and interest rate (on your statement or the lender's app). Don't have the balance? The last payment date is enough.</p><div class="chips" style="flex-wrap:wrap">${sugg.map(b => `<button type="button" data-act="adddebt" data-id="${esc(b.id)}">+ ${esc(b.name)}</button>`).join('')}</div>`:''}
-  <div class="acts"><button class="btn sm${debts.length?' ghost':''}" data-act="new" data-c="debts">+ Add a debt</button></div>
+  <div class="acts"><button class="btn sm" data-act="loanscan" ${hubOn()?'':'disabled title="Needs the hub server"'}>📄 Read a statement</button><button class="btn sm ghost" data-act="new" data-c="debts">+ Add a debt</button></div>
+  <p class="muted" style="margin:-4px 4px 10px;font-size:13px">A photo, a screenshot of the lender’s app, or the PDF statement. The app fills in the balance, rate and payment for you to check.</p>
   ${!debts.length?`<div class="card"><p style="margin:0 0 6px"><b>Your road to debt-free</b></p><p class="muted" style="margin:0">Add each loan or card with what you owe and its interest rate. The hub works out the order that costs least, your debt-free date, and how much an extra $50 or $100 a month saves. Payments the bank sees are taken off automatically.</p></div>`:''}
   <p class="muted" style="margin:10px 4px">Payday loans and high-cost installment loans charge far more than anything else, so they usually go first. If a lender lets you pay early without a fee, every early payment saves interest.</p>`;
 }
@@ -735,6 +736,30 @@ function openStubs(){
   <div class="card" style="margin-top:14px"><b>Earn more</b><p class="muted" style="margin:6px 0 10px">The biggest money move is usually a raise. If you’re not Red Seal certified as a tool and die maker yet, certification (through Skilled Trades Ontario) usually means higher pay and more job options.</p>
   <button class="btn sm" data-act="idea" data-ask="Using my paystubs (money_view paystubs), help me build a short, confident case for a raise at my job: my hours, overtime, reliability, and what tool and die makers typically earn in Ontario. Ask me anything you need to know first.">Build my case for a raise</button></div>
   <div class="acts" style="justify-content:flex-end"><button class="btn ghost" data-act="close">Close</button></div>`);
+}
+// Loan statement -> the debt form, filled in. Matches a debt already in the plan (updates it) or a loan in the bills.
+async function onLoanFile(e){
+  const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+  if (!navigator.onLine || !hubOn()){ toast('Reading a statement needs internet'); return; }
+  const isPdf = /pdf$/i.test(file.type) || /\.pdf$/i.test(file.name);
+  if (isPdf && file.size > 4 * 2**20){ toast('That PDF is too big (4 MB at most). Try a screenshot of the page.'); return; }
+  openSheet('<h3>Reading the statement…</h3><p class="muted">This takes a few seconds. Only the loan figures are kept.</p>');
+  try {
+    const j = await bankCall('/loan-doc', isPdf ? { pdf:toB64(await file.arrayBuffer()), today:today() } : { image:await shrink(file), today:today() });
+    const L = j.loan || {}, num = v => Math.round((+v || 0) * 100) / 100, day = v => /^\d{4}-\d\d-\d\d$/.test(v || '') ? v : '';
+    if (!(num(L.balance) > 0) && !(num(L.payment) > 0)) throw new Error('No loan balance or payment found on that page. Try the page with the account summary.');
+    const k = payeeKey(L.lender || ''), sim = n => { const a = payeeKey(n || ''); return !!k && !!a && (a.includes(k) || k.includes(a) || a.split(' ')[0] === k.split(' ')[0]); };
+    const have = S.debts.find(d => sim(d.name) || sim(d.billName)), bill = !have && openBills().find(b => b.category==='Debt & loans' && sim(b.name));
+    debtBill = bill ? bill.name : null; openForm('debts', have?.id);
+    const f = $('sheet').querySelector('form'), set = (n, v) => { if (v !== '' && v != null && !(typeof v === 'number' && !v) && f.elements[n]) f.elements[n].value = v; };
+    if (!have) set('name', bill?.name || String(L.lender || 'Loan').slice(0, 60));
+    set('balance', num(L.balance)); set('apr', num(L.apr)); set('payment', num(L.payment));
+    const rep = { weekly:'weekly', biweekly:'biweekly', semimonthly:'biweekly', monthly:'monthly' }[L.frequency]; if (rep) f.elements.repeat.value = rep;
+    set('next', day(L.nextDue) >= today() ? day(L.nextDue) : ''); set('ends', day(L.lastPayment)); set('asOf', day(L.asOf) || today());
+    if (!have && bill && !day(L.nextDue) && bill.due) set('next', bill.due);
+    $('sheet').querySelector('h3').textContent = have ? `Update ${have.name}: check what it read, then save` : 'Check what it read, then save';
+    f.insertAdjacentHTML('afterbegin', `<p class="muted" style="margin-top:0">Read from ${isPdf ? 'the PDF' : 'the picture'}${num(L.apr) ? '' : '. <b>No interest rate found</b>: add it from your loan agreement, it decides the payoff order'}${L.frequency === 'semimonthly' ? '. Paid twice a month: saved as every 2 weeks' : ''}.</p>`);
+  } catch (err){ openSheet(`<h3>Couldn’t read that statement</h3><p class="muted">${esc(err?.message || err)}</p><div class="acts"><button class="btn" data-act="new" data-c="debts">Enter it by hand</button><button class="btn ghost" data-act="close">Close</button></div>`); }
 }
 async function onStub(e){
   const file = e.target.files[0]; e.target.value = ''; if (!file || noScan()) return;
@@ -1109,7 +1134,7 @@ document.addEventListener('click', e => {
     babyhere:()=>{ const f = fam(); f.kids = [...f.kids, { name:f.babyName || '', born:today() }]; f.due = today(); saveFam(f); closeSheet(); toast('Congratulations! 🎉 Check the “after she’s born” list'); },
     kidrm:()=>{ const f = fam(); f.kids.splice(+t.dataset.i, 1); saveFam(f); openFamily(); },
     free:()=>openFree(), fmset:()=>{ const h = fmHome(); h[t.dataset.k] = h[t.dataset.k]===t.dataset.v ? '' : t.dataset.v; saveHome({ 'fm.home':h }); S.home.fm = { ...(S.home.fm||{}), home:h }; openFree(); },
-    stubs:()=>openStubs(), stubscan:()=>$('stubFile').click(),
+    stubs:()=>openStubs(), stubscan:()=>$('stubFile').click(), loanscan:()=>$('loanFile').click(),
     binder:()=>openBinder(), safe:()=>{ const sf = { ...(S.home.safety||{}) }; sf[t.dataset.k] = !safetyDone().includes(t.dataset.k); saveHome({ safety:sf }); S.home.safety = sf; openBinder(); },
     binadd:()=>{ openForm('binder'); const f = $('sheet').querySelector('form'); f.elements.section.value = t.dataset.s; f.elements.title.focus(); },
     plan:()=>openPlan(), gifts:()=>openGifts(t.dataset.o), giftbuy:()=>{ const g = S.gifts.find(x => x.id===id); if (g){ put('gifts', id, { ...g, bought:!g.bought }); openGifts(g.occasion); } },
