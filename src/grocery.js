@@ -55,7 +55,7 @@ export function classify(name, learned = {}){
 // package size from a product name: "2 x 1.89 L", "500 g", "12 pack", "1.160kg"
 export function parsePackage(name){
   const n = String(name || '').toLowerCase().replace(/,/g, '.');
-  const packs = +(n.match(/(\d+)\s*(?:x|×)\s*\d/)?.[1] || n.match(/\b(?:pack|box|case|carton|bag) of (\d+)/)?.[1] || n.match(/(\d+)\s*[- ]?(?:pack|pk|ct|count|pcs?|pieces?|rolls?)\b/)?.[1] || 1);
+  const packs = +(n.match(/(\d+)\s*(?:x|×)\s*\d/)?.[1] || n.match(/\b(?:pack|pkg|package|box|case|carton|bag|tray|bunch) of (\d+)/)?.[1] || n.match(/(\d+)\s*[- ]?(?:pack|pk|ct|count|pcs?|pieces?|rolls?)\b/)?.[1] || 1);
   const m = n.match(/(\d+(?:\.\d+)?)\s*(kg|g|lb|lbs|ml|l)\b/);
   if (!m) return { qty:null, unit:null, packs };
   const v = +m[1], u = m[2];
