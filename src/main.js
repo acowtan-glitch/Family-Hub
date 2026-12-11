@@ -7,7 +7,9 @@ import { readOrderFile, productKey, mergeProduct, priceMove, restockDue, GROCERY
 import { classify as classifyGrocery, learnKey, sameKind, unitPrice } from './grocery.js';
 import { parseIngredient, toIng, ingsOf, scaleRecipe, proteinOf, styleOf, isDinner, isSweet, recipeId } from './recipes.js';
 import { allocate, leftover, storeMatch, priceContext as mealPriceCtx, priceIng, mealCost, weekBudget, plate, needsOf, compareStores, cleanMeals, sameFood, foodKey, amountText, daysLeft, NOT_FOOD, DEFAULT_STORES, MEAL_SCHEMA } from './meals.js';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
+import { incomeStreams, ownNameSuggestions, unnamedGuesses, isOwnMove, payerOf, payerKey, BENEFIT_RE } from './money.js';
+import { occurs, fromPhone, phoneDays, monthGrid, ymAdd, weekStart, REPEATS } from './cal.js';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { PushNotifications } from '@capacitor/push-notifications';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
@@ -34,8 +36,8 @@ const newId = () => Date.now().toString(36)+Math.random().toString(36).slice(2,7
 const ls = { get(k,d){ try{ const v = localStorage.getItem(k); return v===null?d:JSON.parse(v); }catch(e){ return d; } }, set(k,v){ try{ localStorage.setItem(k,JSON.stringify(v)); }catch(e){} } };
 
 // ---------- state ----------
-const S = { bills:[], txns:[], items:[], events:[], tasks:[], statements:[], banks:[], debts:[], goals:[], gifts:[], paystubs:[], binder:[], orders:[], products:[], recipes:[], meals:[], home:{} };
-const COLLS = ['bills','txns','items','events','tasks','statements','banks','debts','goals','gifts','paystubs','binder','orders','products','recipes','meals'];
+const S = { bills:[], txns:[], items:[], events:[], tasks:[], statements:[], banks:[], debts:[], goals:[], gifts:[], paystubs:[], binder:[], orders:[], products:[], recipes:[], meals:[], calShare:[], home:{} };
+const COLLS = ['bills','txns','items','events','tasks','statements','banks','debts','goals','gifts','paystubs','binder','orders','products','recipes','meals','calShare'];
 let fb = null, auth = null, fs = null, me = null, hid = null, unsubs = [], aiKey = '', ai = null;
 let tab = 'today', pSeg = 'list', mSeg = 'month', todayMore = false, ideasOpen = false, txAll = false, debtBill = null, payEdit = null, mOff = 0, busy = false, undoFn = null, brief = (ls.get('fh-brief',{})[today()] || '');
 const claiming = new Set(); // chat proposals this phone is confirming right now
@@ -48,7 +50,7 @@ const SPEC = {
   bills:{label:'Bill',f:[['name','Name','text'],['type','Kind','select',()=>[['bill','Bill'],['subscription','Subscription'],['planned','Big yearly cost (set money aside)']]],['amount','Amount ($)','number'],['due','Next due date','date'],['repeat','Repeats','select',()=>['monthly','biweekly','weekly','yearly','none']],['category','Category','select',()=>CATS],['autopay','Paid automatically (autopay)','check']],def:()=>({type:'bill',due:today(),repeat:'monthly',category:'Utilities'})},
   txns:{label:'Transaction',f:[['kind','Type','select',()=>[['expense','Money out'],['income','Money in']]],['amount','Amount ($)','number'],['category','Category','select',()=>ALL_CATS],['note','Note','text'],['date','Date','date'],['tax','Tax folder','select',()=>[['','Not for taxes'], ...Object.entries(TAX_TYPES), ['no','Not for taxes (don’t ask)']]]],def:()=>({kind:'expense',date:today(),category:'Groceries'})},
   items:{label:'Pantry item',f:[['name','Item','text'],['qty','How many we have','number'],['unit','Unit (optional)','text'],['low','Restock when at or below','number'],['location','Where','select',()=>LOCS],['expires','Best before (optional)','date'],['onList','On the shopping list','check']],def:()=>({qty:1,low:0,location:'Pantry'})},
-  events:{label:'Event',f:[['title','What','text'],['date','Date','date'],['time','Time (blank = all day)','time'],['who','Who','select',whoOpts],['repeat','Repeats','select',()=>['none','weekly']],['notes','Notes','text']],def:()=>({date:today(),who:'both',repeat:'none'})},
+  events:{label:'Event',f:[['title','What','text'],['date','Date','date'],['time','Time (blank = all day)','time'],['who','Who','select',whoOpts],['repeat','Repeats','select',()=>REPEATS],['until','Repeat until (optional)','date'],['notes','Notes','text']],def:()=>({date:today(),who:'both',repeat:'none'})},
   goals:{label:'Goal',f:[['name','Saving for','text'],['target','Goal amount ($)','number'],['account','Where the money is kept','select',()=>[['','Not in a connected account (I\'ll add it here)'], ...bankAccts().map(a => [a.name, a.name])]],['saved','Saved so far ($)','number'],['per','Put aside each payday ($)','number'],['by','Reach it by (optional)','date']],def:()=>({name:'Emergency fund',target:1000})},
   debts:{label:'Debt',f:[['name','Name','text'],['balance','Balance owing ($)','number'],['apr','Interest rate (% per year)','number'],['payment','Payment ($)','number'],['repeat','Payment every','select',()=>[['weekly','Week'],['biweekly','2 weeks'],['monthly','Month']]],['next','Next payment','date'],['ends','Last payment date (optional: if you don’t know the balance, the app works it out from this)','date'],['asOf','Balance as of','date']],def:()=>({repeat:'monthly',asOf:today()})},
   gifts:{label:'Gift',f:[['person','For','text'],['idea','Gift idea','text'],['price','Price ($)','number'],['bought','Bought','check'],['occasion','Occasion','text'],['when','Needed by (optional)','date']],def:()=>({occasion:giftOcc()})},
@@ -192,7 +194,21 @@ function saveHome(patch){ S.home = { ...S.home, ...patch }; render(); return upd
 // ---------- derived ----------
 const ym0 = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}`; };
 const ym = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth()+mOff); return `${d.getFullYear()}-${pad(d.getMonth()+1)}`; };
-function month(key){ needTx(`${key}-01`); const tx = S.txns.filter(t => String(t.date).startsWith(key)); const inc = tx.filter(t => t.kind==='income').reduce((a,t)=>a+(+t.amount||0),0); const out = tx.filter(t => t.kind!=='income').reduce((a,t)=>a+(+t.amount||0),0); const by = {}; tx.filter(t => t.kind!=='income').forEach(t => by[t.category||'Other'] = (by[t.category||'Other']||0)+(+t.amount||0)); return { tx, inc, out, by }; }
+function month(key){ needTx(`${key}-01`); const tx = S.txns.filter(t => String(t.date).startsWith(key) && !ownMove(t)); const inc = tx.filter(t => t.kind==='income').reduce((a,t)=>a+(+t.amount||0),0); const out = tx.filter(t => t.kind!=='income').reduce((a,t)=>a+(+t.amount||0),0); const by = {}; tx.filter(t => t.kind!=='income').forEach(t => by[t.category||'Other'] = (by[t.category||'Other']||0)+(+t.amount||0)); return { tx, inc, out, by }; }
+// ---------- reading our bank ----------
+const ownMove = t => isOwnMove(t, S.home.ownNames || []);
+let gKey = '', gVal = {};
+const guesses = () => { const k = S.txns.length + '|' + (S.txns[0]?.id || ''); if (k !== gKey){ gKey = k; gVal = unnamedGuesses(S.txns); } return gVal; };
+let stKey = '', stVal = [];
+const streams = () => { const k = S.txns.length + '|' + today() + '|' + JSON.stringify(S.home.incomeNames || {}) + (S.home.ownNames || []).join(); if (k !== stKey){ stKey = k; stVal = incomeStreams(S.txns, today(), S.home); } return stVal; };
+const streamName = s => (S.home.incomeNames || {})[s.key]?.label || canonName(s.payer) || (s.kind === 'benefit' && /^canada$/i.test(s.payer) ? 'Government of Canada' : titleCase(String(s.payer).toLowerCase()));
+const KIND_L = { pay:'Pay', 'maybe-pay':'Regular deposit', benefit:'Government benefit', regular:'Regular money in' };
+const REP_W = { weekly:'every week', biweekly:'every 2 weeks', monthly:'every month', irregular:'now and then' };
+// One line per income source, for the assistant: who pays us, how often, what day, how much, what's next.
+function payFacts(){
+  const ss = streams().slice(0, 5); if (!ss.length) return '';
+  return 'Money coming in (read from the bank): ' + ss.map(s => `${streamName(s)}${s.who ? ` (${nm(s.who)}'s)` : ''}: ${KIND_L[s.kind] || 'deposit'}, ${REP_W[s.repeat]}, usually ${s.weekday}, typical ${fmt(s.typical)} (range ${fmt0(s.low)}-${fmt0(s.high)}), last ${fmt(s.last.amount)} on ${s.last.date}, next expected ${s.next}${s.missed.length ? `, missed ${s.missed.join(', ')}` : ''}`).join('; ') + '.';
+}
 const openBills = () => S.bills.filter(b => !b.paidOn).sort((a,b) => String(a.due).localeCompare(b.due));
 const isSub = b => b.type==='subscription';
 const perMonth = b => (+b.amount||0) * ({ weekly:52/12, biweekly:26/12, monthly:1, yearly:1/12 }[b.repeat] ?? 0);
@@ -200,18 +216,90 @@ const lastMonthKey = () => { const d = new Date(); d.setDate(1); d.setMonth(d.ge
 const lowItems = () => S.items.filter(i => +i.low>0 && (+i.qty||0) <= +i.low);
 const listItems = () => S.items.filter(i => i.onList).sort((a,b) => String(a.name).localeCompare(b.name));
 const expiring = () => S.items.filter(i => i.expires && +i.qty>0 && dayDiff(today(),i.expires)<=3).sort((a,b) => a.expires.localeCompare(b.expires));
-function agenda(from, days){
+function agenda(from, days, opt = {}){
   const out = {}; for (let n=0;n<days;n++) out[addDays(from,n)] = [];
   const keys = Object.keys(out), last = keys[keys.length-1];
-  for (const e of S.events){ if(!e.date) continue; if (e.repeat==='weekly'){ for (const d of keys) if (d>=e.date && dayDiff(e.date,d)%7===0) out[d].push({k:'event',r:e,time:e.time}); } else if (out[e.date]) out[e.date].push({k:'event',r:e,time:e.time}); }
-  for (const b of openBills()) if (out[b.due]) out[b.due].push({k:'bill',r:b,time:''});
+  const hubKey = new Set();
+  for (const e of S.events){ if(!e.date) continue;
+    if (!e.repeat || e.repeat==='none'){ if (out[e.date]){ out[e.date].push({k:'event',r:e,time:e.time}); hubKey.add(e.date+'|'+String(e.title).toLowerCase().trim()); } }
+    else for (const d of keys) if (occurs(e, d)){ out[d].push({k:'event',r:e,time:e.time}); hubKey.add(d+'|'+String(e.title).toLowerCase().trim()); } }
+  // phone calendars: this phone's (if shown here) and what the other phones share; skip one already in the hub
+  if (opt.phone !== false) for (const p of phoneAll()) for (const d of phoneDays(p)) if (out[d] && !hubKey.has(d+'|'+String(p.title).toLowerCase().trim())) out[d].push({k:'pcal',r:p,time:p.allDay?'':p.time});
+  for (const b of openBills()){ if (out[b.due]) out[b.due].push({k:'bill',r:b,time:''});
+    // the calendar also shows later due dates of repeating bills
+    if (opt.money && b.repeat && b.repeat!=='none' && b.due) for (let d = nextDue(b.due, b.repeat), n = 0; d <= last && n < 60; d = nextDue(d, b.repeat), n++) if (out[d]) out[d].push({k:'bill',r:b,time:'',proj:true}); }
+  if (opt.money) for (const p of payDates(from, last)) if (out[p.date]) out[p.date].unshift({k:'pay',r:p,time:''});
   for (const t of S.tasks) if (!t.done && t.due){ const d = t.due<from ? from : t.due; if (out[d] && d<=last) out[d].push({k:'task',r:t,time:'',late:t.due<from}); }
-  for (const d of keys) out[d].sort((a,b) => (a.time||'00').localeCompare(b.time||'00'));
+  const rank = x => x.k==='pay' ? 0 : !x.time ? 1 : 2;
+  for (const d of keys) out[d].sort((a,b) => rank(a)-rank(b) || (a.time||'00').localeCompare(b.time||'00'));
+  return out;
+}
+// Paydays between two dates (the main pay schedule, repeating), for the calendar.
+function payDates(from, to){
+  const pi = payInfo(); if (!pi) return [];
+  const out = [], seen = new Set(); let d = pi.landed ? pi.paid : pi.paid, n = 0;
+  while (d < from && n++ < 400) d = nextDue(d, pi.repeat);
+  for (n = 0; d <= to && n < 120; d = nextDue(d, pi.repeat), n++) if (!seen.has(d)){ seen.add(d); out.push({ date:d, amount:pi.amount, name:pi.from || 'Pay', done:pi.landed && d===pi.paid }); }
   return out;
 }
 
+// ---------- phone calendars (read-only, Android) ----------
+// Each phone reads its own calendars. "Show" = on this phone only; "Share" = also copied (next 120 days, titles,
+// times, place) to calShare/{uid} so the other phone sees them. Nothing is ever written to the phone's calendar.
+const PhoneCal = Capacitor.isNativePlatform() ? registerPlugin('PhoneCalendar') : null;
+const pcalCfg = () => ls.get('fh-pcal', { on:false, cals:{} });
+let phoneEv = ls.get('fh-pcal-ev', []), pcalBusy = false, pcalErr = '';
+function phoneAll(){
+  const cfg = pcalCfg(), mine = cfg.on ? phoneEv.filter(e => cfg.cals[e.cal]?.show !== false).map(e => ({ ...e, who:me?.uid, mine:true })) : [];
+  const others = (S.calShare||[]).filter(d => d.id !== me?.uid && Array.isArray(d.events)).flatMap(d => d.events.map(e => ({ ...e, who:d.id })));
+  return [...mine, ...others];
+}
+async function loadPhoneCal(force){
+  const cfg = pcalCfg(); if (!PhoneCal || !cfg.on || pcalBusy) return;
+  if (!force && Date.now() - ls.get('fh-pcal-at', 0) < 10*60e3) return;
+  pcalBusy = true;
+  try {
+    const ids = Object.entries(cfg.cals).filter(([, c]) => c.show !== false || c.share).map(([id]) => id);
+    const from = pd(addDays(today(), -31)).getTime(), to = pd(addDays(today(), 400)).getTime();
+    const { events } = await PhoneCal.events({ from, to, ids });
+    phoneEv = (events||[]).map(x => fromPhone(x, cfg.cals[x.cal]?.name || ''));
+    ls.set('fh-pcal-ev', phoneEv); ls.set('fh-pcal-at', Date.now()); pcalErr = '';
+    // share the chosen calendars (only when something changed, so it costs one write at most)
+    const share = phoneEv.filter(e => cfg.cals[e.cal]?.share && (e.endDate||e.date) >= today() && e.date <= addDays(today(), 120)).slice(0, 500)
+      .map(({ id, date, endDate, time, endTime, title, loc, allDay, calName }) => ({ id, date, endDate, time, endTime, title, loc, allDay, calName }));
+    const sig = JSON.stringify(share), old = (S.calShare||[]).find(d => d.id === me.uid);
+    if (share.length && sig !== JSON.stringify(old?.events||[])) w('calShare', me.uid, { events:share, at:Date.now() });
+    else if (!share.length && old) w('calShare', me.uid, null);
+  } catch (e){ pcalErr = e?.code === 'denied' ? 'denied' : String(e?.message||e); if (pcalErr === 'denied') ls.set('fh-pcal', { ...cfg, on:false }); }
+  pcalBusy = false; render();
+}
+async function openPhoneCals(){
+  if (!PhoneCal){ toast('Phone calendars work in the Android app'); return; }
+  let r = await PhoneCal.access({ ask:true }).catch(() => ({ granted:false }));
+  if (!r.granted){ openSheet(`<h3>Phone calendars</h3><p class="muted">Family Hub needs permission to read your calendars. Allow it in Android Settings → Apps → Family Hub → Permissions → Calendar, then try again.</p><div class="acts" style="justify-content:flex-end"><button class="btn" data-act="close">OK</button></div>`); return; }
+  const { calendars = [] } = await PhoneCal.calendars().catch(() => ({}));
+  const cfg = pcalCfg(), first = !cfg.on && !Object.keys(cfg.cals).length;
+  const rows = calendars.map(c => { const set = cfg.cals[c.id] || {}, show = first ? c.visible : set.show !== false && !!cfg.cals[c.id];
+    return `<div class="row" style="align-items:flex-start"><i style="width:12px;height:12px;border-radius:4px;background:${esc(c.color)};flex:none;margin-top:6px"></i><span class="main"><span class="t">${esc(c.name)}</span><span class="m">${esc(c.account||'')}</span>
+      <label class="f c" style="margin:6px 0 0"><input type="checkbox" name="show_${esc(c.id)}" ${show?'checked':''}><span>Show in Family Hub</span></label>
+      <label class="f c" style="margin:4px 0 0"><input type="checkbox" name="share_${esc(c.id)}" ${set.share?'checked':''}><span>Share with ${esc(members().filter(x => x!==me.uid).map(nm).join(' & ') || 'family')}</span></label></span></div>`; }).join('');
+  openSheet(`<h3>Phone calendars</h3><p class="muted" style="margin-top:0">Family Hub only reads them; it never changes your phone's calendar. "Share" sends the next 4 months (title, time, place) so the other phone sees them too.</p>
+  <form data-form="pcal">${calendars.length ? `<div class="list">${rows}</div>` : '<div class="empty">No calendars found on this phone.</div>'}
+  <div class="acts" style="justify-content:space-between">${cfg.on?'<button type="button" class="btn ghost" data-act="pcaloff">Turn off</button>':'<span></span>'}<span class="acts" style="margin:0"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn">Save</button></span></div></form>`);
+  $('sheet').querySelector('form').dataset.names = JSON.stringify(Object.fromEntries(calendars.map(c => [c.id, c.name])));
+}
+function savePhoneCals(f){
+  const names = JSON.parse(f.dataset.names || '{}'), cals = {};
+  for (const id of Object.keys(names)){ const show = f.elements['show_'+id]?.checked, share = f.elements['share_'+id]?.checked; if (show || share) cals[id] = { name:names[id], show, share }; }
+  ls.set('fh-pcal', { on:Object.keys(cals).length > 0, cals }); closeSheet(); toast(Object.keys(cals).length ? 'Calendars connected' : 'No calendars chosen');
+  if (!Object.keys(cals).length){ phoneEv = []; ls.set('fh-pcal-ev', []); if ((S.calShare||[]).some(d => d.id===me.uid)) w('calShare', me.uid, null); render(); return; }
+  loadPhoneCal(true);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) loadPhoneCal(); });
+
 // ---------- shell ----------
-const TABS = [['today','Today','<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>'],['money','Money','<rect x="2" y="6" width="20" height="13" rx="3"/><path d="M2 10h20M6 15h4"/>'],['pantry','Groceries','<path d="M6 7h12l-1 13H7z"/><path d="M9 7a3 3 0 0 1 6 0"/>'],['plan','Schedule','<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/>'],['ask','Ask AI','<path d="M12 3l2.2 5.3L20 9l-4.4 3.8L17 19l-5-3.2L7 19l1.4-6.2L4 9l5.8-.7z"/>']];
+const TABS = [['today','Today','<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>'],['plan','Calendar','<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/>'],['money','Money','<rect x="2" y="6" width="20" height="13" rx="3"/><path d="M2 10h20M6 15h4"/>'],['ask','Ask AI','<path d="M12 3l2.2 5.3L20 9l-4.4 3.8L17 19l-5-3.2L7 19l1.4-6.2L4 9l5.8-.7z"/>'],['more','More','<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>']];
+const TAB_OF = { pantry:'more' }; // screens reached from More keep More lit
 function mountShell(){
   document.body.classList.remove('noapp');
   $('app').innerHTML = `<header><div class="hrow"><div><h1 id="hName">Family Hub</h1><div class="sub" id="hSub"></div></div><div class="acts" style="margin:0;flex-wrap:nowrap"><div class="sync"><i class="dot" id="dot"></i><span id="syncT">Syncing</span></div><button class="hbtn" data-act="settings" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button></div></div></header>
@@ -231,9 +319,11 @@ window.addEventListener('online', () => sync('live')); window.addEventListener('
 // ---------- views ----------
 const row = (inner,act) => `<button class="row" ${act}>${inner}</button>`;
 function itemRow(x){
+  if (x.k==='pay'){ const r = x.r; return `<button class="row" data-act="goplan" data-v="pay"><span class="time" style="color:var(--ok)">Payday</span><span class="main"><span class="t">${esc(r.name)}</span><span class="m">${r.done?'Landed':'Expected'}</span></span><span class="amt" style="color:var(--ok)">${r.done?'':'~'}${esc(fmt0(r.amount))}</span></button>`; }
+  if (x.k==='pcal'){ const r = x.r; return row(`<span class="time">${esc(r.allDay?'All day':t12(r.time))}</span><span class="main"><span class="t">${esc(r.title)}</span><span class="m">${r.mine?'Your':esc(nm(r.who))+'’s'} phone calendar${r.loc?' · '+esc(r.loc):''}</span></span>`, `data-act="pev" data-id="${esc(r.id)}"`); }
   const r = x.r, a = `data-act="edit" data-c="${x.k==='event'?'events':x.k==='bill'?'bills':'tasks'}" data-id="${esc(r.id)}"`;
   if (x.k==='event') return row(`<span class="time">${esc(t12(r.time))}</span><span class="main"><span class="t">${esc(r.title)}</span><span class="m">${esc(nm(r.who||'both'))}${r.notes?' · '+esc(r.notes):''}${r.repeat==='weekly'?' · weekly':''}</span></span>`, a);
-  if (x.k==='bill') return row(`<span class="time">Bill</span><span class="main"><span class="t">${esc(r.name)} due</span><span class="m">${r.autopay?'Autopay':'Pay manually'}</span></span><span class="amt">${fmt(r.amount)}</span>`, a);
+  if (x.k==='bill') return row(`<span class="time">Bill</span><span class="main"><span class="t">${esc(r.name)} due</span><span class="m">${x.proj?'Expected · ':''}${r.autopay?'Autopay':'Pay manually'}</span></span><span class="amt">${fmt(r.amount)}</span>`, a);
   return `<div class="row"><button class="chk" data-act="done" data-id="${esc(r.id)}" aria-label="Mark done"></button><span class="main"><span class="t">${esc(r.title)}</span><span class="m">${esc(nm(r.who||'both'))}${x.late?' · overdue':''}</span></span>${x.late?'<span class="tag warn">Late</span>':''}</div>`;
 }
 function billRow(b){ const n = dayDiff(today(),b.due); return `<div class="row"><span class="main" data-act="edit" data-c="bills" data-id="${esc(b.id)}" role="button" tabindex="0"><span class="t">${esc(b.name)}</span><span class="m">${n<0?'Overdue · ':''}${esc(dayLabel(b.due))} · ${esc(b.repeat||'once')}${b.autopay?' · autopay':''}</span></span><span class="amt">${fmt(b.amount)}</span><button class="btn sm ghost" data-act="pay" data-id="${esc(b.id)}">Paid</button></div>`; }
@@ -250,34 +340,40 @@ function todayForecast(){
 // Today shows the 4 most useful cards; the rest wait behind one "more" row (they're all still one tap away).
 function todayCards(){
   const bd = babyDays(), soon = bd !== null && bd <= 60 && bd >= -14, fc = todayFamily(); // a baby due within 2 months goes to the top
-  const cards = [todayLabour(), soon ? fc : '', todayDinner(), todayForecast(), todayPayday(), todayStub(), todayQA(), soon ? '' : fc, todayGifts(), todayFree(), todayTax(), todayGoal(), todaySafety(), todayCheckin()].filter(Boolean);
-  const shown = cards.slice(0, 4), more = cards.slice(4); if (!more.length) return shown.join('');
+  const cards = [todayLabour(), soon ? fc : '', todayStub(), todayQA(), soon ? '' : fc, todayGifts(), todayTax(), todayGoal(), todayFree(), todaySafety(), todayCheckin(), todayDinner()].filter(Boolean);
+  const shown = cards.slice(0, 2), more = cards.slice(2); if (!more.length) return shown.join('');
   const ttl = h => (h.match(/class="t"[^>]*>([\s\S]*?)<\/span>/) || [])[1]?.replace(/<[^>]+>/g, '').replace(/^[^\p{L}\d]+/u, '').split(':')[0].trim();
   const names = more.map(ttl).filter(Boolean).slice(0, 3).join(' · ');
   return shown.join('') + `<button class="row card" data-act="tmore" style="margin-bottom:12px"><span class="main"><span class="t">${todayMore ? 'Show less' : `${esc(plural(more.length, 'more thing'))} to look at`}</span>${todayMore ? '' : `<span class="m">${esc(names)}</span>`}</span><span class="amt">${todayMore ? '▲' : '▼'}</span></button>${todayMore ? more.join('') : ''}`;
 }
+// One money line for Today: safe to spend until payday, next pay, bills this week, and a warning if cash runs short.
+function todayMoney(){
+  const pl = planNow(), main = streams().find(x => x.kind==='pay'), c = cashNow(), wk = openBills().filter(b => dayDiff(today(),b.due)<=7), wkT = wk.reduce((a,b)=>a+(+b.amount||0),0);
+  const f = c ? forecast({ start:c.amount, bills:S.bills, txns:S.txns, today:today(), pays:pays(), caps:debtCaps(), extra:giftExtras() }) : null;
+  if (!pl && !c && !wk.length) return '';
+  const big = pl ? (pl.left >= 0 ? `<b>${esc(fmt0(pl.left))}</b><span>safe to spend until payday</span>` : `<b style="color:var(--warn)">${esc(fmt0(pl.left))}</b><span>short before next payday</span>`) : c ? `<b>${esc(fmt0(c.amount))}</b><span>in the bank</span>` : `<b>${esc(fmt0(wkT))}</b><span>bills this week</span>`;
+  const bits = [main ? `Next pay ${dayLabel(main.next)} ~${fmt0(main.typical)}` : pl ? `Next pay ${dayLabel(pl.next)}` : '', wk.length ? `${plural(wk.length, 'bill')} this week ${fmt0(wkT)}` : 'No bills this week', c && pl ? `${fmt0(c.amount)} in the bank` : ''].filter(Boolean);
+  return `<button class="money card" data-act="goplan" data-v="pay"><span class="big">${big}</span><span class="m">${esc(bits.join(' · '))}</span>${f?.short ? `<span class="m" style="color:var(--warn);font-weight:700">Cash runs short ${esc(dayLabel(f.short))} (lowest ${esc(fmt0(f.low.bal))})</span>` : ''}</button>`;
+}
+// The next few days, money and plans together (paydays and bills included).
+function todayAhead(){
+  const ag = agenda(today(), 7, { money:true }), late = S.tasks.filter(t => !t.done && t.due && t.due<today());
+  let n = 0, out = '';
+  for (const [d, xs0] of Object.entries(ag)){ const xs = xs0.filter(x => !(x.k==='task' && x.late)); if (!xs.length || n >= 9) continue;
+    out += `<div class="day">${esc(dayLabel(d))}</div><div class="list">${xs.slice(0, 9 - n).map(itemRow).join('')}</div>`; n += xs.length; }
+  return `${late.length ? `<div class="list">${late.map(t => itemRow({ k:'task', r:t, late:true })).join('')}</div>` : ''}${out || '<div class="card muted">Nothing planned this week.</div>'}`;
+}
 function vToday(){
   const h = new Date().getHours(), g = h<12?'Good morning':h<18?'Good afternoon':'Good evening';
-  const m = month(ym0()), bud = Object.values(S.home.budget||{}).reduce((a,b)=>a+(+b||0),0);
-  const wk = openBills().filter(b => dayDiff(today(),b.due)<=7); const ag = agenda(today(),1)[today()], late = S.tasks.filter(t => !t.done && t.due && t.due<today());
   return `${update?`<a class="update" href="${esc(APK_URL)}">Update available — tap to download version ${esc(update)}</a>`:''}
-  <h2 style="margin-top:4px">${g}, ${esc(nm(me.uid))}</h2>
-  <form class="ask" data-form="quick"><input id="quick" placeholder="Tell the hub anything: “dentist Thu 3pm”, “out of milk”" autocomplete="off" aria-label="Tell the hub">${micBtn('quick')}<button class="btn sm">Add</button></form>
-  <div class="chips" style="margin-top:12px">${['spent $42 groceries','dentist Thu 3pm','milk and eggs'].map(q => `<button type="button" data-act="qchip">${esc(q)}</button>`).join('')}</div>${aiHint()}
+  <div class="greet"><h2>${g}, ${esc(nm(me.uid))}</h2><span>${esc(new Date().toLocaleDateString('en-CA',{weekday:'long',month:'long',day:'numeric'}))}</span></div>
+  <form class="ask" data-form="quick"><input id="quick" placeholder="Add anything: “dentist Thu 3pm”, “spent $40 gas”" autocomplete="off" aria-label="Tell the hub">${micBtn('quick')}<button class="btn sm">Add</button></form>
+  ${todayMoney()}
   ${todayCards()}
-  <div class="grid">
-   <div class="stat"><span>Spent this month</span><b>${fmt0(m.out)}</b><span>${bud?`of ${fmt0(bud)} budget`:'No budget set'}</span></div>
-   <div class="stat"><span>Bills next 7 days</span><b>${fmt0(wk.reduce((a,b)=>a+(+b.amount||0),0))}</b><span>${wk.length} bill${wk.length===1?'':'s'}</span></div>
-   <div class="stat"><span>Shopping list</span><b>${listItems().length}</b><span>${lowItems().filter(i=>!i.onList).length} running low</span></div>
-   <div class="stat"><span>Today</span><b>${ag.length}</b><span>${late.length?late.length+' overdue':'things planned'}</span></div>
-  </div>
   ${todayIdeas()}
-  <h2>Daily briefing <button class="btn sm ghost" data-act="brief" ${noAI()?'disabled':''}>${brief?'Refresh':'Get briefing'}</button></h2>
-  <div class="card"><div class="ai ${brief?'':'load'}" id="briefT">${brief?esc(brief):'Tap “Get briefing” for a short rundown of today: what’s due, what’s running low, how the budget is pacing, and anything to watch.'}</div></div>
-  <h2>Today <small>${esc(new Date().toLocaleDateString('en-CA',{weekday:'long',month:'long',day:'numeric'}))}</small></h2>
-  <div class="list">${[...late.map(t => ({k:'task',r:t,late:true})), ...ag.filter(x => !x.late)].map(itemRow).join('') || '<div class="empty">Nothing planned today.</div>'}</div>
-  ${wk.length?`<h2>Bills due soon</h2><div class="list">${wk.map(billRow).join('')}</div>`:''}
-  ${expiring().length?`<h2>Use it up</h2><div class="list">${expiring().map(i => row(`<span class="main"><span class="t">${esc(i.name)}</span><span class="m">${esc(i.location||'')}</span></span><span class="tag warn">${dayDiff(today(),i.expires)<0?'Expired':'By '+esc(short(i.expires))}</span>`, `data-act="edit" data-c="items" data-id="${esc(i.id)}"`)).join('')}</div>`:''}`;
+  <h2>This week <button class="btn sm ghost" data-act="more" data-v="plan">Calendar</button></h2>
+  ${todayAhead()}
+  <details class="brief"${brief?' open':''}><summary>Daily briefing</summary><div class="card"><div class="ai ${brief?'':'load'}" id="briefT">${brief?esc(brief):'A short rundown of today: what’s due, money until payday, and anything to watch.'}</div><div class="acts" style="margin-bottom:0"><button class="btn sm ghost" data-act="brief" ${noAI()?'disabled':''}>${brief?'Refresh':'Get briefing'}</button></div></div></details>`;
 }
 // Debts with today's balance and their next payment date (yours, else the linked bill's, else from the balance date).
 const debtsNow = () => { const td = today(); return S.debts.map(d => {
@@ -304,9 +400,10 @@ function payCard(f){
     return `<button class="row" data-act="payedit" data-i="${i}" style="width:100%"><span class="main"><span class="t">${esc(p.name)} · ${esc(REP_L[p.repeat]||'every week')}</span><span class="m">${amt} · ${nx}</span></span><span class="amt">Edit</span></button>`; }).join('');
   return `<h2>Pay</h2><div class="list">${rows}</div>${payEdit==='new'?`<div class="card">${form({ repeat:'weekly' }, 'new')}</div>`:`<div class="acts"><button class="btn sm ghost" data-act="payedit" data-i="new">+ Add another pay</button></div>`}`;
 }
-const segBar = () => `<div class="seg" style="margin-top:4px">${[['month','Month'],['forecast','Forecast'],['debt','Debt'],['goals','Goals'],['leaks','Leaks']].map(([v,l]) => `<button class="${mSeg===v?'on':''}" data-act="mseg" data-v="${v}">${l}</button>`).join('')}</div>`;
+const segBar = () => `<div class="seg" style="margin-top:4px">${[['month','Month'],['pay','Pay'],['forecast','Forecast'],['debt','Debt'],['goals','Savings']].map(([v,l]) => `<button class="${mSeg===v?'on':''}" data-act="mseg" data-v="${v}">${l}</button>`).join('')}</div>`;
 function vMoney(){
-  if (mSeg !== 'month') return segBar() + ({ forecast:vForecast, debt:vDebt, goals:vGoals, leaks:vLeaks }[mSeg])();
+  if (mSeg === 'leaks') mSeg = 'goals';
+  if (mSeg !== 'month') return segBar() + ({ pay:vPay, forecast:vForecast, debt:vDebt, goals:() => vGoals() + '<h2>Leaks <small>where money slips away</small></h2>' + vLeaks() }[mSeg])();
   return segBar() + vMonth();
 }
 function vMonth(){
@@ -329,13 +426,15 @@ function vMonth(){
   <h2>Subscriptions <small>${fmt(subs.reduce((a,b)=>a+perMonth(b),0))}/mo · ${fmt0(subs.reduce((a,b)=>a+perMonth(b),0)*12)}/yr</small></h2>
   <div class="list">${subs.map(billRow).join('') || '<div class="empty">Streaming, apps, memberships, gym… Add them here, or import a statement and the hub finds them for you.</div>'}</div>
   <div class="acts"><button class="btn sm ghost" data-act="newsub">+ Subscription</button></div>
+  <details class="brief"><summary>Bank, statements & tax</summary>
   ${BANK_URL ? `<h2>Bank accounts <span class="acts" style="margin:0">${S.banks.length?`<button class="btn sm ghost" data-act="banksync" ${bankBusy?'disabled':''}>${bankBusy?'Syncing…':'Refresh'}</button>`:''}<button class="btn sm" data-act="bank" ${bankBusy?'disabled':''}>Connect bank</button></span></h2>
   <div class="card">${bankCard()}</div>` : ''}
   <h2>Bank statements <button class="btn sm${BANK_URL&&S.banks.length?' ghost':''}" data-act="stmt">Import statement</button></h2>
   <div class="card">${stmtCard()}</div>
-  ${taxRow()}${stubRow()}
+  ${taxRow()}
+  </details>
   <h2>Transactions <span class="acts" style="margin:0"><button class="btn sm ghost" data-act="scan" ${noScan()?'disabled title="Needs the hub server (connect your bank) or a Claude key"':''}>Scan receipt</button><button class="btn sm" data-act="new" data-c="txns">+ Add</button></span></h2>
-  <div class="list">${m.tx.slice().sort((a,b) => String(b.date).localeCompare(a.date)).slice(0, txAll ? 9999 : 15).map(t => row(`<span class="main"><span class="t">${esc(t.note||t.category)}</span><span class="m">${esc(short(t.date))} · ${esc(t.category)}${t.source==='statement'?' · from statement':t.source==='bank'?(t.pending?' · pending':' · from bank'):t.by?' · '+esc(nm(t.by)):''}</span></span><span class="amt" style="${t.kind==='income'?'color:var(--ok)':''}">${t.kind==='income'?'+':''}${fmt(t.amount)}</span>`, `data-act="edit" data-c="txns" data-id="${esc(t.id)}"`)).join('') || '<div class="empty">No transactions this month yet.</div>'}</div>
+  <div class="list">${m.tx.slice().sort((a,b) => String(b.date).localeCompare(a.date)).slice(0, txAll ? 9999 : 15).map(t => row(`<span class="main"><span class="t">${esc(t.note||t.category)}${t.generic&&guesses()[t.id]?` <small class="muted">· probably ${esc(guesses()[t.id].note)}</small>`:''}</span><span class="m">${esc(short(t.date))} · ${esc(ownMove(t)?'your own transfer':t.category)}${t.source==='statement'?' · from statement':t.source==='bank'?(t.pending?' · pending':' · from bank'):t.by?' · '+esc(nm(t.by)):''}</span></span><span class="amt" style="${t.kind==='income'?'color:var(--ok)':''}">${t.kind==='income'?'+':''}${fmt(t.amount)}</span>`, `data-act="edit" data-c="txns" data-id="${esc(t.id)}"`)).join('') || '<div class="empty">No transactions this month yet.</div>'}</div>
   ${m.tx.length > 15 ? `<div class="acts"><button class="btn sm ghost" data-act="txall">${txAll ? 'Show fewer' : `Show all ${m.tx.length} transactions`}</button></div>` : ''}
   <p class="muted">Amounts in CAD. Don’t store bank passwords or full card numbers here.</p>`;
 }
@@ -353,13 +452,43 @@ function vPantry(){
   <div class="card" id="cookC" ${S.home.cookIdeas?.text?'':'hidden'}><div class="ai" id="cookT">${esc(S.home.cookIdeas?.text||'')}</div>${S.home.cookIdeas?.at?`<p class="muted" style="margin:6px 0 0;font-size:12px">Asked from ${esc(nm(S.home.cookIdeas.by))}’s phone, ${esc(ago(S.home.cookIdeas.at))}</p>`:''}</div>
   ${groups.map(([l,its]) => `<div class="day">${esc(l)}</div><div class="list">${its.map(i => { const lw = +i.low>0 && +i.qty<=+i.low, ex = i.expires && dayDiff(today(),i.expires)<=3; return `<div class="row"><span class="main" data-act="edit" data-c="items" data-id="${esc(i.id)}" role="button" tabindex="0"><span class="t">${esc(i.name)}</span><span class="m">${esc(i.unit||'')}${ex?' · best before '+esc(short(i.expires)):''}</span></span>${lw?'<span class="tag warn">Low</span>':''}${['Fridge','Pantry','Freezer'].includes(i.location)?`<button class="tag${i.openedOn?' warn':''}" style="border:0;${i.openedOn?'':'opacity:.55'}" data-act="opened" data-id="${esc(i.id)}" aria-label="${i.openedOn?'Opened (tap to undo)':'Mark as opened'}: ${esc(i.name)}">Opened</button>`:''}<span class="step"><button data-act="qty" data-d="-1" data-id="${esc(i.id)}" aria-label="One less">−</button><b>${esc(i.qty)}</b><button data-act="qty" data-d="1" data-id="${esc(i.id)}" aria-label="One more">+</button></span></div>`; }).join('')}</div>`).join('') || '<div class="empty">Track what’s in the fridge and pantry. Set a restock level and the hub tells you when to buy more.</div>'}`;
 }
+// ---------- Calendar tab ----------
+const CAL_RANGES = [[14,'2 weeks'],[31,'Month'],[92,'3 months'],[183,'6 months'],[365,'Year']];
+let calView = ls.get('fh-calview', 'list'), calRange = ls.get('fh-calrange', 31), calMonth = today().slice(0,7), calDay = today(), calMoney = ls.get('fh-calmoney', true);
+const kindDot = x => x.k==='pay' ? 'pay' : x.k==='bill' ? 'bill' : x.k==='task' ? 'task' : x.k==='pcal' ? 'ph' : 'ev';
+function calItems(xs){ return xs.filter(x => x.k!=='task' || !x.late); }
 function vPlan(){
-  const ag = agenda(today(),14), open = S.tasks.filter(t => !t.done).sort((a,b) => String(a.due||'9').localeCompare(b.due||'9'));
-  return `<div class="acts" style="margin-top:0"><button class="btn sm" data-act="new" data-c="events">+ Event</button><button class="btn sm ghost" data-act="new" data-c="tasks">+ To-do</button><button class="btn sm ghost" data-act="binder">🛡️ Family binder</button>${fam().due && !fam().born ? '<button class="btn sm ghost" data-act="baby">👶 Baby</button>' : ''}</div>
-  <h2>To-dos <small>${open.length} open</small></h2>
-  <div class="list">${open.map(t => `<div class="row"><button class="chk" data-act="done" data-id="${esc(t.id)}" aria-label="Mark done"></button><span class="main" data-act="edit" data-c="tasks" data-id="${esc(t.id)}" role="button" tabindex="0"><span class="t">${esc(t.title)}</span><span class="m">${esc(nm(t.who||'both'))}${t.due?' · '+esc(dayLabel(t.due)):''}${t.repeat&&t.repeat!=='none'?' · '+esc(t.repeat):''}</span></span>${t.due&&t.due<today()?'<span class="tag warn">Late</span>':''}</div>`).join('') || '<div class="empty">No open to-dos.</div>'}</div>
-  <h2>Next two weeks</h2>
-  ${Object.entries(ag).map(([d,xs]) => `<div class="day">${esc(dayLabel(d))}</div>${xs.filter(x => x.k!=='task').length?`<div class="list">${xs.filter(x => x.k!=='task').map(itemRow).join('')}</div>`:'<div class="muted" style="margin:0 4px 4px">Free</div>'}`).join('')}`;
+  const open = S.tasks.filter(t => !t.done).sort((a,b) => String(a.due||'9').localeCompare(b.due||'9'));
+  const late = open.filter(t => t.due && t.due < today()).length;
+  const head = `<div class="seg"><button class="${calView==='list'?'on':''}" data-act="calview" data-v="list">Agenda</button><button class="${calView==='month'?'on':''}" data-act="calview" data-v="month">Month</button><button class="${calView==='todo'?'on':''}" data-act="calview" data-v="todo">To-dos${open.length?` (${open.length})`:''}</button></div>`;
+  const tools = `<div class="acts" style="margin-top:0"><button class="btn sm" data-act="new" data-c="events">+ Event</button><button class="btn sm ghost" data-act="new" data-c="tasks">+ To-do</button><button class="btn sm ghost${calMoney?' on':''}" data-act="calmoney" aria-pressed="${calMoney}">${calMoney?'✓ ':''}Paydays & bills</button>${PhoneCal?`<button class="btn sm ghost" data-act="pcal">${pcalCfg().on?'Phone calendars':'+ Phone calendars'}</button>`:''}</div>`;
+  const pcalNote = PhoneCal && !pcalCfg().on && !ls.get('fh-pcal-hint', false) ? `<div class="card soft"><b>See your phone's calendar here</b><p class="muted" style="margin:4px 0 8px">Work shifts, appointments and anything in Google or Samsung Calendar, next to the family's plans. Read-only.</p><div class="acts" style="margin:0"><button class="btn sm" data-act="pcal">Connect</button><button class="btn sm ghost" data-act="pcalhint">Not now</button></div></div>` : pcalErr && pcalErr!=='denied' ? `<p class="muted">Phone calendar: ${esc(pcalErr)}</p>` : '';
+  if (calView==='todo') return head + tools + `<div class="list">${open.map(t => `<div class="row"><button class="chk" data-act="done" data-id="${esc(t.id)}" aria-label="Mark done"></button><span class="main" data-act="edit" data-c="tasks" data-id="${esc(t.id)}" role="button" tabindex="0"><span class="t">${esc(t.title)}</span><span class="m">${esc(nm(t.who||'both'))}${t.due?' · '+esc(dayLabel(t.due)):''}${t.repeat&&t.repeat!=='none'?' · '+esc(t.repeat):''}</span></span>${t.due&&t.due<today()?'<span class="tag warn">Late</span>':''}</div>`).join('') || '<div class="empty">No open to-dos.</div>'}</div>`;
+  const todoLine = late ? `<button class="row card" data-act="calview" data-v="todo"><span class="main"><span class="t" style="color:var(--warn)">${esc(plural(late, 'to-do'))} overdue</span></span><span class="amt">›</span></button>` : '';
+  if (calView==='month'){
+    const days = monthGrid(calMonth), ag = agenda(days[0], days.length, { money:calMoney }), label = pd(calMonth+'-01').toLocaleDateString('en-CA',{month:'long',year:'numeric'});
+    if (!calDay.startsWith(calMonth)) calDay = calMonth === today().slice(0,7) ? today() : calMonth+'-01';
+    const cells = days.map(d => { const xs = calItems(ag[d]||[]), kinds = [...new Set(xs.map(kindDot))].slice(0, 4);
+      return `<button class="cday${d.startsWith(calMonth)?'':' out'}${d===today()?' now':''}${d===calDay?' sel':''}" data-act="calday" data-d="${d}" aria-label="${esc(dayLabel(d))}, ${xs.length} things"><span>${+d.slice(8)}</span><i>${kinds.map(k => `<b class="${k}"></b>`).join('')}</i></button>`; }).join('');
+    const sel = calItems(ag[calDay]||[]);
+    return head + tools + pcalNote + todoLine + `<div class="calhead"><button class="btn sm ghost" data-act="calprev" aria-label="Previous month">‹</button><b>${esc(label)}</b><button class="btn sm ghost" data-act="calnext" aria-label="Next month">›</button></div>
+    <div class="cal">${['S','M','T','W','T','F','S'].map(x => `<span class="cwd">${x}</span>`).join('')}${cells}</div>
+    <div class="legend"><span><b class="ev"></b>Family</span>${phoneAll().length?'<span><b class="ph"></b>Phone</span>':''}${calMoney?'<span><b class="pay"></b>Payday</span><span><b class="bill"></b>Bill</span>':''}</div>
+    <h2>${esc(dayLabel(calDay))}</h2><div class="list">${sel.map(itemRow).join('') || '<div class="empty">Nothing planned.</div>'}</div>`;
+  }
+  const ag = agenda(today(), calRange, { money:calMoney }), entries = Object.entries(ag); let lastWeek = '', body = '';
+  for (const [d, xs0] of entries){
+    const xs = calItems(xs0); if (calRange > 14 && !xs.length && d !== today()) continue;
+    if (calRange > 31){ const wk = weekStart(d); if (wk !== lastWeek){ lastWeek = wk; body += `<div class="wk">Week of ${esc(short(wk))}</div>`; } }
+    body += `<div class="day">${esc(dayLabel(d))}</div>${xs.length?`<div class="list">${xs.map(itemRow).join('')}</div>`:'<div class="muted" style="margin:0 4px 4px">Free</div>'}`;
+  }
+  return head + tools + pcalNote + todoLine + `<div class="chips">${CAL_RANGES.map(([n,l]) => `<button class="${calRange===n?'on':''}" data-act="calrange" data-v="${n}">${l}</button>`).join('')}</div>` + (body || '<div class="empty">Nothing planned.</div>');
+}
+function openPhoneEvent(id){
+  const e = phoneAll().find(x => x.id===id); if (!e) return;
+  const when = e.allDay ? (e.endDate && e.endDate!==e.date ? `${dayLabel(e.date)} – ${dayLabel(e.endDate)}` : `${dayLabel(e.date)}, all day`) : `${dayLabel(e.date)}, ${t12(e.time)}${e.endTime?' – '+t12(e.endTime):''}`;
+  openSheet(`<h3>${esc(e.title)}</h3><p style="margin:0 0 6px">${esc(when)}</p>${e.loc?`<p class="muted" style="margin:0 0 6px">📍 ${esc(e.loc)}</p>`:''}<p class="muted">From ${e.mine?'your':esc(nm(e.who))+'’s'} phone calendar${e.calName?` (${esc(e.calName)})`:''}. Change it in the phone's calendar app.</p>
+  <div class="acts" style="justify-content:flex-end"><button class="btn ghost" data-act="close">Close</button><button class="btn" data-act="pcalcopy" data-id="${esc(e.id)}">Copy to family calendar</button></div>`);
 }
 // The chat lives in Firestore, so it survives closing the app and shows live on both phones.
 const thread = () => S.home.chatThread || 'main';
@@ -381,7 +510,7 @@ function chatRow(c){
 function vAsk(){
   const ms = threadMsgs(), two = members().length>1;
   return `<h2 style="margin-top:4px">Ask your hub ${aiDbgOn?'<button class="btn sm ghost" data-act="aidbgview">Debug</button>':''}${ms.length?'<button class="btn sm ghost" data-act="newchat">New chat</button>':''}</h2>
-  <div class="chips">${['How are we doing on budget this month?','Plan dinners for this week from what we have','What bills are coming up?','Which bills could we cut or lower?','Make a shopping list for tacos','What does our week look like?'].map(q => `<button data-act="chip">${esc(q)}</button>`).join('')}</div>
+  <div class="chips">${['When is my next pay and how much?','What bills are due before payday?','What does our week look like?','How are we doing on budget this month?','Where did our money go this week?','Which bills could we cut or lower?'].map(q => `<button data-act="chip">${esc(q)}</button>`).join('')}</div>
   <div class="chat" id="chat">${chatWithDays(ms) || `<div class="card muted">${noAI()?'The assistant needs the hub server (bank connection) or a Claude key in Settings.':`Tell me what happened or what you need, and I’ll update the hub: “bought shoes for $50”, “we switched to Freedom Mobile at $45 a month”, “plan dinners for the week”. Every change shows here with an Undo.${two?` This chat is shared: ${esc(members().map(nm).join(' and '))} both see it live, so you can plan together from anywhere.`:''}`}</div>`}</div>
   <form class="ask" data-form="ask"><input id="askI" placeholder="${noAI()?'AI is off':'Ask or tell me something…'}" autocomplete="off" aria-label="Ask the assistant" ${noAI()?'disabled':''}>${noAI()?'':micBtn('askI')}<button class="btn sm" ${!noAI()&&!busy?'':'disabled'}>${busy?'…':'Send'}</button></form>`;
 }
@@ -390,20 +519,32 @@ function render(){
   const keep = document.activeElement?.id, val = keep ? $(keep)?.value : null;
   if (tab==='ask') seeChat();
   const unseen = tab!=='ask' && threadMsgs().some(m => +m.at > chatSeen && m.by!==me?.uid && m.status!=='thinking');
-  document.querySelectorAll('.tab').forEach(b => { b.classList.toggle('on', b.dataset.tab===tab); if (b.dataset.tab==='ask') b.classList.toggle('new', unseen); });
+  document.querySelectorAll('.tab').forEach(b => { b.classList.toggle('on', b.dataset.tab===(TAB_OF[tab]||tab)); if (b.dataset.tab==='ask') b.classList.toggle('new', unseen); });
   $('hName').textContent = S.home.name || 'Family Hub';
   $('hSub').textContent = members().length>1 ? members().map(nm).join(' & ') : 'Invite your partner in Settings';
-  v.innerHTML = ({ today:vToday, money:vMoney, pantry:vPantry, plan:vPlan, ask:vAsk }[tab] || vToday)();
+  v.innerHTML = ({ today:vToday, money:vMoney, pantry:() => backTo('more','More') + vPantry(), plan:vPlan, ask:vAsk, more:vMore }[tab] || vToday)();
   if (keep && $(keep)){ $(keep).value = val || ''; $(keep).focus(); }
   if (tab==='ask') $('chat')?.lastElementChild?.scrollIntoView({ block:'end' });
   scheduleReminders();
 }
 
+const backTo = (t, l) => `<button class="back" data-act="more" data-v="${t}">‹ ${esc(l)}</button>`;
+function vMore(){
+  const it = (act, v, icon, t, m) => `<button class="row" data-act="${act}"${v?` data-v="${v}"`:''}><span class="ico">${icon}</span><span class="main"><span class="t">${t}</span><span class="m">${m}</span></span><span class="amt muted">›</span></button>`;
+  const L = listItems().length, tn = weekMeals(false).find(m => m.date===today());
+  return `<h2 style="margin-top:4px">More</h2><div class="list">
+   ${it('more','pantry','🛒','Groceries & meals',`${L ? `${esc(plural(L, 'thing'))} on the list` : 'Shopping list'} · ${tn ? `tonight: ${esc(tn.name)}` : 'meal plan'} · prices`)}
+   ${it('gifts','','🎁','Gifts','Lists and budgets for birthdays and holidays')}
+   ${fam().due && !fam().born ? it('baby','','👶','Baby','Countdown, appointments, bag, contraction timer') : ''}
+   ${it('family','','👨‍👩‍👧','Family details','Kids, birthdays, school')}
+   ${it('binder','','🛡️','Family binder','Emergency contacts, documents, medical')}
+   ${it('settings','','⚙️','Settings','Names, assistant, notifications, invite')}</div>`;
+}
 // ---------- sheets ----------
 function openSheet(html){ $('sheet').innerHTML = html; $('sheet').scrollTop = 0; $('sheetBg').classList.add('on'); }
 function closeSheet(){ $('sheetBg')?.classList.remove('on'); }
 // Android Back (MainActivity calls this): close a sheet, then return to Today; false lets the app go to the background.
-window.fhBack = () => { if ($('sheetBg')?.classList.contains('on')){ closeSheet(); return true; } if (tab !== 'today'){ tab = 'today'; render(); scrollTo(0,0); return true; } return false; };
+window.fhBack = () => { if ($('sheetBg')?.classList.contains('on')){ closeSheet(); return true; } if (TAB_OF[tab]){ tab = TAB_OF[tab]; render(); scrollTo(0,0); return true; } if (tab !== 'today'){ tab = 'today'; render(); scrollTo(0,0); return true; } return false; };
 function openForm(coll,id,preset){
   const sp = SPEC[coll], rec = id ? S[coll].find(x => x.id===id) : { ...sp.def(), ...(preset||{}) }; if (!rec) return;
   openSheet(`<h3>${id?'Edit':'New'} ${sp.label.toLowerCase()}</h3><form data-form="rec" data-c="${coll}" data-id="${esc(id||'')}">${sp.f.map(([k,l,t,o]) => t==='check'
@@ -413,6 +554,43 @@ function openForm(coll,id,preset){
     : `<label class="f"><span>${esc(l)}</span><input name="${k}" type="${t}" ${t==='number'?'step="any" inputmode="decimal"':''} value="${esc(rec[k]??'')}"></label>`).join('')}
   ${coll==='txns' && rec.source==='bank' ? bankInfo(rec) : ''}
   <div class="acts" style="justify-content:space-between;margin-top:16px"><span>${id?'<button type="button" class="btn ghost" data-act="del" style="color:var(--warn)">Delete</button>':''}</span><span class="acts" style="margin:0"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn">Save</button></span></div></form>`);
+}
+
+// ---------- Money > Pay ----------
+let streamOpen = '';
+function vPay(){
+  const ss = streams(), pl = planNow(), main = ss.find(x => x.kind==='pay') || ss[0];
+  const sug = ownNameSuggestions(S.txns, members().map(id => (S.home.names||{})[id]), S.home).slice(0, 2);
+  const f = forecast({ start:0, bills:[], txns:S.txns, today:today(), pays:pays(), days:40 });
+  const hero = main ? `<div class="hero"><span class="muted">Next pay${main.who ? ` · ${esc(nm(main.who))}` : ''}</span><b>${esc(dayLabel(main.next))}</b><span>about <b>${esc(fmt0(main.typical))}</b> from ${esc(streamName(main))} · lands ${esc(REP_W[main.repeat])}, usually ${esc(main.weekday)}</span></div>` : '';
+  const week = pl ? `<button class="row card" data-act="plan"><span class="main"><span class="t">${pl.landed ? `This paycheque: ${esc(fmt(pl.amount))}` : `Next paycheque: about ${esc(fmt0(pl.amount))}`} <small class="muted">${esc(short(pl.paid))}</small></span><span class="m">${pl.left >= 0 ? `Bills before next payday ${esc(fmt0(pl.due))} · safe to spend <b style="color:var(--ink)">${esc(fmt0(pl.left))}</b> (${esc(fmt0(pl.perDay))}/day)` : `<span style="color:var(--warn)">Bills need ${esc(fmt0(-pl.left))} more than this cheque</span>`}</span></span><span class="amt">›</span></button>` : '';
+  const sugs = sug.map(x => `<div class="card soft"><b>Is “${esc(titleCase(x.payer.toLowerCase()))}” one of you?</b><p class="muted" style="margin:4px 0 8px">${esc(plural(x.n, 'e-transfer'))} in (${esc(fmt0(x.total))}) came from this name. If it's your own money moving from another bank, the hub stops counting it as income.</p><div class="acts" style="margin:0"><button class="btn sm" data-act="ownyes" data-v="${esc(x.payer)}">Yes, that's us</button><button class="btn sm ghost" data-act="ownno" data-v="${esc(x.payer)}">No</button></div></div>`).join('');
+  const rows = ss.map(x => { const open = streamOpen === x.key, ask = x.kind==='maybe-pay';
+    return `<div class="list"><button class="row" data-act="stream" data-v="${esc(x.key)}"><span class="main"><span class="t">${esc(streamName(x))}${x.who?` <small class="muted">· ${esc(nm(x.who))}</small>`:''}</span><span class="m">${esc(KIND_L[x.kind])} · ${esc(REP_W[x.repeat])}, usually ${esc(x.weekday)} · next ${esc(short(x.next))}${x.missed.length?` · <span style="color:var(--warn)">missed ${esc(x.missed.map(short).join(', '))}</span>`:''}</span></span><span class="amt">${esc(fmt0(x.typical))}</span></button>
+    ${ask && !open ? `<div class="row" style="min-height:0;padding-top:0"><span class="m" style="flex:1">Is this someone's pay?</span><button class="btn sm ghost" data-act="streamedit" data-v="${esc(x.key)}">Tell the hub</button></div>` : ''}
+    ${open ? `<div style="padding:4px 14px 12px">${x.recent.map(r => `<div class="cat"><div class="l"><span>${esc(dayLabel(r.date))}</span><span>${esc(fmt(r.amount))}</span></div></div>`).join('')}<div class="acts"><button class="btn sm ghost" data-act="streamedit" data-v="${esc(x.key)}">Name, whose, kind</button></div></div>` : ''}</div>`; }).join('');
+  return `${hero}${week}${sugs}
+  <h2>Money coming in <small>from your bank, last 6 months</small></h2>
+  ${rows || '<div class="card muted">No regular deposits found yet. Connect your bank (Money → Month) or import a statement.</div>'}
+  <h2>Paystubs</h2>${stubRow()}
+  ${payCard(f)}`;
+}
+function openStream(key){
+  const x = streams().find(s => s.key===key); if (!x) return; const set = (S.home.incomeNames||{})[key] || {};
+  openSheet(`<h3>${esc(streamName(x))}</h3><p class="muted" style="margin-top:0">${esc(plural(x.count, 'deposit'))}, shown by the bank as “${esc(x.payer)}”.</p>
+  <form data-form="stream" data-k="${esc(key)}">
+   <label class="f"><span>Name</span><input name="label" value="${esc(set.label || streamName(x))}"></label>
+   <label class="f"><span>Whose money</span><select name="who"><option value="">Not set</option>${members().map(id => `<option value="${esc(id)}" ${set.who===id?'selected':''}>${esc(nm(id))}</option>`).join('')}<option value="both" ${set.who==='both'?'selected':''}>Both of us</option></select></label>
+   <label class="f"><span>What it is</span><select name="kind">${[['pay','Pay from a job'],['benefit','Government benefit (EI, CCB, GST credit)'],['regular','Other regular money in']].map(([v,l]) => `<option value="${v}" ${(set.kind||x.kind)===v?'selected':''}>${l}</option>`).join('')}</select></label>
+   <div class="acts" style="justify-content:flex-end"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn">Save</button></div></form>`);
+}
+async function saveStream(f){
+  const key = f.dataset.k, x = streams().find(s => s.key===key), v = { label:f.elements.label.value.trim().slice(0, 60), who:f.elements.who.value, kind:f.elements.kind.value };
+  await saveHome({ incomeNames:{ ...(S.home.incomeNames||{}), [key]:v } }); closeSheet();
+  // file its deposits under the matching category (rows the family edited by hand stay as they are)
+  const cat = v.kind==='pay' ? 'Paycheque' : v.kind==='benefit' ? 'Government benefits' : null;
+  if (cat && x) S.txns.filter(t => t.kind==='income' && !t.edited && t.category!==cat && payerKey(payerOf(t).payer)===key).slice(0, 200).forEach(t => put('txns', t.id, { ...t, category:cat }));
+  toast('Saved');
 }
 // ---------- planning views ----------
 const bankAccts = () => S.banks.flatMap(b => b.balances||[]).filter(a => a.type==='depository' || /cash|chequing|checking|savings/i.test(a.subtype||''));
@@ -471,7 +649,6 @@ function vForecast(){
   ${(c.accts.length>1 || c.from==='manual') ? '<div class="card">' : ''}
   ${c.accts.length>1?`<p class="muted" style="margin:8px 0 4px">Counting:</p><div class="chips">${c.accts.map(a => `<button type="button" data-act="fcacct" data-v="${esc(a.name)}" ${a.goal?'disabled title="Savings for a goal"':''} style="${a.on?'border-color:var(--hi)':'opacity:.55'}">${a.on?'✓ ':''}${esc(a.name)} ${esc(fmt0(+(a.available ?? a.current)||0))}</button>`).join('')}</div>`:''}
   ${c.from==='manual'?`<form class="ask" data-form="cash" style="margin-top:8px"><input name="cash" inputmode="decimal" placeholder="Update balance" aria-label="Update balance"><button class="btn sm ghost">Update</button></form>`:''}${(c.accts.length>1 || c.from==='manual') ? '</div>' : ''}
-  ${payCard(f)}
   <h2>Next 30 days</h2><div class="list">${f.events.map(e => `<div class="row"><span class="main"><span class="t">${esc(e.label)}</span><span class="m">${esc(dayLabel(e.date))}${e.late?' · overdue, counted today':''}</span></span><span class="amt" style="${e.amount>0?'color:var(--ok)':''}">${e.amount>0?'+':''}${esc(fmt(e.amount))}</span></div>`).join('') || '<div class="empty">No bills or paycheques found for the next 30 days. Add bills in Money → Month.</div>'}</div>
   <p class="muted" style="margin:10px 4px">Paycheques come from your pay schedule above (amount from your usual deposit unless you set one); everyday spending is your average from the last 60 days. Bills come from your Bills list${f.incomes.length?'':', and no regular paycheque was found yet'}.</p>`;
 }
@@ -1148,8 +1325,9 @@ function todayIdeas(){
 let rulesT = null;
 function applyRules(){
   clearTimeout(rulesT); rulesT = setTimeout(() => {
-    const rs = S.home.rules || {}; if (!Object.keys(rs).length) return; let n = 0;
-    for (const t of S.txns){ if (t.source!=='bank' || t.edited || t.generic || n >= 200) continue; const rule = rs[payeeKey(t.note)]; if (rule && (rule.category!==t.category || (rule.note && rule.note!==t.note))){ put('txns', t.id, { ...t, category:rule.category, ...(rule.note ? { note:rule.note } : {}) }); n++; } }
+    const rs = S.home.rules || {}; let n = 0;
+    for (const t of S.txns){ if (t.kind==='income' && t.category==='Gifts & other income' && !t.edited && n < 200 && BENEFIT_RE.test(payerOf(t).payer)){ put('txns', t.id, { ...t, category:'Government benefits' }); n++; continue; }
+      if (t.source!=='bank' || t.edited || t.generic || n >= 200) continue; const rule = rs[payeeKey(t.note)]; if (rule && (rule.category!==t.category || (rule.note && rule.note!==t.note))){ put('txns', t.id, { ...t, category:rule.category, ...(rule.note ? { note:rule.note } : {}) }); n++; } }
   }, 1500);
 }
 
@@ -1219,6 +1397,19 @@ document.addEventListener('click', e => {
     pay:()=>pay(id), done:()=>doneTask(id), bought:()=>bought(id),
     qty:()=>{ const i = S.items.find(x => x.id===id); if (i) put('items', id, { ...i, qty:Math.max(0,(+i.qty||0)+(+t.dataset.d)) }); },
     seg:()=>{ pSeg = t.dataset.v; render(); }, reads:openReads,
+    stream:()=>{ streamOpen = streamOpen===t.dataset.v ? '' : t.dataset.v; render(); }, streamedit:()=>openStream(t.dataset.v),
+    ownyes:()=>{ saveHome({ ownNames:[...new Set([...(S.home.ownNames||[]), t.dataset.v])] }); toast('Got it: money from that name is your own transfer'); },
+    ownno:()=>{ saveHome({ notOwn:[...new Set([...(S.home.notOwn||[]), t.dataset.v])] }); },
+    calview:()=>{ calView = t.dataset.v; ls.set('fh-calview', calView === 'todo' ? 'list' : calView); render(); scrollTo(0,0); },
+    calrange:()=>{ calRange = +t.dataset.v; ls.set('fh-calrange', calRange); render(); },
+    calprev:()=>{ calMonth = ymAdd(calMonth, -1); render(); }, calnext:()=>{ calMonth = ymAdd(calMonth, 1); render(); },
+    calday:()=>{ calDay = t.dataset.d; if (!calDay.startsWith(calMonth)) calMonth = calDay.slice(0, 7); render(); },
+    calmoney:()=>{ calMoney = !calMoney; ls.set('fh-calmoney', calMoney); render(); },
+    pcal:()=>openPhoneCals(), pcalhint:()=>{ ls.set('fh-pcal-hint', true); render(); },
+    pcaloff:()=>{ ls.set('fh-pcal', { on:false, cals:{} }); phoneEv = []; ls.set('fh-pcal-ev', []); if ((S.calShare||[]).some(d => d.id===me.uid)) w('calShare', me.uid, null); closeSheet(); render(); toast('Phone calendars off'); },
+    pev:()=>openPhoneEvent(id),
+    pcalcopy:()=>{ const e = phoneAll().find(x => x.id===id); if (!e) return; closeSheet(); openForm('events', null, { title:e.title, date:e.date, time:e.time||'', notes:e.loc||'' }); },
+    more:()=>{ tab = t.dataset.v; render(); scrollTo(0,0); },
     planweek:()=>planWeek(weekSlots()), mealswap:()=>{ const [d, s] = [id.slice(0, 10), id.slice(11)]; planWeek([{ date:d, slot:s }], 'Swapping'); },
     meallock:()=>lockMeal(id), meal:()=>openMeal(id), mealdel:()=>{ closeSheet(); removeMeal(id); }, recipes:openRecipes, recipe:()=>openRecipe(id), rtype:()=>openRecipeForm(), rtypein:()=>openRecipeForm(rPending || {}), rsave:saveRecipeDoc,
     redit:()=>openRecipeForm({}, id), rdel:()=>{ if (confirm('Delete this recipe from our library?')){ del('recipes', id); openRecipes(); } },
@@ -1291,6 +1482,8 @@ document.addEventListener('submit', async e => {
       else { const est = balanceFromEnd(rec, today()); if (!est){ toast('Add the balance owing, or the payment and the last payment date'); f.elements.balance.focus(); return; }
         rec.balance = est; rec.asOf = today(); rec.estBal = true; toast(`Balance worked out from the end date: ${fmt(est)}`); } }
     put(c, id||newId(), { ...rec, ...(base?.source==='bank' ? { edited:true, generic:false } : {}), ...(c==='debts' && !id && debtBill ? { billName:debtBill } : {}) }); debtBill = null; closeSheet();
+  } else if (k==='stream'){ saveStream(f);
+  } else if (k==='pcal'){ savePhoneCals(f);
   } else if (k==='otafter'){
     const h = Math.round((parseFloat(f.elements.h.value)||0)*10)/10; if (h >= 20 && h <= 60){ await saveHome({ otAfter:h }); openStubs(); toast(`Overtime after ${h} hours saved`); }
   } else if (k==='kid'){
@@ -1394,7 +1587,7 @@ function ctx(){
 const lastOrder = () => [...S.orders].sort((a,b) => String(b.date).localeCompare(String(a.date)) || (+b.importedAt||0) - (+a.importedAt||0))[0];
 function snapshot(){
   const td = today(), ag = agenda(td, 8), m = month(ym0()), bud = S.home.budget || {}, day = Object.entries(ag);
-  const evs = day.flatMap(([d, xs]) => xs.filter(x => x.k==='event').map(x => `${d}${x.r.time?' '+x.r.time:''} ${x.r.title}${x.r.who&&x.r.who!=='both'?` (${nm(x.r.who)})`:''}`));
+  const evs = day.flatMap(([d, xs]) => xs.filter(x => x.k==='event' || x.k==='pcal').map(x => `${d}${x.r.time?' '+x.r.time:''} ${x.r.title}${x.k==='pcal'?` (${x.r.mine?nm(me.uid):nm(x.r.who)}'s phone calendar)`:x.r.who&&x.r.who!=='both'?` (${nm(x.r.who)})`:''}`));
   const bills = day.flatMap(([d, xs]) => xs.filter(x => x.k==='bill').map(x => `${d} ${x.r.name} ${fmt(x.r.amount)}${x.r.autopay?' autopay':''}`));
   const tasks = S.tasks.filter(t => !t.done).sort((a,b) => String(a.due||'9').localeCompare(String(b.due||'9'))).slice(0, 10)
     .map(t => `${t.title}${t.due?` (due ${t.due}${t.due<td?', overdue':''})`:''}${t.who&&t.who!=='both'?` [${nm(t.who)}]`:''}`);
@@ -1403,6 +1596,7 @@ function snapshot(){
   const mp = weekMeals(false).map(m => `${m.date === td ? 'tonight' : m.date}${m.slot==='lunch'?' lunch':''} ${m.name}`);
   const meals = [...mp, ...evs.filter(e => /\b(dinner|lunch|breakfast|meal)\b/i.test(e))], lo = lastOrder(), due = restockDue(S.products, td).slice(0, 8).map(x => pname(x.p));
   return [`Today is ${td} (${new Date().toLocaleDateString('en-CA',{weekday:'long'})}), ${new Date().toTimeString().slice(0,5)}. Household: ${members().map(id => `${nm(id)} (id ${id})`).join(', ') || 'one person'}.`,
+    payFacts(),
     `Events, next 7 days: ${evs.slice(0, 12).join('; ') || 'none'}.`,
     `Meal plan: ${meals.join('; ') || 'nothing planned'}.`,
     `Open to-dos (${S.tasks.filter(t => !t.done).length}): ${tasks.join('; ') || 'none'}.`,
@@ -1493,7 +1687,7 @@ function orderItems({ order = 'last' } = {}){
 }
 function spendingSummary({ from, to, category } = {}){
   const f = from || ym0()+'-01', t = to || today(), cat = category ? String(catWord(category)).toLowerCase() : '';
-  const tx = S.txns.filter(x => String(x.date) >= f && String(x.date) <= t && (!cat || String(x.category||'').toLowerCase().includes(cat)));
+  const tx = S.txns.filter(x => String(x.date) >= f && String(x.date) <= t && !ownMove(x) && (!cat || String(x.category||'').toLowerCase().includes(cat)));
   const out = tx.filter(x => x.kind!=='income'), by = {}; out.forEach(x => by[x.category||'Other'] = (by[x.category||'Other']||0) + (+x.amount||0));
   const r = v => Math.round(v*100)/100;
   return JSON.stringify({ from:f, to:t, transactions:tx.length, spent:r(out.reduce((a,x) => a+(+x.amount||0), 0)), income:r(tx.filter(x => x.kind==='income').reduce((a,x) => a+(+x.amount||0), 0)),
@@ -1610,7 +1804,7 @@ const TOOL_DEFS = [
   { name:'pay_bill', description:'Mark a bill as paid: logs the expense and moves the due date to the next cycle.', parameters:{ type:'object', properties:{ id:{ type:'string' } }, required:['id'] } },
   { name:'find_transactions', description:'Search all transactions (the data only shows recent ones). Returns up to 60 matches, newest first, with a total.', parameters:{ type:'object', properties:{ text:{ type:'string', description:'Words in the store or payer name' }, category:{ type:'string' }, from:{ type:'string', description:'YYYY-MM-DD' }, to:{ type:'string', description:'YYYY-MM-DD' }, min:{ type:'number' }, max:{ type:'number' }, kind:{ type:'string', enum:['expense','income'] }, unnamed_only:{ type:'boolean', description:'Only card purchases with no store name' } } } },
   { name:'set_category_for_payee', description:'Put every transaction from one store or payer in a category (and optionally rename it), and remember it for future bank transactions.', parameters:{ type:'object', properties:{ payee:{ type:'string', description:'Store or payer name as it appears' }, category:{ type:'string' }, name:{ type:'string', description:'Optional new display name' } }, required:['payee','category'] } },
-  { name:'money_view', description:'Get a calculated view: outlook (this month so far vs last month by the same day, and the estimated amount left over or short at month end: use for "how are we doing", "are we ok", budget questions), forecast (next 30 days of cash, lowest balance and the day it happens), debt (payoff plan), goals, leaks (savings ideas from spending), week (last 7 days), months (spending by category for recent months), payday (where this paycheque goes: bills due, set-asides, safe to spend), gifts (gift lists and budgets), tax (this year\'s tax folder: receipts by type, slips to collect, benefits to check), paystubs (recent paystubs, checks and overtime), freemoney (employer match, FHSA, RRSP, TFSA, RESP moves and rough refunds).', parameters:{ type:'object', properties:{ view:{ type:'string', enum:['outlook','forecast','debt','goals','leaks','week','months','payday','gifts','tax','paystubs','freemoney'] } }, required:['view'] } },
+  { name:'money_view', description:'Get a calculated view: outlook (this month so far vs last month by the same day, and the estimated amount left over or short at month end: use for "how are we doing", "are we ok", budget questions), forecast (next 30 days of cash, lowest balance and the day it happens), debt (payoff plan), goals, leaks (savings ideas from spending), week (last 7 days), months (spending by category for recent months), income (every source of money coming in from the bank: who pays, how often, usual day, typical/last/next amount, missed deposits; use for any pay question), payday (where this paycheque goes: bills due, set-asides, safe to spend), gifts (gift lists and budgets), tax (this year\'s tax folder: receipts by type, slips to collect, benefits to check), paystubs (recent paystubs, checks and overtime), freemoney (employer match, FHSA, RRSP, TFSA, RESP moves and rough refunds).', parameters:{ type:'object', properties:{ view:{ type:'string', enum:['outlook','forecast','debt','goals','leaks','week','months','income','payday','gifts','tax','paystubs','freemoney'] } }, required:['view'] } },
   { name:'update_settings', description:'Change household settings: pay schedule (pays: list of {name, repeat weekly|biweekly|monthly, amount, next}), monthly budget per category (budget: {category: amount}), or the cash cushion (buffer).', parameters:{ type:'object', properties:{ pays:{ type:'array', items:{ type:'object' } }, budget:{ type:'object' }, buffer:{ type:'number' } } } },
   { name:'remember', description:'Save a lasting fact about the family for future conversations (one short sentence).', parameters:{ type:'object', properties:{ note:{ type:'string' } }, required:['note'] } },
   { name:'forget', description:'Remove a saved fact by its number in the memory list.', parameters:{ type:'object', properties:{ number:{ type:'integer' } }, required:['number'] } },
@@ -1623,7 +1817,8 @@ const chatOn = () => !!ai || hubOn();
 let aiLeft = null, aiLastBy = ''; // aiLastBy: which free provider answered the last step
 const recLabel = (c, r) => !r ? c : c==='txns' ? `${r.note || r.category || 'Transaction'} ${fmt(r.amount)}${r.category ? ` (${r.category})` : ''}` : c==='bills' ? `${r.name} ${fmt(r.amount)} ${r.repeat||''}`.trim()
   : c==='events' ? `${r.title}${r.date ? ', '+short(r.date) : ''}` : c==='tasks' ? `To-do: ${r.title}` : c==='items' ? `${r.name}${r.onList ? ' (on the list)' : ''}` : c==='debts' ? `Debt: ${r.name}` : c==='goals' ? `Goal: ${r.name}` : c;
-const txnBrief = ({id,date,amount,kind,category,note,generic,account}) => ({ id, date, amount, kind, category, note, ...(generic ? { unnamed:true } : {}), ...(account ? { account } : {}) });
+const txnBrief = t => { const { id, date, amount, kind, category, note, generic, account, pending } = t, g = generic ? guesses()[id] : null;
+  return { id, date, amount, kind, category, note, ...(generic ? { unnamed:true } : {}), ...(g ? { probably:g.note } : {}), ...(ownMove(t) ? { ownTransfer:true } : {}), ...(pending ? { pending:true } : {}), ...(account ? { account } : {}) }; };
 function moneyView(v){
   const td = today();
   if (v==='forecast'){ const c = cashNow(); if (!c) return { note:'No bank balance or cash amount yet.' }; const f = forecast({ start:c.amount, bills:S.bills, txns:S.txns, today:td, pays:pays(), caps:debtCaps(), extra:giftExtras() }); return { cashNow:c.amount, lowest:f.low, runsShortOn:f.short, in30days:f.end, dailyEverydaySpend:f.daily, paycheques:f.incomeTotal, bills:f.billsTotal, events:f.events.slice(0,40) }; }
@@ -1633,6 +1828,7 @@ function moneyView(v){
   if (v==='leaks') return leaks({ txns:S.txns, bills:S.bills, today:td });
   if (v==='week') return weekSummary({ txns:S.txns, today:td });
   if (v==='months'){ const out = {}; for (let i = 0; i < 4; i++){ const d = new Date(); d.setDate(1); d.setMonth(d.getMonth()-i); const k = `${d.getFullYear()}-${pad(d.getMonth()+1)}`, m = month(k); out[k] = { income:Math.round(m.inc), spent:Math.round(m.out), byCategory:Object.fromEntries(Object.entries(m.by).map(([a,b]) => [a, Math.round(b)])) }; } return out; }
+  if (v==='income'){ const pl = planNow(); return { sources:streams().map(s => ({ name:streamName(s), whose:s.who ? nm(s.who) : 'not set', kind:KIND_L[s.kind], repeat:s.repeat, usualDay:s.weekday, typical:s.typical, low:s.low, high:s.high, last:s.last, nextExpected:s.next, missed:s.missed, recent:s.recent.slice(0, 6) })), thisPaycheque:pl ? { amount:pl.amount, date:pl.paid, landed:pl.landed, nextPayday:pl.next, safeToSpendUntilNextPayday:pl.left } : null, ownNamesTreatedAsTransfers:S.home.ownNames||[] }; }
   if (v==='payday'){ const pl = planNow(); return pl ? { paycheque:pl.amount, date:pl.paid, landed:pl.landed, nextPayday:pl.next, safeToSpend:pl.left, perDay:pl.perDay, items:pl.items.map(i => ({ what:i.label, setAside:i.amount, of:i.total, due:i.due, kind:i.kind })) } : { note:'No pay schedule or paycheque found yet.' }; }
   if (v==='gifts') return { occasions:giftOccs().map(o => { const g = giftSum(o); return { occasion:o, date:g.due, budget:g.budget, bought:g.bought, stillToBuy:g.todo, gifts:g.gs.map(x => ({ id:x.id, person:x.person, idea:x.idea, price:x.price, bought:!!x.bought })) }; }) };
   if (v==='tax'){ const y = taxYear(), t = taxData(y); return { year:y, totals:t.totals, rentPaid:t.rent, possibleNotYetFiled:t.guess.length, slipsToCollect:taxSlips(y, t).filter(x => !x.done).map(x => x.label) }; }
@@ -1972,6 +2168,8 @@ Words: fruit/vegetables = Produce (canned fruit like peach slices is fruit, file
 Orders: order_items (order "last") lists every line. For fruit/vegetable counts use its \"Fruit lines\" and \"Vegetable lines\" exactly. Weighed items (bananas, potatoes) count: give weight, paid and $/kg. Say quantities as given ("2 x Sour cream"), no pack/box words.
 Prices: price_check (what we paid, flyer deals; name the flyer item). Price changes: price_changes.
 Money: "how are we doing/are we ok/budget": money_view outlook; its verdict is the month-end estimate (lead with it: "at this pace you'd be about $X short by month end"); the forecast's lowest balance is a different number. Totals: spending_summary. Single transactions: find_transactions. General guidance only, not financial advice.
+Pay: "when do I get paid", "how much was my cheque", "was it short", "who pays us": money_view income (from the bank) and paystubs (hours, overtime, deductions). A short cheque is usually fewer hours: check paystubs before calling it a mistake.
+Reading the bank: "Card purchase" (unnamed:true) = a card purchase the bank sent without a store name; the names arrive when a statement is imported. Never call those "Other" spending: say "card purchases without a store name" and use "probably" when the tool gives it. "X - Direct deposit" = money paid in by X (an employer = pay; CANADA or a government = benefits like EI, CCB or GST credit). "X - INTERAC e-Transfer" = money sent to or received from person X; ownTransfer:true = our own money moving between accounts, not income or spending. pending:true = not final.
 Changes (add, change, delete, mark done, pay): call the tool; the app shows Confirm/Cancel and nothing happens until someone taps Confirm. Say in one short line what will happen after Confirm; never say it is done. Ask one short question if unclear (which bill? amount?). You can't move money or contact companies.
 Dates YYYY-MM-DD, times HH:MM; "who" = a member id from the snapshot or "both". Existing pantry item: update it, don't duplicate. Meals: tonight's dinner is in the snapshot; meal_plan = the week with ingredients and costs; meals they agree on: plan_meal per day with a stored recipe name (Confirm; never invent recipes), missing ingredients: add_to_list. "Where should we shop": where_to_shop.
 Record fields (add_record/update_record): txns kind(expense|income) amount category note date; bills name type(bill|subscription|planned) amount due repeat(monthly|biweekly|weekly|yearly|none) category autopay; items name qty unit low location(Fridge|Freezer|Pantry|Household|Other) onList; events title date time who notes; tasks title who due repeat done; debts name balance apr payment repeat next; goals name target saved per by; gifts person idea price bought occasion when.
@@ -1992,7 +2190,7 @@ const CHAT_DESC = {
   add_record:'Create a record (Confirm). data uses the fields listed in the rules.', update_record:'Change fields of a record by id (Confirm).',
   delete_record:'Delete a record by id, only if asked (Confirm).', pay_bill:'Mark a bill paid and move its due date (Confirm).',
   find_transactions:'Search transactions; up to 60 matches with a total.', set_category_for_payee:'File all transactions of a payee under a category and remember it (Confirm).',
-  money_view:'Calculated view: outlook (month-end estimate), forecast (30-day cash), debt, goals, leaks, week, months, payday, gifts, tax, paystubs, freemoney.',
+  money_view:'Calculated view: outlook (month-end estimate), forecast (30-day cash), income (who pays us, how often, usual day, typical/last/next amount, missed), payday (this paycheque: bills before next payday, safe to spend), debt, goals, leaks, week, months, gifts, tax, paystubs, freemoney.',
   update_settings:'Change pay schedule, monthly budget or cash cushion (Confirm).', remember:'Save a lasting family fact.', forget:'Remove a saved fact by number.',
   read_web_page:'Read a public web page (full https address).',
 };
@@ -2823,7 +3021,7 @@ async function classify(groups){
     output_config: { effort:'medium', format:{ type:'json_schema', schema:CLASSIFY_SCHEMA } },
     betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
     messages: [{ role:'user', content:`These are the distinct payees from a household's Wealthsimple bank statements (Ontario, Canada; CAD). Return one item per key.
-- category: spending categories ${CATS.join(', ')}; money-in categories ${INC_CATS.join(', ')}. Employer direct deposits are Paycheque; insurance or benefit payouts are Refunds or Gifts & other income as fits; refunds are Refunds; interest is Interest; promos or giveaways are Gifts & other income.
+- category: spending categories ${CATS.join(', ')}; money-in categories ${INC_CATS.join(', ')}. Employer direct deposits are Paycheque; Government of Canada or Ontario deposits (EI, Canada Child Benefit, GST/HST credit, Trillium) are Government benefits; insurance payouts are Refunds or Gifts & other income as fits; refunds are Refunds; interest is Interest; promos or giveaways are Gifts & other income.
 - Loan, line-of-credit, rent-advance, payday-loan and credit card payments are category Debt & loans (not transfers).
 - transfer: true only for moving money between the person's own accounts (transfers to or from their other Wealthsimple accounts, TFSA, savings, and e-Transfers to or from their own accounts at other banks such as Tangerine or TD, or to their own name). Rent, people, and bill payments are not transfers.
 - recurring: "bill" for regular obligations (rent, loans, insurance, phone, utilities, credit cards), "subscription" for streaming, apps, games, cloud storage, memberships; otherwise "none". Base it on the description and how many months it appears in. repeat is its usual cycle.
@@ -3090,7 +3288,7 @@ function openHub(id){
       LocalNotifications.schedule({ notifications:[{ id:900000 + Math.floor(Math.random()*90000), title:m.role==='user' ? `${nm(m.by)} in Ask AI` : 'Your assistant replied', body:String(m.text).slice(0,180) }] }).catch(() => {});
     chatFirst = false; render();
   }, () => {}));
-  checkClaude();
+  checkClaude(); loadPhoneCal(true);
   if (ls.get('fh-notif', true)) askNotif();
   setupPush();
   // Webhooks keep the hub current; this is a light backup pull when the app is opened.

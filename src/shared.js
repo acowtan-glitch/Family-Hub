@@ -1,6 +1,6 @@
 // Shared by the app and the bank-sync server, so both sort transactions the same way.
 export const CATS = ['Groceries','Housing','Utilities','Transport','Dining','Kids','Health','Entertainment','Shopping','Subscriptions','Insurance','Debt & loans','Savings','Income','Other'];
-export const INC_CATS = ['Paycheque','Side income','Gifts & other income','Refunds','Interest'];
+export const INC_CATS = ['Paycheque','Government benefits','Side income','Gifts & other income','Refunds','Interest'];
 export const ALL_CATS = [...CATS, ...INC_CATS];
 export const pad = n => String(n).padStart(2,'0');
 export const ymd = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
@@ -45,7 +45,7 @@ export function ruleClassify(groups){
     let category = 'Other', recurring = 'none', transfer = WS_TRANSFER.test(t);
     if (g.kind === 'income'){
       category = t==='INT' ? 'Interest' : (t==='SPEND_REFUND' || t==='CASHBACK' || /refund|reimburse/.test(s)) ? 'Refunds'
-        : t==='AFT_IN' && !/health|insurance|assure|canada|cra|gst|ccb|benefit/.test(s) ? 'Paycheque' : 'Gifts & other income';
+        : t==='AFT_IN' && !/health|insurance|assure|canada|cra|gst|ccb|benefit/.test(s) ? 'Paycheque' : /canada|cra|gst|ccb|benefit|ontario trillium/.test(s) && !/health|insurance|assure/.test(s) ? 'Government benefits' : 'Gifts & other income';
       if (t==='E_TRFIN' && /tangerine|td bank|rbc|scotia|cibc|bmo/.test(s)) transfer = true;
     } else {
       ({ category, recurring } = ruleCategory(s));

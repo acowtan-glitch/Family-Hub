@@ -40,4 +40,6 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- read-only: shows the phone's own calendars in the Calendar tab (asked only when turned on) -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
 </manifest>

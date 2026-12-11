@@ -4,6 +4,7 @@ import * as AI from './ai.js';
 import * as Push from './push.js';
 import { importRecipe, mealdb, RecipeFail } from './recipes.js';
 import { paydayPlan, debtNow } from '../../src/plan.js';
+import { BENEFIT_RE } from '../../src/money.js';
 import { ALL_CATS, ruleCategory, canonName, titleCase, payeeKey, PAY_RE, nextDue, dayDiff, ymd } from '../../src/shared.js';
 
 const J = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' } });
@@ -150,6 +151,7 @@ function toTxn(t, accounts){
   // Plaid's guess is unreliable when it only saw a generic label, so leave those as Other for you (or a statement import) to fix.
   if ((!category || category === 'Other') && !generic) category = plaidCategory(t, kind);
   if (kind === 'income' && PAY_RE.test(low)) category = 'Paycheque';
+  else if (kind === 'income' && BENEFIT_RE.test(String(t.original_description || t.name || '').replace(/\s*-\s*direct deposit$/i, ''))) category = 'Government benefits';
   if (!category) category = kind === 'income' ? 'Gifts & other income' : 'Other';
   if (!ALL_CATS.includes(category)) category = kind === 'income' ? 'Gifts & other income' : 'Other';
   return { date:t.authorized_date || t.date, amount:Math.round(Math.abs(t.amount)*100)/100, kind, category,
