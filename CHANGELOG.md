@@ -2,6 +2,10 @@
 
 Newest first. 2-4 lines per task: what changed, where, how it was verified. Archived decisions at the bottom.
 
+## 2026-12-11: handoff protocol fix
+- `CLAUDE.md` Session end: never say "safe to /clear" while a question is open; record it in `HANDOFF.md` §4 under
+  "Awaiting the user's decision:" and end with "Waiting on your answer before /clear."
+
 ## 2026-12-11: session handoff system
 - `HANDOFF.md` rewritten into the fixed template (250-line limit); detail moved to `docs/FEATURES.md`, `docs/DEV.md`.
 - New `CHANGELOG.md`; `CLAUDE.md` gains mandatory session start/end blocks; `AGENTS.md` points at the new sections.

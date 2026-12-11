@@ -53,7 +53,7 @@ Private device/test details: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md` (outside
 
 ## 4. Current state
 - Current goal: session handoff system (this file in the template, `CHANGELOG.md`, protocol in `CLAUDE.md`).
-- Last task completed: handoff setup. Rewrote `HANDOFF.md` into the template; moved the old detailed sections to
+- Last task completed: handoff setup, plus the "don't say safe to /clear while a question is open" rule in `CLAUDE.md`. Rewrote `HANDOFF.md` into the template; moved the old detailed sections to
   `docs/FEATURES.md` and `docs/DEV.md`; created `CHANGELOG.md` (recent work + archived decisions); added the
   session start/end block to `CLAUDE.md`; pointed `AGENTS.md` at the new section numbers. Docs only, no code change.
   Before that: ai/people merged to main and released as v155 (verified on the phone: every screen clicked without
@@ -61,11 +61,14 @@ Private device/test details: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md` (outside
 - Last prompt from the user (summarized): set up a session handoff system (HANDOFF.md template with a 250-line limit,
   CHANGELOG.md, mandatory session start/end blocks in CLAUDE.md), fill it from the repo, mark unknowns, show the result,
   then follow the protocol for the rest of the project.
+- Awaiting the user's decision: merge branch `ai/tests` (unit tests + handoff docs) into main? Asked 2026-12-11.
+  Nothing else is blocked on it; if yes: `git checkout main && git pull --rebase origin main && git merge --no-ff
+  ai/tests`, push, watch the run, then clear this line.
 - Uncommitted / in-progress work: none after this commit. Branch `ai/tests` (unit tests from another session, CI run
   156 passed, + this handoff setup) is pushed but NOT merged to main.
 
 ## 5. Next steps
-1. Ask the user whether to merge `ai/tests` (unit tests + handoff docs) into main.
+1. Act on the merge decision in §4 (Awaiting the user's decision).
 2. After the user turns on bank alerts (Money > Month > Turn on -> Notification access), check that a real
    Wealthsimple alert shows under Pending and settles when the bank record arrives (Worker `/sync`).
 3. Check Invite on the second phone (shared chat appears there and updates live).
