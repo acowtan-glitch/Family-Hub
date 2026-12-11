@@ -193,12 +193,20 @@ async function syncItem(env, item){
     existing = (await runQuery(env, `households/${hid}`, { from:[{ collectionId:'txns' }], where:{ fieldFilter:{ field:{ fieldPath:'date' }, op:'GREATER_THAN_OR_EQUAL', value:{ stringValue:ymd(new Date(new Date(since).getTime() - 4*864e5)) } } } }))
   }
   const mine = new Map(existing.filter(x => x.source === 'bank').map(x => [x.id, x]));
-  existing = existing.filter(x => x.source !== 'bank');
+  // Pending copies caught from the phone's bank alerts: the bank's record replaces them (it's the settled one).
+  const alerts = existing.filter(x => x.source === 'notif');
+  existing = existing.filter(x => x.source !== 'bank' && x.source !== 'notif');
   const used = new Set(), bills = fresh.length ? await runQuery(env, `households/${hid}`, { from:[{ collectionId:'bills' }] }) : [], billWrites = new Map();
   let count = 0; const news = [];
   for (const t of fresh){
     const x = toTxn(t, accounts);
     if (t.pending_transaction_id) writes.push(delW(env, tpath(t.pending_transaction_id)));
+    const al = alerts.find(a => !used.has(a.id) && a.kind === x.kind && Math.abs((+a.amount||0) - x.amount) < 0.015 && dayDiff(a.date, x.date) >= -1 && dayDiff(a.date, x.date) <= 7);
+    if (al){ used.add(al.id); writes.push(delW(env, `households/${hid}/txns/${al.id}`));
+      x.alertId = al.id;
+      if (al.merchant && (!x.note || /^(pos|visa|debit|purchase|point of sale|interac|card|payment|bill payment|pre-?authori[sz]ed)\b/i.test(x.note))) x.note = al.merchant; }
+    // the settled record keeps the alert link its pending version had (so a bill the alert marked paid isn't moved twice)
+    const alId = al?.id || (t.pending_transaction_id && mine.get(`bank_${t.pending_transaction_id}`)?.alertId) || ''; if (alId) x.alertId = alId;
     const m = existing.find(e => !used.has(e.id) && e.kind === x.kind && Math.abs((+e.amount||0) - x.amount) < 0.01 && Math.abs(dayDiff(e.date, x.date)) <= 3);
     if (m){ used.add(m.id); writes.push(delW(env, tpath(t.transaction_id))); continue; }
     const prev = mine.get(`bank_${t.transaction_id}`);
@@ -207,7 +215,8 @@ async function syncItem(env, item){
     // A posted payment that matches a bill moves the bill to its next due date.
     if (x.kind === 'expense' && !x.pending){
       const b = bills.find(b => !b.paidOn && Math.abs((+b.amount||0) - x.amount) <= Math.max(1, x.amount*0.03) && Math.abs(dayDiff(x.date, b.due)) <= 12 && (payeeKey(b.name) === payeeKey(x.note) || String(b.name).toLowerCase().split(/\s+/).some(w => w.length > 2 && x.note.toLowerCase().includes(w))));
-      if (b && !billWrites.has(b.id) && (!b.lastPaid || b.lastPaid < x.date)){
+      // a bill the phone already marked paid from this same alert isn't moved a second time
+      if (b && !billWrites.has(b.id) && !(alId && b.alertPaid === alId) && (!b.lastPaid || b.lastPaid < x.date)){
         const upd = b.repeat && b.repeat !== 'none' ? { due:nextDue(b.due, b.repeat), lastPaid:x.date } : { paidOn:x.date };
         billWrites.set(b.id, mergeW(env, `households/${hid}/bills/${b.id}`, { ...upd, updated:Date.now() }));
       }

@@ -306,7 +306,12 @@ function takeAlert(a){
   const t = parseAlert(a); if (!t) return;
   const id = 'na' + Number(a.at).toString(36) + Math.round(t.amount*100).toString(36);
   if (S.txns.some(x => x.id === id) || ls.get('fh-notif-done', []).includes(id)) return;
-  put('txns', id, t); toast(`${t.kind==='income' ? 'Money in' : 'Spent'} ${fmt(t.amount)}${t.merchant ? ' · ' + t.merchant : ''} (pending)`);
+  if (S.txns.some(x => x.source === 'bank' && x.kind === t.kind && Math.abs((+x.amount||0) - t.amount) < 0.015 && x.date >= addDays(t.date, -1) && x.date <= addDays(t.date, 7))) return; // the bank already has it
+  // a payment that matches a bill (amount, name, near its due date) marks the bill paid now, like the bank would later
+  const b = t.kind === 'expense' && S.bills.find(b => !b.paidOn && !b.paused && b.alertPaid !== id && Math.abs((+b.amount||0) - t.amount) <= Math.max(1, t.amount*0.03) && Math.abs(dayDiff(t.date, b.due)) <= 12
+    && (payeeKey(b.name) === payeeKey(t.note) || String(b.name).toLowerCase().split(/\s+/).some(w => w.length > 2 && t.note.toLowerCase().includes(w)) || String(t.note).toLowerCase().split(/\s+/).some(w => w.length > 2 && b.name.toLowerCase().includes(w))));
+  if (b){ t.bill = b.name; const nb = { ...b, alertPaid:id, lastPaid:t.date }; if (b.repeat && b.repeat !== 'none') nb.due = nextDue(b.due, b.repeat); else nb.paidOn = t.date; delete nb.skip; put('bills', b.id, nb); }
+  put('txns', id, t); toast(`${t.kind==='income' ? 'Money in' : 'Spent'} ${fmt(t.amount)}${t.merchant ? ' · ' + t.merchant : ''} (pending)${b ? ' · ' + b.name + ' marked paid' : ''}`);
 }
 // "Purchase of $12.34 at TIM HORTONS #123 on card ending 1234" -> 12.34, Tim Hortons
 function parseAlert(a){
@@ -336,7 +341,8 @@ function matchAlerts(){
       const b = S.txns.find(t => t.source === 'bank' && !used.has(t.id) && t.kind === n.kind && Math.abs((+t.amount||0) - (+n.amount||0)) < 0.015 && t.date >= addDays(n.date, -1) && t.date <= addDays(n.date, 7));
       if (!b) continue;
       used.add(b.id); done.push(n.id);
-      if (n.merchant && (b.generic || !b.note || /^(pos|visa|debit|purchase|point of sale|interac|card)\b/i.test(b.note))) put('txns', b.id, { ...b, note:n.merchant, generic:false, ...(b.category === 'Other' && n.category !== 'Other' ? { category:n.category } : {}) });
+      const vague = n.merchant && (b.generic || !b.note || /^(pos|visa|debit|purchase|point of sale|interac|card|payment|bill payment)\b/i.test(b.note));
+      put('txns', b.id, { ...b, alertId:n.id, ...(vague ? { note:n.merchant, generic:false } : {}), ...(vague && b.category === 'Other' && n.category !== 'Other' ? { category:n.category } : {}) });
       w('txns', n.id, null); S.txns = S.txns.filter(t => t.id !== n.id);
     }
     ls.set('fh-notif-used', [...used].slice(-400)); ls.set('fh-notif-done', done.slice(-400)); render();
@@ -556,7 +562,7 @@ function vPending(){
     : `<p class="muted" style="margin:0 4px 8px;font-size:13px">Reading alerts from ${esc(onApps.join(', ') || 'your bank apps (none seen yet)')} <button class="link" data-act="notifapps">Choose apps</button></p>`;
   if (!xs.length) return setup ? `<h2>Pending</h2>${setup}` : '';
   return `<h2>Pending <small>${esc(plural(xs.length, 'transaction'))} · waiting for the bank</small></h2>${setup}
-  <div class="list">${xs.map(t => row(`<span class="main"><span class="t">${esc(t.note || t.category)}</span><span class="m">${esc(short(t.date))} · ${t.source === 'notif' ? `from ${esc(t.alertApp || 'bank')} alert${dayDiff(t.date, today()) > 7 ? ' · not matched yet: delete it if it was cancelled' : ''}` : 'pending at the bank'}</span></span><span class="amt" style="${t.kind==='income'?'color:var(--ok)':''}">${t.kind==='income'?'+':'−'}${fmt(t.amount)}</span>`, `data-act="edit" data-c="txns" data-id="${esc(t.id)}"`)).join('')}</div>`;
+  <div class="list">${xs.map(t => row(`<span class="main"><span class="t">${esc(t.note || t.category)}</span><span class="m">${esc(short(t.date))} · ${t.source === 'notif' ? `from ${esc(t.alertApp || 'bank')} alert${t.bill ? ` · ${esc(t.bill)} marked paid` : ''}${dayDiff(t.date, today()) > 7 ? ' · not matched yet: delete it if it was cancelled' : ''}` : 'pending at the bank'}</span></span><span class="amt" style="${t.kind==='income'?'color:var(--ok)':''}">${t.kind==='income'?'+':'−'}${fmt(t.amount)}</span>`, `data-act="edit" data-c="txns" data-id="${esc(t.id)}"`)).join('')}</div>`;
 }
 function vMoney(){
   if (mSeg === 'leaks') mSeg = 'goals';
