@@ -9,6 +9,7 @@ import { parseIngredient, toIng, ingsOf, scaleRecipe, proteinOf, styleOf, isDinn
 import { allocate, leftover, storeMatch, priceContext as mealPriceCtx, priceIng, mealCost, weekBudget, plate, needsOf, compareStores, cleanMeals, sameFood, foodKey, amountText, daysLeft, NOT_FOOD, DEFAULT_STORES, MEAL_SCHEMA } from './meals.js';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { incomeStreams, ownNameSuggestions, unnamedGuesses, isOwnMove, payerOf, payerKey, BENEFIT_RE } from './money.js';
+import { readExif, groupPhotos } from './photos.js';
 import { occurs, fromPhone, phoneDays, monthGrid, ymAdd, weekStart, REPEATS } from './cal.js';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { PushNotifications } from '@capacitor/push-notifications';
@@ -36,8 +37,8 @@ const newId = () => Date.now().toString(36)+Math.random().toString(36).slice(2,7
 const ls = { get(k,d){ try{ const v = localStorage.getItem(k); return v===null?d:JSON.parse(v); }catch(e){ return d; } }, set(k,v){ try{ localStorage.setItem(k,JSON.stringify(v)); }catch(e){} } };
 
 // ---------- state ----------
-const S = { bills:[], txns:[], items:[], events:[], tasks:[], statements:[], banks:[], debts:[], goals:[], gifts:[], paystubs:[], binder:[], orders:[], products:[], recipes:[], meals:[], calShare:[], home:{} };
-const COLLS = ['bills','txns','items','events','tasks','statements','banks','debts','goals','gifts','paystubs','binder','orders','products','recipes','meals','calShare'];
+const S = { bills:[], txns:[], items:[], events:[], tasks:[], statements:[], banks:[], debts:[], goals:[], gifts:[], paystubs:[], binder:[], orders:[], products:[], recipes:[], meals:[], calShare:[], photos:[], albums:[], home:{} };
+const COLLS = ['bills','txns','items','events','tasks','statements','banks','debts','goals','gifts','paystubs','binder','orders','products','recipes','meals','calShare','photos','albums'];
 let fb = null, auth = null, fs = null, me = null, hid = null, unsubs = [], aiKey = '', ai = null;
 let tab = 'today', pSeg = 'list', mSeg = 'month', todayMore = false, ideasOpen = false, txAll = false, debtBill = null, payEdit = null, mOff = 0, busy = false, undoFn = null, brief = (ls.get('fh-brief',{})[today()] || '');
 const claiming = new Set(); // chat proposals this phone is confirming right now
@@ -119,6 +120,30 @@ function flushReads(force){
   setDoc(doc(fs,'households',hid,'meta',`reads-${readLog.day}`), { [me.uid]:{ total:readsTotal(readLog), by:readLog.by, at:Date.now() } }, { merge:true }).catch(() => {});
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden'){ localStorage.setItem('fh-lastseen', Date.now()); flushReads(); } });
+// Settings > Usage: just how much of today's free allowance is used and left (AI and the database), like the Claude app.
+// The per-provider and per-collection detail is only for testing (AI debug on).
+async function openUsage(){
+  openSheet('<h3>Usage</h3><p class="muted">Loading…</p>');
+  const mine = readLog.day === pacDay() ? readLog : { by:{} };
+  const [u, phones, server] = await Promise.all([hubOn() ? bankCall('/ai-usage').catch(() => null) : null,
+    getDoc(doc(fs,'households',hid,'meta',`reads-${pacDay()}`)).then(d => (countReads('settings', 1), d.exists() ? d.data() : {})).catch(() => ({})),
+    hubOn() ? bankCall('/fs-usage').catch(() => null) : null]);
+  if (u) aiUse = u;
+  const ps = (u?.providers || []).filter(p => p.configured), now = Date.now();
+  const frac = p => p.until && p.until > now && /limit/i.test(p.why || 'limit') ? 1 : p.daily ? (p.neurons||0) / p.daily
+    : p.pool==='openrouter' ? ps.filter(x => x.pool==='openrouter').reduce((a, x) => a + x.calls, 0) / (p.rpd || 50) : Math.max(p.calls / (p.rpd || 1000), p.tokens / (p.tpd || 200000));
+  const aiPct = ps.length ? Math.min(100, Math.round(100 * ps.reduce((a, p) => a + Math.min(1, frac(p)), 0) / ps.length)) : null;
+  const reads = readsTotal(mine) + Object.entries(phones).filter(([k]) => k !== me.uid).reduce((a, [, v]) => a + (+v.total || 0), 0) + (server ? readsTotal({ by:server.reads }) : 0);
+  const dbPct = Math.min(100, Math.round(reads / 500));
+  const reset = new Date(u?.resetUtc || 0), resetT = u?.resetUtc ? reset.toLocaleTimeString('en-CA', { hour:'numeric', minute:'2-digit' }) : '7:00 p.m.';
+  const bar = (title, pct, note) => `<div class="card"><div style="display:flex;justify-content:space-between;align-items:baseline"><b>${title}</b><span class="muted">${pct == null ? 'not available' : `${pct}% used · ${100 - pct}% left`}</span></div>
+    <div class="bar" style="height:10px;margin-top:10px"><i class="${pct >= 85 ? 'over' : ''}" style="width:${pct || 0}%"></i></div><p class="muted" style="margin:8px 0 0">${note}</p></div>`;
+  openSheet(`<h3>Usage <small>today</small></h3>
+   ${bar('Assistant', aiPct, `Free daily allowance across the AI services the hub uses. Resets at ${esc(resetT)}.${aiPct >= 100 ? ' The assistant is resting until then.' : ''}`)}
+   ${bar('Sync and storage', dbPct, 'The shared database both phones use. Resets at 3:00 a.m.')}
+   ${aiDbgOn ? '<div class="acts"><button class="btn sm ghost" data-act="aiuse">AI detail</button><button class="btn sm ghost" data-act="reads">Database detail</button></div>' : ''}
+   <div class="acts" style="justify-content:flex-end"><button class="btn ghost" data-act="close">Close</button></div>`);
+}
 async function openReads(){
   flushReads(true);
   const mine = readLog.day === pacDay() ? readLog : { by:{} };
@@ -239,7 +264,7 @@ function agenda(from, days, opt = {}){
     if (opt.money && b.repeat && b.repeat!=='none' && b.due) for (let d = nextDue(b.due, b.repeat), n = 0; d <= last && n < 60; d = nextDue(d, b.repeat), n++){
       if ((end && d > end) || left <= 0.005) break; const a = take(); if (out[d]) out[d].push({k:'bill',r:b,time:'',proj:true,amt:a}); } }
   if (opt.money) for (const p of payDates(from, last)) if (out[p.date]){ out[p.date].unshift({k:'pay',r:p,time:''}); out[p.date] = out[p.date].filter(x => !(x.k==='pcal' && /^\s*pay ?(day|cheque|check)?\s*$/i.test(x.r.title))); }
-  for (const t of S.tasks) if (!t.done && t.due){ const d = t.due<from ? from : t.due; if (out[d] && d<=last) out[d].push({k:'task',r:t,time:'',late:t.due<from}); }
+  for (const t of S.tasks) if (!t.done && t.due && !(t.due < from && from > today())){ const d = t.due<from ? from : t.due; if (out[d] && d<=last) out[d].push({k:'task',r:t,time:'',late:t.due<from}); }
   const rank = x => x.k==='pay' ? 0 : !x.time ? 1 : 2;
   for (const d of keys) out[d].sort((a,b) => rank(a)-rank(b) || (a.time||'00').localeCompare(b.time||'00'));
   return out;
@@ -311,7 +336,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) load
 
 // ---------- shell ----------
 const TABS = [['today','Today','<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>'],['plan','Calendar','<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/>'],['money','Money','<rect x="2" y="6" width="20" height="13" rx="3"/><path d="M2 10h20M6 15h4"/>'],['ask','Ask AI','<path d="M12 3l2.2 5.3L20 9l-4.4 3.8L17 19l-5-3.2L7 19l1.4-6.2L4 9l5.8-.7z"/>'],['more','More','<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>']];
-const TAB_OF = { pantry:'more' }; // screens reached from More keep More lit
+const TAB_OF = { pantry:'more', memories:'more' }; // screens reached from More keep More lit
 function mountShell(){
   document.body.classList.remove('noapp');
   $('app').innerHTML = `<header><div class="hrow"><div><h1 id="hName">Family Hub</h1><div class="sub" id="hSub"></div></div><div class="acts" style="margin:0;flex-wrap:nowrap"><div class="sync"><i class="dot" id="dot"></i><span id="syncT">Syncing</span></div><button class="hbtn" data-act="settings" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button></div></div></header>
@@ -319,11 +344,13 @@ function mountShell(){
   <div class="sheet-bg" id="sheetBg"><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div></div>
   <div class="toast" id="toast"><span id="toastT"></span><button id="toastU" hidden>Undo</button></div>
   <input type="file" id="receipt" accept="image/*" hidden><input type="file" id="orderFile" hidden><input type="file" id="stubFile" accept="image/*" hidden><input type="file" id="loanFile" accept="image/*,application/pdf,.pdf" hidden>
+  <input type="file" id="camIn" accept="image/*" capture="environment" hidden><input type="file" id="phIn" accept="image/*" multiple hidden>
   <input type="file" id="stmtFile" accept="application/pdf,.pdf,text/csv,.csv,text/plain" multiple hidden>`;
   $('sheetBg').addEventListener('click', e => { if (e.target.id==='sheetBg') closeSheet(); });
   $('toastU').onclick = () => { if (undoFn){ undoFn(); undoFn = null; } $('toast').classList.remove('on'); };
   $('receipt').addEventListener('change', onReceipt); $('orderFile').addEventListener('change', onOrderFile); $('stubFile').addEventListener('change', onStub); $('loanFile').addEventListener('change', onLoanFile);
   $('stmtFile').addEventListener('change', onStatement);
+  for (const k of ['camIn','phIn']) $(k).addEventListener('change', e => { const fl = [...e.target.files]; e.target.value = ''; addPhotos(fl); });
 }
 function sync(state){ const d = $('dot'), t = $('syncT'); if(!d) return; d.className = 'dot'+(state==='live'?' live':state==='off'?' off':''); t.textContent = state==='live'?'Live':state==='off'?'Offline':'Syncing'; }
 window.addEventListener('online', () => sync('live')); window.addEventListener('offline', () => sync('off'));
@@ -517,7 +544,7 @@ function chatRow(c){
   const ps = claiming.has(c.id) && c.pendingState==='waiting' ? 'running' : c.pendingState, pend = c.pending?.length ? `<div class="chg">${c.pending.map(p => `<div>${ps==='confirmed'?'✓':ps==='cancelled'?'✗':'•'} ${esc(p.label)}</div>`).join('')}${ps==='waiting' ? `<div class="acts" style="margin-top:6px"><button class="btn sm" data-act="cok" data-id="${esc(c.id)}">Confirm</button><button class="btn sm ghost" data-act="cno" data-id="${esc(c.id)}">Cancel</button></div>` : `<div class="muted">${ps==='confirmed'?'Confirmed':ps==='running'?'Working…':'Cancelled'}${c.pendingErr?` · ${esc(c.pendingErr)}`:''}</div>`}</div>` : '';
   const by = c.aiBy && ls.get('fh-aiwho', false) && c.status!=='thinking' ? `<div class="muted" style="font-size:11px;margin-top:4px">answered by ${esc(c.aiBy)}</div>` : '';
   const ts = +c.at ? `<div class="ts">${esc(new Date(+c.at).toLocaleTimeString('en-CA', { hour:'numeric', minute:'2-digit' }))}</div>` : '';
-  return `<div class="msg ${c.role==='user'?(mine?'u':'u p'):'a'}">${who}${esc(text)}${pend}${chg}${by}${ts}</div>`;
+  return `<div class="msg ${c.role==='user'?(mine?'u':'u p'):'a'}">${who}${esc(text)}${c.kind==='photoAsk' ? photoAskBox(c) : ''}${pend}${chg}${by}${ts}</div>`;
 }
 function vAsk(){
   const ms = threadMsgs(), two = members().length>1;
@@ -534,9 +561,10 @@ function render(){
   document.querySelectorAll('.tab').forEach(b => { b.classList.toggle('on', b.dataset.tab===(TAB_OF[tab]||tab)); if (b.dataset.tab==='ask') b.classList.toggle('new', unseen); });
   $('hName').textContent = S.home.name || 'Family Hub';
   $('hSub').textContent = members().length>1 ? members().map(nm).join(' & ') : 'Invite your partner in Settings';
-  v.innerHTML = ({ today:vToday, money:vMoney, pantry:() => backTo('more','More') + vPantry(), plan:vPlan, ask:vAsk, more:vMore }[tab] || vToday)();
+  v.innerHTML = ({ today:vToday, money:vMoney, pantry:() => backTo('more','More') + vPantry(), memories:vMemories, plan:vPlan, ask:vAsk, more:vMore }[tab] || vToday)();
   if (keep && $(keep)){ $(keep).value = val || ''; $(keep).focus(); }
   if (tab==='ask') $('chat')?.lastElementChild?.scrollIntoView({ block:'end' });
+  hydratePhotos(v);
   scheduleReminders();
 }
 
@@ -545,6 +573,7 @@ function vMore(){
   const it = (act, v, icon, t, m) => `<button class="row" data-act="${act}"${v?` data-v="${v}"`:''}><span class="ico">${icon}</span><span class="main"><span class="t">${t}</span><span class="m">${m}</span></span><span class="amt muted">›</span></button>`;
   const L = listItems().length, tn = weekMeals(false).find(m => m.date===today());
   return `<h2 style="margin-top:4px">More</h2><div class="list">
+   ${it('more','memories','📸','Memories',`${S.photos.length ? esc(plural(S.photos.length, 'photo')) : 'Photos'}${S.albums.length ? ` · ${esc(plural(S.albums.length, 'album'))}` : ''} · tap an album to play it`)}
    ${it('more','pantry','🛒','Groceries & meals',`${L ? `${esc(plural(L, 'thing'))} on the list` : 'Shopping list'} · ${tn ? `tonight: ${esc(tn.name)}` : 'meal plan'} · prices`)}
    ${it('gifts','','🎁','Gifts','Lists and budgets for birthdays and holidays')}
    ${fam().due && !fam().born ? it('baby','','👶','Baby','Countdown, appointments, bag, contraction timer') : ''}
@@ -552,11 +581,157 @@ function vMore(){
    ${it('binder','','🛡️','Family binder','Emergency contacts, documents, medical')}
    ${it('settings','','⚙️','Settings','Names, assistant, notifications, invite')}</div>`;
 }
+// ---------- Memories ----------
+// Photos are resized on the phone (2048 px + a 480 px thumbnail) and kept in the household's private R2 folder through
+// the hub server (members only). Firestore keeps the details: photos/{id} and albums/{id}.
+const phCache = new Map();
+const photosSorted = () => S.photos.slice().sort((a,b) => String(b.takenAt).localeCompare(String(a.takenAt)));
+function photoBlob(id, t){
+  const key = id + (t ? '_t' : ''); if (phCache.has(key)) return phCache.get(key);
+  const p = (async () => {
+    let cache = null; try { cache = await caches.open('fh-photos'); const hit = await cache.match('/p/' + key); if (hit) return URL.createObjectURL(await hit.blob()); } catch {}
+    const token = await auth.currentUser.getIdToken();
+    const r = await fetch(BANK_URL + '/photo-get', { method:'POST', headers:{ 'content-type':'application/json', authorization:`Bearer ${token}` }, body:JSON.stringify({ hid, id, t:t ? 1 : 0 }) });
+    if (!r.ok) throw new Error('photo ' + r.status);
+    const b = await r.blob(); try { await cache?.put('/p/' + key, new Response(b, { headers:{ 'content-type':'image/jpeg' } })); } catch {}
+    return URL.createObjectURL(b);
+  })();
+  phCache.set(key, p); p.catch(() => phCache.delete(key)); return p;
+}
+function hydratePhotos(root = document){ root.querySelectorAll('img[data-ph]:not([src])').forEach(img => photoBlob(img.dataset.ph, img.dataset.t === '1').then(u => { img.src = u; }).catch(() => img.classList.add('broken'))); }
+const blobB64 = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = no; r.readAsDataURL(blob); });
+async function shrinkPhoto(bmp, max, q){
+  const k = Math.min(1, max / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas'); c.width = Math.round(bmp.width*k); c.height = Math.round(bmp.height*k);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); const b = await new Promise(r => c.toBlob(r, 'image/jpeg', q)); return { b64:await blobB64(b), w:c.width, h:c.height };
+}
+let phBusy = '';
+async function addPhotos(list){
+  const files = [...(list||[])].filter(f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|heic)$/i.test(f.name)); if (!files.length) return;
+  if (!hubOn()){ toast('Photos need the hub server'); return; }
+  let ok = 0, bad = 0;
+  for (const [i, f] of files.entries()){
+    phBusy = `Adding photo ${i+1} of ${files.length}…`; if (tab==='memories') render();
+    try {
+      const ex = /jpe?g/i.test(f.type) || /\.jpe?g$/i.test(f.name) ? readExif(await f.arrayBuffer()) : {};
+      const bmp = await createImageBitmap(f, { imageOrientation:'from-image' });
+      const full = await shrinkPhoto(bmp, 2048, 0.82), thumb = await shrinkPhoto(bmp, 480, 0.72); bmp.close?.();
+      const id = newId(); await bankCall('/photo-put', { id, full:full.b64, thumb:thumb.b64 });
+      const lm = f.lastModified ? new Date(f.lastModified) : new Date(), takenAt = ex.date || `${ymd(lm)}T${pad(lm.getHours())}:${pad(lm.getMinutes())}`;
+      put('photos', id, { takenAt, date:takenAt.slice(0, 10), w:full.w, h:full.h, ...(ex.lat != null ? { lat:ex.lat, lon:ex.lon } : {}), place:'', album:'', status:'new', dateFrom:ex.date ? 'photo' : 'file', added:Date.now() });
+      ok++;
+    } catch (e){ bad++; console.log('[photo] failed', e?.status || '', e?.message || e); if (e?.status === 503){ phBusy = ''; toast(e.message); render(); return; } }
+  }
+  phBusy = ''; toast(`${plural(ok, 'photo')} added${bad ? ` · ${bad} couldn’t be read` : ''}`); render();
+  await placePhotos(); suggestAlbums();
+}
+// Place names from GPS, one lookup per spot (only rounded coordinates leave the phone, through the hub server).
+async function placePhotos(){
+  const need = S.photos.filter(p => p.lat != null && !p.place && p.by === me.uid).slice(0, 80), seen = {};
+  for (const p of need){
+    const k = `${(+p.lat).toFixed(3)},${(+p.lon).toFixed(3)}`;
+    if (!(k in seen)){ try { seen[k] = (await bankCall('/geo', { lat:p.lat, lon:p.lon })).place || ''; } catch { seen[k] = ''; } await new Promise(r => setTimeout(r, 1100)); }
+    const cur = S.photos.find(x => x.id === p.id); if (seen[k] && cur) put('photos', p.id, { ...cur, place:seen[k] });
+  }
+}
+function albumTitle(g){
+  const d = g[0].date, day = pd(d).toLocaleDateString('en-CA', { month:'short', day:'numeric' });
+  const ev = (agenda(d, 1)[d] || []).find(x => (x.k==='event' || x.k==='pcal') && !/^\s*pay/i.test(x.r.title) && !/holiday|statute/i.test(x.r.calName||''));
+  const place = (g.find(p => p.place)?.place || '').split(',')[0];
+  return ev ? `${ev.r.title} · ${day}` : place ? `${place} · ${day}` : `${pd(d).toLocaleDateString('en-CA', { weekday:'long' })}, ${day}`;
+}
+// New photos taken close together become a question from the assistant in Ask AI: an album, or just the gallery?
+function suggestAlbums(){
+  const fresh = S.photos.filter(p => p.status==='new' && p.by===me.uid); if (!fresh.length) return;
+  let asked = 0;
+  for (const g of groupPhotos(fresh)){
+    if (g.length < 2){ for (const p of g) put('photos', p.id, { ...p, status:'sorted' }); continue; }
+    const title = albumTitle(g), place = g.find(p => p.place)?.place || '', id = newId();
+    const text = `${plural(g.length, 'new photo')} from ${dayLabel(g[0].date)}${place ? ` at ${place}` : ''}. Make an album “${title}”, or keep them in the gallery?`;
+    w('chat', id, { role:'assistant', text, at:Date.now(), by:me.uid, thread:thread(), kind:'photoAsk', photos:g.map(p => p.id), title });
+    for (const p of g) put('photos', p.id, { ...p, status:'asked', ask:id }); asked++;
+  }
+  if (asked) toast('The assistant has a question about your new photos (Ask AI)');
+}
+function answerPhotoAsk(mid, album){
+  const m = chatMsgs.find(x => x.id===mid); if (!m || m.answer) return;
+  const ids = m.photos || [], ps = S.photos.filter(p => ids.includes(p.id)).sort((a,b) => String(a.takenAt).localeCompare(String(b.takenAt)));
+  let aid = '';
+  if (album && ps.length){ aid = newId(); put('albums', aid, { title:m.title, cover:ps[0].id, from:ps[0].date, to:ps.at(-1).date, place:ps.find(p => p.place)?.place || '', created:Date.now() }); }
+  for (const p of ps) put('photos', p.id, { ...p, status:'sorted', album:aid });
+  const { id:_, ...rest } = m; m.answer = album ? 'album' : 'gallery'; w('chat', mid, { ...rest, answer:m.answer, album:aid });
+  toast(album ? `Album “${m.title}” made` : 'Kept in the gallery'); render();
+}
+const photoAskBox = m => `<div class="phstrip">${(m.photos||[]).slice(0, 4).map(id => `<img data-ph="${esc(id)}" data-t="1" alt="">`).join('')}</div>${m.answer ? `<div class="muted">✓ ${m.answer==='album' ? 'Album made' : 'Kept in the gallery'}</div>` : `<div class="acts" style="margin:6px 0 0"><button class="btn sm" data-act="phalb" data-id="${esc(m.id)}">Make album</button><button class="btn sm ghost" data-act="phgal" data-id="${esc(m.id)}">Gallery</button></div>`}`;
+let phShow = 120;
+function vMemories(){
+  const ps = photosSorted(), albums = S.albums.slice().sort((a,b) => String(b.to||b.from||'').localeCompare(String(a.to||a.from||'')));
+  const asks = chatMsgs.filter(m => m.kind==='photoAsk' && !m.answer);
+  const byMonth = {}; for (const p of ps.slice(0, phShow)) (byMonth[String(p.date).slice(0, 7)] ||= []).push(p);
+  return backTo('more','More') + `<h2 style="margin-top:0">Memories <small>${esc(plural(ps.length, 'photo'))}</small></h2>
+   <div class="acts"><button class="btn sm" data-act="phcam">📷 Take a photo</button><button class="btn sm ghost" data-act="phadd">🖼️ Add from phone</button>${albums.length ? '<button class="btn sm ghost" data-act="phplay" data-id="">▶ Play all</button>' : ''}</div>
+   ${phBusy ? `<div class="card soft">${esc(phBusy)}</div>` : ''}
+   ${asks.map(m => `<div class="card soft"><b>${esc(m.text)}</b>${photoAskBox(m)}</div>`).join('')}
+   ${albums.length ? `<h2>Albums <small>tap to play</small></h2><div class="albums">${albums.map(a => `<div class="album"><button data-act="phplay" data-id="${esc(a.id)}" aria-label="Play ${esc(a.title)}"><img data-ph="${esc(a.cover)}" data-t="1" alt=""><span class="play">▶</span></button><button class="meta" data-act="phalbum" data-id="${esc(a.id)}"><span class="t">${esc(a.title)}</span><span class="m">${S.photos.filter(p => p.album===a.id).length} · ${esc(a.from ? short(a.from) : '')}</span></button></div>`).join('')}</div>` : ''}
+   ${ps.length ? Object.entries(byMonth).map(([k, xs]) => `<div class="day">${esc(pd(k+'-01').toLocaleDateString('en-CA', { month:'long', year:'numeric' }))}</div><div class="pgrid">${xs.map(p => `<button class="ph" data-act="phview" data-id="${esc(p.id)}"><img data-ph="${esc(p.id)}" data-t="1" alt="Photo ${esc(short(p.date))}"></button>`).join('')}</div>`).join('') + (ps.length > phShow ? '<div class="acts"><button class="btn sm ghost" data-act="phmore">Show more</button></div>' : '')
+     : '<div class="card muted">Add photos from your camera or gallery. The hub reads when (and where) each was taken, groups them, and asks whether they should become an album. Tap an album to play it like a movie.</div>'}`;
+}
+function openPhoto(id){
+  const p = S.photos.find(x => x.id===id); if (!p) return;
+  openSheet(`<img data-ph="${esc(id)}" class="phfull" alt="">
+   <p style="margin:10px 0 2px"><b>${esc(dayLabel(p.date))}</b>${p.takenAt?.length > 10 ? ` · ${esc(t12(p.takenAt.slice(11, 16)))}` : ''}${p.dateFrom==='file' ? ' <span class="muted">(date from the file)</span>' : ''}</p>${p.place ? `<p class="muted" style="margin:0 0 8px">📍 ${esc(p.place)}</p>` : ''}
+   <form data-form="phmeta" data-id="${esc(id)}"><label class="f"><span>Album</span><select name="album"><option value="">Gallery only</option>${S.albums.map(a => `<option value="${esc(a.id)}" ${p.album===a.id?'selected':''}>${esc(a.title)}</option>`).join('')}</select></label>
+   <label class="f"><span>Date</span><input name="date" type="date" value="${esc(p.date||'')}"></label><label class="f"><span>Place</span><input name="place" value="${esc(p.place||'')}"></label>
+   <div class="acts" style="justify-content:space-between"><button type="button" class="btn ghost" data-act="phdel" data-id="${esc(id)}" style="color:var(--warn)">Delete</button><span class="acts" style="margin:0"><button type="button" class="btn ghost" data-act="close">Close</button><button class="btn">Save</button></span></div></form>`);
+  hydratePhotos($('sheet'));
+}
+function openAlbum(id){
+  const a = S.albums.find(x => x.id===id); if (!a) return; const ps = S.photos.filter(p => p.album===id).sort((x,y) => String(x.takenAt).localeCompare(String(y.takenAt)));
+  openSheet(`<h3>${esc(a.title)}</h3><p class="muted" style="margin-top:0">${esc(plural(ps.length, 'photo'))}${a.place ? ` · ${esc(a.place)}` : ''}</p>
+   <div class="pgrid">${ps.map(p => `<button class="ph" data-act="phview" data-id="${esc(p.id)}"><img data-ph="${esc(p.id)}" data-t="1" alt=""></button>`).join('')}</div>
+   <form data-form="albmeta" data-id="${esc(id)}" style="margin-top:12px"><label class="f"><span>Album name</span><input name="title" value="${esc(a.title)}"></label>
+   <div class="acts" style="justify-content:space-between"><button type="button" class="btn ghost" data-act="albdel" data-id="${esc(id)}" style="color:var(--warn)">Delete album</button><span class="acts" style="margin:0"><button type="button" class="btn ghost" data-act="phplay" data-id="${esc(id)}">▶ Play</button><button class="btn">Save</button></span></div></form>`);
+  hydratePhotos($('sheet'));
+}
+// Cinematic playback: a title card, then each photo for ~5 s with a slow pan and zoom, crossfades, and the date/place
+// shown whenever they change. Tap the middle to pause, the sides to go back or forward.
+let cine = null;
+function playAlbum(aid){
+  const a = S.albums.find(x => x.id===aid), ps = S.photos.filter(p => aid ? p.album===aid : true).sort((x,y) => String(x.takenAt).localeCompare(String(y.takenAt)));
+  if (!ps.length){ toast('No photos in this album yet'); return; } closeSheet(); closeCine();
+  const el = document.createElement('div'); el.id = 'cine';
+  const span = ps[0].date === ps.at(-1).date ? dayLabel(ps[0].date) : `${short(ps[0].date)} – ${short(ps.at(-1).date)}`;
+  el.innerHTML = `<div class="cl"><i class="bg"></i><i class="fg"></i></div><div class="cl"><i class="bg"></i><i class="fg"></i></div><div class="ccap"></div>
+   <div class="ctitle"><b>${esc(a?.title || 'Our memories')}</b><span>${esc(span)}${a?.place ? ' · ' + esc(a.place.split(',')[0]) : ''}</span></div><button class="cx" aria-label="Close">✕</button><div class="cbar"><i></i></div>`;
+  document.body.appendChild(el); requestAnimationFrame(() => el.classList.add('in'));
+  cine = { ps, i:-1, el, paused:false, t:null, layer:0, last:'' };
+  el.addEventListener('click', e => { if (!cine) return; if (e.target.closest('.cx')) return closeCine(); const x = e.clientX / innerWidth;
+    if (x < 0.3) cineGo(-1); else if (x > 0.7) cineGo(1); else { cine.paused = !cine.paused; el.classList.toggle('paused', cine.paused); clearTimeout(cine.t); if (!cine.paused) cine.t = setTimeout(() => cineGo(1), 1200); } });
+  photoBlob(ps[0].id).catch(() => {});
+  cine.t = setTimeout(() => { el.querySelector('.ctitle')?.classList.add('out'); cineGo(1); }, 2800);
+}
+async function cineGo(step){
+  const c = cine; if (!c) return; clearTimeout(c.t);
+  if (c.i + step >= c.ps.length){ c.el.querySelector('.ctitle').classList.remove('out'); c.el.querySelector('.ctitle b').textContent = 'The end'; c.t = setTimeout(closeCine, 3500); return; }
+  c.i = Math.max(0, c.i + step); const p = c.ps[c.i];
+  const url = await photoBlob(p.id).catch(() => null); if (c !== cine) return;
+  if (url){
+    c.layer ^= 1; const L = c.el.querySelectorAll('.cl'), cur = L[c.layer], old = L[c.layer ^ 1];
+    cur.querySelector('.bg').style.backgroundImage = cur.querySelector('.fg').style.backgroundImage = `url("${url}")`;
+    const fg = cur.querySelector('.fg'); fg.style.setProperty('--ox', `${30 + Math.random()*40}%`); fg.style.setProperty('--oy', `${30 + Math.random()*40}%`);
+    fg.classList.remove('kb', 'kb2'); void fg.offsetWidth; fg.classList.add(c.i % 2 ? 'kb2' : 'kb'); cur.classList.add('on'); old.classList.remove('on');
+  }
+  const cap = `${dayLabel(p.date)}${p.place ? ' · ' + p.place.split(',')[0] : ''}`, capEl = c.el.querySelector('.ccap');
+  if (cap !== c.last){ c.last = cap; capEl.textContent = cap; capEl.classList.remove('show'); void capEl.offsetWidth; capEl.classList.add('show'); }
+  c.el.querySelector('.cbar i').style.width = `${(c.i + 1) / c.ps.length * 100}%`;
+  if (c.ps[c.i + 1]) photoBlob(c.ps[c.i + 1].id).catch(() => {});
+  if (!c.paused) c.t = setTimeout(() => cineGo(1), 5200);
+}
+function closeCine(){ if (!cine) return; clearTimeout(cine.t); const el = cine.el; cine = null; el.classList.remove('in'); setTimeout(() => el.remove(), 400); }
 // ---------- sheets ----------
 function openSheet(html){ $('sheet').innerHTML = html; $('sheet').scrollTop = 0; $('sheetBg').classList.add('on'); }
 function closeSheet(){ $('sheetBg')?.classList.remove('on'); }
 // Android Back (MainActivity calls this): close a sheet, then return to Today; false lets the app go to the background.
-window.fhBack = () => { if ($('sheetBg')?.classList.contains('on')){ closeSheet(); return true; } if (TAB_OF[tab]){ tab = TAB_OF[tab]; render(); scrollTo(0,0); return true; } if (tab !== 'today'){ tab = 'today'; render(); scrollTo(0,0); return true; } return false; };
+window.fhBack = () => { if (cine){ closeCine(); return true; } if ($('sheetBg')?.classList.contains('on')){ closeSheet(); return true; } if (TAB_OF[tab]){ tab = TAB_OF[tab]; render(); scrollTo(0,0); return true; } if (tab !== 'today'){ tab = 'today'; render(); scrollTo(0,0); return true; } return false; };
 function openForm(coll,id,preset){
   const sp = SPEC[coll], rec = id ? S[coll].find(x => x.id===id) : { ...sp.def(), ...(preset||{}) }; if (!rec) return;
   openSheet(`<h3>${id?'Edit':'New'} ${sp.label.toLowerCase()}</h3><form data-form="rec" data-c="${coll}" data-id="${esc(id||'')}">${sp.f.map(([k,l,t,o]) => t==='check'
@@ -1368,11 +1543,11 @@ function openSettings(){
    <label class="f"><span>Your name</span><input name="myname" value="${esc((S.home.names||{})[me.uid]||'')}"></label>
    <div class="acts" style="margin:4px 0 10px"><button type="button" class="btn sm ghost" data-act="family">👨‍👩‍👧 Family details</button><button type="button" class="btn sm ghost" data-act="mealprefs">🍽️ Meal planning</button></div>
    <h3 style="margin-top:6px">Assistant</h3>
-   <p class="muted" style="margin:0 0 8px">${ai ? 'Using your Claude key.' : hubOn() ? 'Family Hub AI is on: a chain of free AI services (Groq, Cloudflare, OpenRouter), strongest first. When one runs out for the day the next one answers; none of them train on your questions.' : 'Connect your bank to turn on the free Family Hub AI.'}</p>
+   <p class="muted" style="margin:0 0 8px">${ai ? 'Using your Claude key.' : hubOn() ? 'The assistant is on and free. None of the AI services it uses train on your questions. See Usage for how much is left today.' : 'Connect your bank to turn on the free Family Hub AI.'}</p>
    ${(S.home.memory||[]).length ? `<p style="margin:8px 0 4px"><b>What it remembers</b></p><div class="list">${(S.home.memory||[]).map((m,i) => `<div class="row"><span class="main"><span class="t" style="font-weight:500">${esc(m)}</span></span><button type="button" class="btn sm ghost" data-act="memx" data-i="${i}">Forget</button></div>`).join('')}</div>` : ''}
    ${hubOn() ? '<div class="acts"><button type="button" class="btn sm ghost" data-act="rerun">Run the money review now</button></div>' : ''}
    ${hubOn() && S.home.review?.date ? `<p class="muted" style="margin:0 0 8px;font-size:12px">Last money review: ${esc(S.home.review.date)}${S.home.review.by ? ` · answered by ${esc(S.home.review.by)}` : ''}${S.home.review.tried?.length ? ` · skipped ${esc(S.home.review.tried.map(x => String(x).split(':')[0]).join(', '))}` : ''}${S.home.review.aiError ? ` · AI error: ${esc(S.home.review.aiError)}` : ''}</p>` : ''}
-   ${hubOn() && !ai ? `<div class="acts"><button type="button" class="btn sm ghost" data-act="aiuse">Free AI usage</button><button type="button" class="btn sm ghost" data-act="reads">Database use</button><button type="button" class="btn sm ghost" data-act="aiwho">Show which AI answered: ${ls.get('fh-aiwho', false)?'on':'off'}</button></div>` : ''}
+   <div class="acts"><button type="button" class="btn sm ghost" data-act="usage">Usage</button>${aiDbgOn ? '<button type="button" class="btn sm ghost" data-act="aiwho">Show which AI answered: '+(ls.get('fh-aiwho', false)?'on':'off')+'</button>' : ''}</div>
    <div class="acts"><button type="button" class="btn sm ghost" data-act="aidbg">AI debug: ${aiDbgOn?'on':'off'}</button>${aiDbgOn?'<button type="button" class="btn sm ghost" data-act="aidbgview">Open AI debug</button>':''}</div>
    <p class="muted" style="margin:0 0 8px;font-size:12px">AI debug keeps the last 10 assistant exchanges (prompt, tool calls, replies, timing) in memory on this phone only.</p>
    <label class="f"><span>Optional: Claude key (platform.claude.com, paid) — used instead of the free AI, and for receipt scanning</span><input name="aikey" type="password" autocomplete="off" placeholder="${aiKey?'Saved. Paste a new key to replace it':'sk-ant-…'}"></label>
@@ -1469,7 +1644,11 @@ document.addEventListener('click', e => {
     pushtest:async ()=>{ toast('Sending…'); try { const r = await bankCall('/push-test'); toast(r.sent ? 'Sent. It should appear in a few seconds.' : r.results?.[0]?.error ? 'Google refused it: ' + String(r.results[0].error).replace(/\s+/g,' ').slice(0, 120) : 'This phone isn’t registered for notifications yet.'); } catch (e){ toast(e.message); } },
     copy:()=>copy(hid), copyapk:()=>copy(APK_URL),
     aidbg:()=>{ aiDbgOn = !aiDbgOn; ls.set('fh-aidebug', aiDbgOn); if (!aiDbgOn) aiTrace.length = 0; openSettings(); },
-    aiuse:()=>openAiUsage(), aiwho:()=>{ ls.set('fh-aiwho', !ls.get('fh-aiwho', false)); openSettings(); },
+    usage:()=>openUsage(),
+    phcam:()=>$('camIn').click(), phadd:()=>$('phIn').click(), phview:()=>openPhoto(id), phalbum:()=>openAlbum(id), phplay:()=>playAlbum(id||''),
+    phalb:()=>answerPhotoAsk(id, true), phgal:()=>answerPhotoAsk(id, false), phmore:()=>{ phShow += 240; render(); },
+    phdel:()=>{ if (t.dataset.sure){ closeSheet(); bankCall('/photo-del', { id }).catch(() => {}); w('photos', id, null); S.photos = S.photos.filter(p => p.id!==id); render(); toast('Photo deleted'); } else { t.dataset.sure = '1'; t.textContent = 'Tap again to delete'; } },
+    albdel:()=>{ if (t.dataset.sure){ closeSheet(); S.photos.filter(p => p.album===id).forEach(p => put('photos', p.id, { ...p, album:'' })); w('albums', id, null); S.albums = S.albums.filter(a => a.id!==id); render(); toast('Album deleted (photos stay in the gallery)'); } else { t.dataset.sure = '1'; t.textContent = 'Tap again: delete album'; } }, aiuse:()=>openAiUsage(), aiwho:()=>{ ls.set('fh-aiwho', !ls.get('fh-aiwho', false)); openSettings(); },
     aiforce:()=>{ const ids = ['', ...aiUse.providers.map(p => p.id)], f = ls.get('fh-aiforce', ''); ls.set('fh-aiforce', ids[(ids.indexOf(f)+1) % ids.length]); openAiUsage(true); },
     aifail:()=>{ const x = ls.get('fh-aifail', []), v = t.dataset.v; ls.set('fh-aifail', x.includes(v) ? x.filter(y => y!==v) : [...x, v]); openAiUsage(true); },
     aidbgview:()=>openAiDebug(), aidbgone:()=>openAiDebug(t.dataset.v), aidbgclear:()=>{ aiTrace.length = 0; openAiDebug(); },
@@ -1494,6 +1673,8 @@ document.addEventListener('submit', async e => {
       else { const est = balanceFromEnd(rec, today()); if (!est){ toast('Add the balance owing, or the payment and the last payment date'); f.elements.balance.focus(); return; }
         rec.balance = est; rec.asOf = today(); rec.estBal = true; toast(`Balance worked out from the end date: ${fmt(est)}`); } }
     put(c, id||newId(), { ...rec, ...(base?.source==='bank' ? { edited:true, generic:false } : {}), ...(c==='debts' && !id && debtBill ? { billName:debtBill } : {}) }); debtBill = null; closeSheet();
+  } else if (k==='phmeta'){ const p = S.photos.find(x => x.id===f.dataset.id); if (p){ const date = f.elements.date.value || p.date; put('photos', p.id, { ...p, album:f.elements.album.value, place:f.elements.place.value.trim().slice(0, 80), date, takenAt:date + String(p.takenAt||'').slice(10) }); } closeSheet(); toast('Saved');
+  } else if (k==='albmeta'){ const a = S.albums.find(x => x.id===f.dataset.id); if (a) put('albums', a.id, { ...a, title:f.elements.title.value.trim().slice(0, 60) || a.title }); closeSheet(); toast('Saved');
   } else if (k==='stream'){ saveStream(f);
   } else if (k==='pcal'){ savePhoneCals(f);
   } else if (k==='otafter'){
@@ -1814,6 +1995,7 @@ const TOOL_DEFS = [
   { name:'update_record', description:'Change fields on an existing record, found by its id.', parameters:{ type:'object', properties:{ collection:{ type:'string', enum:COLL_ENUM }, id:{ type:'string' }, data:{ type:'object', description:'Only the fields to change.' } }, required:['collection','id','data'] } },
   { name:'delete_record', description:'Delete a record by id. Only when the user asked for it or clearly confirmed.', parameters:{ type:'object', properties:{ collection:{ type:'string', enum:COLL_ENUM }, id:{ type:'string' } }, required:['collection','id'] } },
   { name:'pay_bill', description:'Mark a bill as paid: logs the expense and moves the due date to the next cycle.', parameters:{ type:'object', properties:{ id:{ type:'string' } }, required:['id'] } },
+  { name:'memories', description:'Family photos: albums (title, dates, place, photo count) and the gallery grouped by day and place.', parameters:{ type:'object', properties:{ text:{ type:'string', description:'optional words to match in album titles or places' } } } },
   { name:'calendar', description:'Everything on the calendar for a date range (up to 1 year): family events (repeats expanded), events from the phone calendars, paydays with expected amounts, bills due (later dates of repeating bills included, loans stop when paid off), to-dos. Use for any "what is on", "when is", "what does our week/month look like" question.', parameters:{ type:'object', properties:{ from:{ type:'string', description:'YYYY-MM-DD, default today' }, to:{ type:'string', description:'YYYY-MM-DD, default 14 days later' }, text:{ type:'string', description:'optional words to match in titles' } } } },
   { name:'find_transactions', description:'Search all transactions (the data only shows recent ones). Returns up to 60 matches, newest first, with a total.', parameters:{ type:'object', properties:{ text:{ type:'string', description:'Words in the store or payer name' }, category:{ type:'string' }, from:{ type:'string', description:'YYYY-MM-DD' }, to:{ type:'string', description:'YYYY-MM-DD' }, min:{ type:'number' }, max:{ type:'number' }, kind:{ type:'string', enum:['expense','income'] }, unnamed_only:{ type:'boolean', description:'Only card purchases with no store name' } } } },
   { name:'set_category_for_payee', description:'Put every transaction from one store or payer in a category (and optionally rename it), and remember it for future bank transactions.', parameters:{ type:'object', properties:{ payee:{ type:'string', description:'Store or payer name as it appears' }, category:{ type:'string' }, name:{ type:'string', description:'Optional new display name' } }, required:['payee','category'] } },
@@ -1925,6 +2107,12 @@ async function runTool(name, input, log = []){
     const b = S.bills.find(x => x.id===inp.id); if (!b) throw new Error('No bill with that id.');
     const before = { ...b }, had = new Set(S.txns.map(t => t.id)); pay(inp.id);
     log.push({ label:`Paid ${b.name}`, undo:() => { put('bills', before.id, before); S.txns.filter(t => !had.has(t.id)).forEach(t => del2('txns', t.id)); } }); return 'Bill marked paid.';
+  }
+  if (name==='memories'){
+    const q = String(inp.text||'').toLowerCase(), days = {};
+    for (const p of S.photos) (days[p.date + '|' + (p.place||'')] ||= { date:p.date, place:p.place || '', photos:0 }).photos++;
+    return JSON.stringify({ photos:S.photos.length, albums:S.albums.filter(a => !q || `${a.title} ${a.place}`.toLowerCase().includes(q)).map(a => ({ title:a.title, from:a.from, to:a.to, place:a.place, photos:S.photos.filter(p => p.album===a.id).length })),
+      byDay:Object.values(days).filter(d => !q || d.place.toLowerCase().includes(q)).sort((a,b) => String(b.date).localeCompare(a.date)).slice(0, 40), waitingForAnswer:chatMsgs.filter(m => m.kind==='photoAsk' && !m.answer).length });
   }
   if (name==='calendar'){
     const from = /^\d{4}-\d{2}-\d{2}$/.test(inp.from||'') ? inp.from : today(), to0 = /^\d{4}-\d{2}-\d{2}$/.test(inp.to||'') ? inp.to : addDays(from, 14);
@@ -2215,6 +2403,7 @@ const CHAT_DESC = {
   price_check:'What we last paid for grocery items and the best current flyer deal.',
   add_record:'Create a record (Confirm). data uses the fields listed in the rules.', update_record:'Change fields of a record by id (Confirm).',
   delete_record:'Delete a record by id, only if asked (Confirm).', pay_bill:'Mark a bill paid and move its due date (Confirm).',
+  memories:'Family photos: albums and the gallery by day and place.',
   calendar:'Everything on the calendar for a date range: family events, phone-calendar events, paydays (expected amounts), bills, to-dos. Use for any what/when question about dates.',
   find_transactions:'Search transactions; up to 60 matches with a total.', set_category_for_payee:'File all transactions of a payee under a category and remember it (Confirm).',
   money_view:'Calculated view: outlook (month-end estimate), forecast (30-day cash), income (who pays us, how often, usual day, typical/last/next amount, missed), payday (this paycheque: bills before next payday, safe to spend), debt, goals, leaks, week, months, gifts, tax, paystubs, freemoney.',

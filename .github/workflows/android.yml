@@ -66,6 +66,11 @@ jobs:
           fi
           # main deploys the live Worker; test branches deploy the separate test copy (wrangler.toml [env.test], no schedule)
           if [ "$GITHUB_REF" != "refs/heads/main" ]; then ENVARG="--env test"; NAME="family-hub-bank-test"; else ENVARG=""; NAME="family-hub-bank"; fi
+          # Memories: family photos live in a private R2 bucket (free 10 GB). Bound only if it exists, so a token without
+          # R2 rights still deploys everything else (the app then says photo storage isn't set up).
+          if npx --yes wrangler@4 r2 bucket create family-hub-photos > "$RUNNER_TEMP/r2.txt" 2>&1 || grep -qi "already exists" "$RUNNER_TEMP/r2.txt"; then
+            printf '\n[[r2_buckets]]\nbinding = "PHOTOS"\nbucket_name = "family-hub-photos"\n\n[[env.test.r2_buckets]]\nbinding = "PHOTOS"\nbucket_name = "family-hub-photos"\n' >> wrangler.toml
+          else echo "::warning::No photo bucket (the Cloudflare token may lack R2 rights): $(tail -c 300 "$RUNNER_TEMP/r2.txt")"; fi
           npx --yes wrangler@4 deploy $ENVARG
           umask 077
           # empty optional keys are left out (a provider without a key is skipped)

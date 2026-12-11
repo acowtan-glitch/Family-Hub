@@ -319,6 +319,34 @@ async function handle(req, env, ctx){
   const hid = String(body.hid||''), uid = await member(env, req, hid);
   // The test copy (ai/** branches) shares the live Plaid and Firestore: it must never point a bank's webhook at itself.
   if (env.TEST_WORKER && ['/link-token', '/exchange', '/relinked', '/remove'].includes(path)) throw new Fail('Bank linking is off in test builds. Use the released app.', 403);
+  // Memories: photos in R2 under the household id; only members get here (checked above). JPEG only, base64 in JSON.
+  if (path === '/photo-put' || path === '/photo-get' || path === '/photo-del'){
+    if (!env.PHOTOS) throw new Fail('Photo storage is not set up yet.', 503);
+    const id = String(body.id || ''); if (!/^[A-Za-z0-9_-]{6,40}$/.test(id)) throw new Fail('Bad photo id');
+    const key = k => `${hid}/${id}${k}.jpg`;
+    if (path === '/photo-put'){
+      const put = async (k, b64) => { if (!b64) return; const bin = Uint8Array.from(atob(String(b64)), c => c.charCodeAt(0));
+        if (bin.length > 8e6) throw new Fail('Photo too large'); if (bin[0] !== 0xFF || bin[1] !== 0xD8) throw new Fail('Not a JPEG');
+        await env.PHOTOS.put(key(k), bin, { httpMetadata:{ contentType:'image/jpeg' } }); };
+      await put('', body.full); await put('_t', body.thumb); return J({ ok:true });
+    }
+    if (path === '/photo-del'){ await env.PHOTOS.delete([key(''), key('_t')]); return J({ ok:true }); }
+    const o = await env.PHOTOS.get(key(body.t ? '_t' : '')); if (!o) throw new Fail('Photo not found', 404);
+    return new Response(o.body, { headers:{ 'content-type':'image/jpeg', 'cache-control':'private, max-age=31536000', 'access-control-allow-origin':'*' } });
+  }
+  // Place name for a photo: only the rounded coordinates go to OpenStreetMap (never the photo); cached a month.
+  if (path === '/geo'){
+    const lat = Math.round(+body.lat * 1000) / 1000, lon = Math.round(+body.lon * 1000) / 1000;
+    if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180) || (!lat && !lon)) throw new Fail('Bad position');
+    const q = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=16&accept-language=en&lat=${lat}&lon=${lon}`, cache = caches.default;
+    let r = await cache.match(q);
+    if (!r){ const f = await fetch(q, { headers:{ 'user-agent':'FamilyHub/1.0 (private family photo app)' } }); if (!f.ok) throw new Fail('Place lookup unavailable', 502);
+      r = new Response(await f.text(), { headers:{ 'content-type':'application/json', 'cache-control':'public, max-age=2592000' } }); ctx.waitUntil(cache.put(q, r.clone())); }
+    const j = await r.json().catch(() => ({})), a = j.address || {};
+    const spot = j.name || a.park || a.leisure || a.amenity || a.tourism || a.shop || a.attraction || '';
+    const town = a.city || a.town || a.village || a.municipality || a.county || '';
+    return J({ ok:true, place:[spot, town].filter(Boolean).join(', ') || a.state || '', town });
+  }
   if (path === '/link-token'){
     let access_token;
     if (body.item){ const it = await getDoc(env, `plaidItems/${body.item}`); if (!it || it.hid !== hid) throw new Fail('Bank not found', 404); access_token = it.access_token; }
