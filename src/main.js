@@ -139,7 +139,7 @@ async function openUsage(){
   const bar = (title, pct, note) => `<div class="card"><div style="display:flex;justify-content:space-between;align-items:baseline"><b>${title}</b><span class="muted">${pct == null ? 'not available' : `${pct}% used · ${100 - pct}% left`}</span></div>
     <div class="bar" style="height:10px;margin-top:10px"><i class="${pct >= 85 ? 'over' : ''}" style="width:${pct || 0}%"></i></div><p class="muted" style="margin:8px 0 0">${note}</p></div>`;
   openSheet(`<h3>Usage <small>today</small></h3>
-   ${bar('Assistant', aiPct, `Free daily allowance across the AI services the hub uses. Resets at ${esc(resetT)}.${aiPct >= 100 ? ' The assistant is resting until then.' : ''}`)}
+   ${bar('Assistant', aiPct, `Free daily allowance across the AI services the hub uses. Resets at ${esc(resetT)}${/\.$/.test(resetT) ? '' : '.'}${aiPct >= 100 ? ' The assistant is resting until then.' : ''}`)}
    ${bar('Sync and storage', dbPct, 'The shared database both phones use. Resets at 3:00 a.m.')}
    ${aiDbgOn ? '<div class="acts"><button class="btn sm ghost" data-act="aiuse">AI detail</button><button class="btn sm ghost" data-act="reads">Database detail</button></div>' : ''}
    <div class="acts" style="justify-content:flex-end"><button class="btn ghost" data-act="close">Close</button></div>`);
