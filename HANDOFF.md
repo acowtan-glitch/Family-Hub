@@ -4,7 +4,8 @@ Read this first (rules: `AGENTS.md`). Keep under ~200 lines; replace stale text 
 Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md` (local, private).
 
 ## 1. Current state (update every session)
-- **Branch ai/revamp (2026-12-10, awaiting the user's OK to merge):** app re-centred on schedule + money (§12).
+- **2026-12-10 merged ai/revamp:** schedule + money first, phone calendars, pay reading, Memories (R2), Settings >
+  Usage, smarter Ask AI with chat list (§12). Natalie's phone updates from the /releases/latest APK link.
 - On main: Ask AI overhaul (§9), free AI provider chain (§10), Firestore read fixes (§8, Settings > Database use).
 - **2026-12-07 merged:** meal plan from real recipes (§11); Money > Debt additions (a loan by payment + last payment
   date via `balanceFromEnd`, "leaves out N loans" on the debt-free date, lender-date warning); "Read a statement"
