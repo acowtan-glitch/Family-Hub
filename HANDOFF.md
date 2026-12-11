@@ -4,32 +4,18 @@ Read this first (rules: `AGENTS.md`). Keep under ~200 lines; replace stale text 
 Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md` (local, private).
 
 ## 1. Current state (update every session)
-- **Branch ai/people (2026-12-11, awaiting OK to merge):** each person has a private assistant memory
-  (`users/{uid}.memory`, `myMem`; Settings: Make private / Share), Ask AI knows who is asking and whose pay/calendar is
-  whose; Pay shows your own pay first and asks "Whose pay is X?"; Create/Join a family wording. Today money box =
-  bank balance - bills before the next paycheque + other deposits (`payWindow`; money_view payday uses the same).
-  Phone calendars re-read on return to the app (`loadPhoneCal('resume')`), new phone calendars picked up, event counts.
-- ai/people also: Money > Subs (switch any repeating bill off: `paused`, left out by `liveBills()` everywhere);
-  This paycheque switches (`skip` = this due date only); bank alerts: native `BankNotifService` (Notification access,
-  keeps only $-alerts) -> `takeAlert`/`parseAlert` -> txns `source:'notif', pending:true` (merchant, marks a matching bill
-  paid with `alertPaid`); Worker `/sync` replaces the alert with the bank record (alertId carried pending->posted, no
-  double bill move), client `matchAlerts` does the same for records already there. Today box adds alerts since lastSync.
-- ai/people also: Ask AI chats private to the phone (localStorage `fh-pchat`, `cw()` writes where the chat lives);
-  Invite moves a chat to Firestore `chat` + `home.sharedChats[thread].members` (live for both; private notes left out
-  via `chatShared`). Older Firestore chats show to whoever took part. Box at the bottom, opens at the newest message
-  (`chatJump`), no autofocus. Settings > Colours (`fh-colors`, `applyColours`, per phone).
-- **2026-12-10 merged ai/revamp:** schedule + money first, phone calendars, pay reading, Memories (R2), Settings >
-  Usage, smarter Ask AI with chat list (§12). Natalie's phone updates from the /releases/latest APK link.
+- **2026-12-11 merged ai/people:** private assistant memory per person (`users/{uid}.memory`, `myMem`), Ask AI knows
+  who is asking; Pay shows your own pay first + "Whose pay is X?"; Today box = bank - bills before next paycheque +
+  other deposits + pending alerts (`payWindow`, `alertsSinceBalance`); phone calendars re-read on return. Money > Subs
+  (`paused`, `liveBills()`), This paycheque switches (`skip`). Bank alerts: `BankNotifService` (Notification access)
+  -> `parseAlert` -> txns `source:'notif'` (merchant; marks a matching bill paid via `alertPaid`); Worker `/sync`
+  replaces the alert with the bank record (alertId carried pending->posted). Chats private to the phone
+  (`fh-pchat`, `cw()`) until Invite (`home.sharedChats`); box at the bottom; Settings > Colours (`fh-colors`).
+  Not yet tried live: a real bank alert settling, Invite on Natalie's phone.
+- **2026-12-10 merged ai/revamp:** schedule + money first, phone calendars, pay reading, Memories (R2), Usage (§12).
 - On main: Ask AI overhaul (§9), free AI provider chain (§10), Firestore read fixes (§8, Settings > Database use).
-- **2026-12-07 merged:** meal plan from real recipes (§11); Money > Debt additions (a loan by payment + last payment
-  date via `balanceFromEnd`, "leaves out N loans" on the debt-free date, lender-date warning); "Read a statement"
-  (photo/screenshot/PDF -> Worker `/loan-doc` -> debt form to check; matches a debt or a loan in the bills). Tested with
-  made-up statements only; not tested: a real lender's PDF, a scanned PDF.
-- **Merged v120:** cleanup (Today 4 cards + "more" row, Month/Forecast tidy, chat date lines, meal photos).
-- **Merged (baby mode stage 1):** the baby sheet (`openBaby`, Today card, Schedule > Baby) gains a countdown
-  (weeks + days), baby appointments (events matching `BABY_APPT`, "+ Appointment"), hospital bag checklist (`BAG`),
-  contraction timer (`ctxBox`, live on both phones, 5-1-1 alert, Today card while timing), go-time plan (hospital,
-  midwife, who watches the kids, one-tap call/text). Ask AI snapshot gets a `babySnap()` line.
+- Earlier merges: meal plan from recipes (§11), Money > Debt (`balanceFromEnd`, `/loan-doc`), v120 cleanup, baby
+  mode stage 1 (`openBaby`, `BAG`, `ctxBox`, `babySnap()`).
 - Waiting on the user: enter the loans found in bills (Money > Debt) and check the 0% rates.
 - Confirm on a chat change needs internet (it is claimed in a Firestore transaction so it runs once on both phones).
 
@@ -185,11 +171,10 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   Cheapest store: per store subtotal, X of Y priced, unknown items, low-coverage warning, 2-store split over threshold.
   Ask AI: `meal_plan`, `where_to_shop` (read), `plan_meal` (stored recipe names only, held for Confirm).
 
-## 12. Revamp: schedule + money first (branch ai/revamp)
+## 12. Revamp: schedule + money first (merged 2026-12-10)
 - Tabs: Today · Calendar · Money · Ask AI · More (Groceries & meals, Gifts, Baby, Family, Binder, Settings). `TAB_OF`
-  keeps More lit on screens opened from it; Back returns to More. Today = greeting, quick add, one money card
-  (`todayMoney`: safe to spend until payday, next pay, bills this week, cash-short warning), 2 cards + "more", this week
-  (`todayAhead`, paydays and bills included), briefing folded. Grocery stats/"use it up" left Today.
+  keeps More lit on screens opened from it. Today = greeting, quick add, money box (`todayMoney`, see §1), 2 cards +
+  "more", this week (`todayAhead`, paydays and bills included).
 - Calendar (`vPlan`, helpers `src/cal.js`): Agenda (2 weeks / month / 3 / 6 months / year, week headers past a month,
   empty days hidden), Month grid with dots (family, phone, payday, bill) + day list, To-dos. Event repeats: none, weekly,
   every 2 weeks, monthly, yearly + optional `until` (`occurs`). `agenda(from, days, { money })` adds paydays
@@ -201,10 +186,8 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   "X - Direct deposit"/"X - INTERAC e-Transfer", 3+ deposits at a steady gap, usual weekday from the live feed, typical
   /range/last/next, missed deposits), editable name/whose/kind (`home.incomeNames`), "is this one of you?" for
   e-transfers from a member's name (`home.ownNames` -> not income or spending; `notOwn`), paystubs, pay schedule.
-  Government deposits -> new income category "Government benefits" (Worker, statement import, and an in-app fix-up).
-  Unnamed Wealthsimple card purchases ("Prepaid Card" -> "Card purchase") get "probably <store>" from exact-amount
-  history on statements (`unnamedGuesses`). Money segments: Month · Pay · Forecast · Debt · Savings (goals + leaks);
-  Month folds bank/statements/tax away.
+  Government deposits -> "Government benefits". Unnamed card purchases get "probably <store>" (`unnamedGuesses`).
+  Money segments: Month (Pending + transactions) · Pay · Subs · Forecast · Debt · Savings.
 - AI: snapshot + briefing get `payFacts()`; `money_view income`; transaction results carry `probably`, `ownTransfer`,
   `pending`; CHAT_SYS explains pay questions and bank wording. Ask chips are schedule/money questions. Tool `calendar`
   (any range up to a year: family + phone events, paydays at the typical amount, debt-capped bills, to-dos).
@@ -215,9 +198,7 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   phones cache in Cache Storage `fh-photos`). `/geo` sends rounded coordinates to OpenStreetMap Nominatim, cached.
   Photos close in time/place -> assistant chat message (`kind:'photoAsk'`) "make an album or keep in the gallery?".
   Albums play full screen (`playAlbum`: title card, pan/zoom, crossfades, date/place captions). AI tool `memories`.
-  CI binds the user's bucket `photostorage` (R2 enabled 2026-12-10); stored ~150 KB a photo (originals 1-20 MB).
-  Android's photo picker strips GPS, so gallery picks get dates but no place (user: leave it; fix would be a native
-  plugin with READ_MEDIA_IMAGES + ACCESS_MEDIA_LOCATION). Videos were tried and dropped at the user's request.
+  CI binds bucket `photostorage`; ~150 KB a photo. The photo picker strips GPS (user: leave it). No videos (user).
 - Ask AI intelligence (2026-12-10): `chatInput()` = snapshot (with the remembered notes that match the question,
   `memoryFor`) + `dateSheet()` (next 14 days with weekdays, this weekend, next week) + expert notes from `src/know.js`
   (`notesFor`: Ontario/Canada pay, benefits, RDSP, tax, debt, bills, budget, baby, postpartum, leave, speech, food,
