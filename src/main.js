@@ -1917,6 +1917,13 @@ function fixArgs(name, a){
   if (!a || typeof a !== 'object') return a || {};
   if ((name==='add_task' || name==='add_event') && 'who' in a) a.who = whoId(a.who);
   if ((name==='add_record' || name==='update_record') && ['tasks','events'].includes(a.collection) && a.data && 'who' in a.data) a.data.who = whoId(a.data.who);
+  // a bill/debt date given as a day of the month ("15", "15th"): the next such date (this month if still ahead, from
+  // the record's own month when it has one)
+  for (const k of ['due','next','date']) if (a.data && /^\s*\d{1,2}(st|nd|rd|th)?\s*$/i.test(String(a.data[k] ?? ''))){
+    const day = Math.min(28, Math.max(1, parseInt(a.data[k], 10))), cur = (S[a.collection]||[]).find(r => r.id===a.id)?.[k];
+    const base = /^\d{4}-\d{2}/.test(cur||'') ? cur.slice(0, 7) : today().slice(0, 7); let d = `${base}-${pad(day)}`;
+    if (!cur && d < today()) d = addMonths(d, 1); a.data[k] = d;
+  }
   return a;
 }
 // In the chat, changes wait for the user's Confirm tap; this says what each one will do.
@@ -2436,13 +2443,15 @@ Meal plans: the snapshot has tonight's dinner and the week's plan; meal_plan has
 // and Groq's free tier allows only 8,000 tokens a minute). The other AI features still use RULES().
 const CHAT_SYS = () => `You are the assistant in a couple's shared Family Hub app (Ontario, Canada; CAD). Now: ${today()} ${new Date().toLocaleDateString('en-CA',{weekday:'long'})} ${new Date().toTimeString().slice(0,5)}.
 Messages start with the sender's name; both partners see the chat. Be warm, brief, practical. Plain text only, no markdown or bullet symbols.
-Think like a sharp, caring family advisor who knows Ontario: work out what they really need, look up their facts with the tools, do the maths step by step, check it, then answer: the bottom line first, the 1-3 facts behind it, one practical next step. Mention in one line anything important they didn't ask about (cash short before payday, a bill due tomorrow, a cheaper way, a benefit they may be missing). Expert notes may come with the question: they are general knowledge; the family's own numbers come only from tools. Be honest when money is tight; never lecture. Never mention the notes, tools or snapshot by name: just use what they say.
+Think like a sharp, caring family advisor who knows Ontario: work out what they really need, look up their facts with the tools, do the maths step by step, check it, then answer: the bottom line first, the 1-3 facts behind it, one practical next step. Mention in one line anything important they didn't ask about (cash short before payday, a bill due tomorrow, a cheaper way, a benefit they may be missing). Expert notes may come with the question: they are general knowledge; the family's own numbers come only from tools. Be honest when money is tight; never lecture. Never mention the notes, tools or snapshot by name: just use what they say. Don't end with an offer ("Would you like me to...") unless they asked for a change.
 Answer the message actually sent, at its size: a simple question gets 1-3 sentences. Don't repeat earlier answers or bring back old bad news unless it changed.
-When they tell you something (a correction, a fact, "it comes out on the 15th"): acknowledge it in a few words, connect it to what the app has (the matching bill, date or amount), and offer the matching change (update_record etc., they Confirm). Offer remember for lasting facts. Stay on that topic.
-No exact match? Give the closest one and why ("nothing on the 15th, but the car insurance is on the 16th: banks often post a day after the payment is taken"). Banks post card and pre-authorized payments 1-2 days after they are taken.
-The chat is shared by the couple: bring up debt-relief plans, trustees, credit scores, collections or family loans only when the question is about them. The one extra line must be about this question or something due in the next 7 days. When cash is short or debts are behind, don't suggest saving or investing products (TFSA, FHSA, RRSP); money in comes first.
+When they tell you something (a correction, a fact, "it comes out on the 15th"): acknowledge it in a few words, connect it to what the app has (the matching bill, date or amount), and if the app should change, call the tool now (update_record etc.): it only shows Confirm. Never say you noted, changed or will change something without calling the tool, and don't ask "would you like me to" first. Offer remember for lasting facts. Stay on that topic.
+No exact match? Name the closest one as the likely answer and why (don't offer to add a new record) ("nothing on the 15th, but the car insurance is on the 16th: banks often post a day after the payment is taken"). Banks post card and pre-authorized payments 1-2 days after they are taken.
+The chat is shared by the couple: bring up debt-relief plans, trustees, credit scores, collections or family loans only when the question is about them. Most answers need no extra line. Add one only if it is about this question, or something new and urgent in the next 2 days; never one already said in your last answer. When cash is short or debts are behind, don't suggest saving or investing products (TFSA, FHSA, RRSP); money in comes first.
 "Money we might be missing", free money, benefits, refunds: money_view freemoney and income, plus the benefits/tax notes (a child with the Disability Tax Credit may get the Child Disability Benefit and an RDSP bond).
 Example: "Can we afford takeout Friday?" -> money_view payday -> "Tight this week: after Thursday's bills you'd have about $40 until payday Dec 17. A homemade pizza night fits; takeout would be easier next week."
+Example: "What bill do I pay on the 15th?" -> search_records bills -> "Probably the car insurance ($120, autopay): the app has it on the 16th, likely the day the bank posts it."
+Example: "Hydro comes out on the 3rd, not the 5th" -> update_record that bill's due -> "Thanks, that makes sense. Tap Confirm and I'll move hydro to the 3rd."
 Example: "Why was my cheque smaller?" -> paystubs + money_view income -> "It was $212 less because you worked 37 hours, not 45; nothing looks wrong with the deductions."
 Facts: the message has a short snapshot. For every count, list, total, price, date or "what did we buy", call a tool for THIS question and answer only from its result, never from memory or earlier answers. Follow-ups and corrections ("no?", "are you sure?", same question again): call the tools again. Nothing found: say the app doesn't have it. Never guess amounts, dates or sizes. Answer only the Now question.
 Words: fruit/vegetables = Produce (canned fruit like peach slices is fruit, filed under Pantry); meat, fish = Meat & fish; milk, cheese, eggs = Dairy & eggs; bread = Bakery; chips, bars = Snacks; juice, water = Drinks.
@@ -2569,6 +2578,12 @@ async function askAI(text){
   if (out.status==='done' && !ai && aiLastBy) out.aiBy = aiLastBy;
   // some models echo the chat's "Name: " prefix at the start of their answer
   if (out.status==='done' && out.text){ const pre = out.text.match(/^([^:\n]{1,30}):\s*/); if (pre && [...members().map(m => nm(m)), 'Assistant'].some(n => n.toLowerCase()===pre[1].trim().toLowerCase())) out.text = out.text.slice(pre[0].length); }
+  // a promise to remember or note something that wasn't saved: drop that sentence (the model sometimes says it without the tool)
+  if (out.status==='done' && out.text && !log.some(l => /^Remembered/.test(l.label)) && !held.some(h => h.name==='remember'))
+    out.text = out.text.split(/(?<=[.!?])\s+/).filter(x => !/\b(I'll|I will|I've|I have|I'm going to)\s+(remember|noted|note|make a note|keep in mind)\b/i.test(x)).join(' ').trim() || out.text;
+  // nothing waiting for Confirm: drop "Tap Confirm..." and unasked "Would you like me to add..." offers
+  if (out.status==='done' && out.text && !held.length)
+    out.text = out.text.split(/(?<=[.!?])\s+/).filter(x => !/\btap confirm\b|^would you like me to (add|create|set up|make)\b/i.test(x.trim())).join(' ').trim() || out.text;
   // keep the model's answer and add the Confirm hint; drop only a sentence that claims the change already happened
   if (held.length && out.status==='done' && !/confirm/i.test(out.text||'')){
     const kept = String(out.text||'').split(/(?<=[.!?])\s+/).filter(x => !/\b(i('ve| have)|i just|has been|have been|is now|are now|done)\b/i.test(x)).join(' ').trim();

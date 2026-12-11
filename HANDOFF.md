@@ -207,6 +207,12 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   Money results carry a plain `summary`. Fact-check: a dollar amount not in the data (or a sum/difference of two) gets
   one "check before answering" retry (`unbacked`). Thinking mode tested and left off (same quality, 36-60 s vs 3-6 s).
   Exam (private tools/ai_eval.js, 5 hard questions, Cloudflare Gemma): before 1.5/5, after ~4.5/5.
+- Ask AI screens: chat list (New chat + chats by last activity, `vChats`); inside a chat the box is on top and the newest
+  messages come first. Each phone keeps its own open chat (localStorage `fh-thread`). Follow-ups see the last answer
+  (30 min). Corrections -> update_record held for Confirm; day-of-month dates fixed in `fixArgs`; the app drops
+  "Tap Confirm"/"Would you like me to add" when nothing is held and "I'll remember" when nothing was saved. Sensitive
+  memory notes (trustee, credit, collections, family loans, help lines) only reach questions about those topics.
+  Private test tools: tools/ai_replay.js (replays a conversation; `__rp.sys` patches the prompt live, no build).
 - Settings > Usage: one bar each for the assistant (mean of each provider's share of its daily allowance) and the
   database (% of 50k reads). Provider/collection detail only with AI debug on.
 - Look: plain header (no teal band), softer cards, smaller headings, teal primary buttons, active tab pill.
