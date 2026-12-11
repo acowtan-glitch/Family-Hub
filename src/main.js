@@ -43,7 +43,7 @@ const COLLS = ['bills','txns','items','events','tasks','statements','banks','deb
 let fb = null, auth = null, fs = null, me = null, hid = null, unsubs = [], aiKey = '', ai = null;
 let tab = 'today', pSeg = 'list', mSeg = 'month', todayMore = false, ideasOpen = false, txAll = false, debtBill = null, payEdit = null, mOff = 0, busy = false, undoFn = null, brief = (ls.get('fh-brief',{})[today()] || '');
 const claiming = new Set(); // chat proposals this phone is confirming right now
-let myMem = []; // this person's private assistant notes (users/{uid}.memory: only they can read it)
+let myMem = [], chatShared = false; // chatShared: the question is in a shared chat, so private notes stay out // this person's private assistant notes (users/{uid}.memory: only they can read it)
 let chatMsgs = [], chatUndo = {}, chatSeen = +(localStorage.getItem('fh-chatseen')||0), update = null;
 
 const nm = id => id==='both' ? 'Both' : ((S.home.names||{})[id] || 'Someone').split(' ')[0];
@@ -658,12 +658,40 @@ function openPhoneEvent(id){
 // Which chat this phone has open (each phone picks its own; older builds shared one household thread).
 let askView = 'list';
 const thread = () => ls.get('fh-thread', '') || S.home.chatThread || 'main';
-function chatThreads(){
-  const by = {}; for (const m of chatMsgs){ const k = m.thread || 'main'; (by[k] ||= []).push(m); }
-  return Object.entries(by).map(([id, ms]) => { const first = ms.find(m => m.role==='user') || ms[0], last = ms.at(-1);
-    return { id, title:String(first?.text || 'New chat').slice(0, 70), last, n:ms.length, at:+last?.at || 0, unseen:ms.some(m => +m.at > chatSeen && m.by!==me?.uid && m.status!=='thinking') }; }).sort((a, b) => b.at - a.at);
+// Chats are private to this phone (kept only here) until someone invites a family member: then the chat moves to the
+// family's shared chat (Firestore) and updates live for everyone in it. Older chats already in Firestore stay shared,
+// shown to whoever took part in them.
+let localMsgs = null;
+const myLocal = () => localMsgs ||= ls.get('fh-pchat', []);
+const saveLocal = () => { const xs = myLocal(); if (xs.length > 600) xs.splice(0, xs.length - 600); ls.set('fh-pchat', xs); };
+const sharedMeta = th => (S.home.sharedChats || {})[th];
+const isShared = th => !!sharedMeta(th) || chatMsgs.some(m => (m.thread||'main') === th);
+const canSee = th => { const meta = sharedMeta(th); return meta ? (meta.members || []).includes(me?.uid) : chatMsgs.some(m => (m.thread||'main') === th && m.by === me?.uid); };
+const allMsgs = () => [...chatMsgs.filter(m => canSee(m.thread||'main')), ...myLocal()].sort((a, b) => (+a.at||0) - (+b.at||0));
+// write a chat message where its chat lives (null deletes)
+function cw(id, data, now){
+  const th = data?.thread || allMsgs().find(m => m.id === id)?.thread || thread();
+  if (isShared(th)) return now ? wNow('chat', id, data) : w('chat', id, data);
+  const xs = myLocal(), i = xs.findIndex(m => m.id === id);
+  if (data === null){ if (i >= 0) xs.splice(i, 1); }
+  else if (i >= 0) xs[i] = { ...xs[i], ...data, id }; else xs.push({ ...data, id });
+  saveLocal(); render(); return Promise.resolve();
 }
-const threadMsgs = () => chatMsgs.filter(m => (m.thread||'main')===thread());
+function inviteChat(uid){
+  const th = thread(), meta = sharedMeta(th), mine = myLocal().filter(m => (m.thread||'main') === th);
+  const title = String((allMsgs().find(m => (m.thread||'main') === th && m.role === 'user') || {}).text || 'Chat').slice(0, 70);
+  saveHome({ sharedChats:{ ...(S.home.sharedChats || {}), [th]:{ members:[...new Set([...(meta?.members || [me.uid]), uid])], by:meta?.by || me.uid, at:meta?.at || Date.now(), title } } });
+  for (const m of mine){ const { id, ...r } = m; w('chat', id, r); }
+  localMsgs = myLocal().filter(m => (m.thread||'main') !== th); saveLocal();
+  if (hubOn()) bankCall('/notify-chat', { text:`${nm(me.uid)} shared a chat with you: ${title}` }).catch(() => {});
+  toast(`Shared with ${nm(uid)}`); render();
+}
+function chatThreads(){
+  const by = {}; for (const m of allMsgs()){ const k = m.thread || 'main'; (by[k] ||= []).push(m); }
+  return Object.entries(by).map(([id, ms]) => { const first = ms.find(m => m.role==='user') || ms[0], last = ms.at(-1);
+    return { id, shared:isShared(id), with:(sharedMeta(id)?.members || []).filter(u => u !== me?.uid), title:String(first?.text || 'New chat').slice(0, 70), last, n:ms.length, at:+last?.at || 0, unseen:ms.some(m => +m.at > chatSeen && m.by!==me?.uid && m.status!=='thinking') }; }).sort((a, b) => b.at - a.at);
+}
+const threadMsgs = () => allMsgs().filter(m => (m.thread||'main')===thread());
 const STALE = 3*60*1000, APP_START = Date.now(); // a question from this phone before the app restarted has no one answering it
 // A small date line whenever the day changes, so old answers ("busy, try again at 7:35") don't look current.
 const chatDay = at => { const d = new Date(+at || Date.now()), k = ymd(d), td = today(); return k === td ? 'Today' : k === addDays(td, -1) ? 'Yesterday' : d.toLocaleDateString('en-CA', { weekday:'short', month:'short', day:'numeric' }); };
@@ -680,22 +708,27 @@ function chatRow(c){
 }
 function vAsk(){
   if (askView==='list') return vChats();
-  const ms = threadMsgs(), two = members().length>1;
-  // newest first: the box is at the top and scrolling down goes back in time
+  const ms = threadMsgs(), th = thread(), shared = isShared(th), meta = sharedMeta(th), others = members().filter(u => u !== me.uid);
+  const inChat = meta ? (meta.members || []).filter(u => u !== me.uid) : shared ? [...new Set(ms.map(m => m.by).filter(u => u && u !== me.uid))] : [];
+  const invite = others.filter(u => !inChat.includes(u)).map(u => `<button class="btn sm ghost" data-act="chatinvite" data-id="${esc(u)}">Invite ${esc(nm(u))}</button>`).join('');
+  // oldest first, the box at the bottom; the chat opens scrolled to the newest message (keyboard stays closed)
   return `<button class="back" data-act="chats">‹ Chats</button>
-  <h2 style="margin-top:4px">${ms.length ? esc(String((ms.find(m => m.role==='user')||{}).text || 'Chat').slice(0, 40)) : 'New chat'} ${aiDbgOn?'<button class="btn sm ghost" data-act="aidbgview">Debug</button>':''}</h2>
-  <form class="ask" data-form="ask"><input id="askI" placeholder="${noAI()?'AI is off':'Ask or tell me something…'}" autocomplete="off" aria-label="Ask the assistant" ${noAI()?'disabled':''}>${noAI()?'':micBtn('askI')}<button class="btn sm" ${!noAI()&&!busy?'':'disabled'}>${busy?'…':'Send'}</button></form>
+  <h2 style="margin-top:4px"><span>${ms.length ? esc(String((ms.find(m => m.role==='user')||{}).text || 'Chat').slice(0, 40)) : 'New chat'}</span><span class="acts" style="margin:0">${invite}${aiDbgOn?'<button class="btn sm ghost" data-act="aidbgview">Debug</button>':''}</span></h2>
+  <p class="muted" style="margin:-6px 4px 10px;font-size:13px">${shared ? `Shared with ${esc(inChat.map(nm).join(' & ') || 'your family')}: everyone in it sees new messages live.` : 'Private: only on this phone.'}</p>
+  <div class="chat" id="chat">${chatWithDays(ms) || `<div class="card muted">${noAI()?'The assistant needs the hub server (bank connection) or a Claude key in Settings.':`Tell me what happened or what you need, and I’ll update the hub: “bought shoes for $50”, “we switched to Freedom Mobile at $45 a month”, “plan dinners for the week”. Every change shows here with an Undo.${two?` This chat is shared: ${esc(members().map(nm).join(' and '))} both see it live, so you can plan together from anywhere.`:''}`}</div>`}</div>
   ${ms.length ? '' : `<div class="chips">${['When is my next pay and how much?','What bills are due before payday?','What does our week look like?','How are we doing on budget this month?','Where did our money go this week?','Which bills could we cut or lower?'].map(q => `<button data-act="chip">${esc(q)}</button>`).join('')}</div>`}
-  <div class="chat newest" id="chat">${chatWithDays(ms.slice().reverse()) || `<div class="card muted">${noAI()?'The assistant needs the hub server (bank connection) or a Claude key in Settings.':`Tell me what happened or what you need, and I’ll update the hub: “bought shoes for $50”, “we switched to Freedom Mobile at $45 a month”, “plan dinners for the week”. Every change shows here with an Undo.${two?` This chat is shared: ${esc(members().map(nm).join(' and '))} both see it live, so you can plan together from anywhere.`:''}`}</div>`}</div>`;
+  <form class="ask dock" data-form="ask"><input id="askI" placeholder="${noAI()?'AI is off':'Ask or tell me something…'}" autocomplete="off" aria-label="Ask the assistant" ${noAI()?'disabled':''}>${noAI()?'':micBtn('askI')}<button class="btn sm" ${!noAI()&&!busy?'':'disabled'}>${busy?'…':'Send'}</button></form>`;
 }
 function vChats(){
   const ts = chatThreads(), hm = at => { const d = new Date(at), k = ymd(d); return k===today() ? d.toLocaleTimeString('en-CA', { hour:'numeric', minute:'2-digit' }) : d.toLocaleDateString('en-CA', { month:'short', day:'numeric' }); };
   return `<h2 style="margin-top:4px">Ask your hub</h2>
   <button class="btn" data-act="newchat" style="width:100%;margin-bottom:12px">＋ New chat</button>
-  ${ts.length ? `<div class="list">${ts.map(t => `<button class="row" data-act="openchat" data-id="${esc(t.id)}"><span class="main"><span class="t">${t.unseen ? '<span class="dot"></span>' : ''}${esc(t.title)}</span><span class="m">${esc(String(t.last?.status==='thinking' ? 'Thinking…' : (t.last?.text || '')).replace(/\s+/g, ' ').slice(0, 80))}</span></span><span class="amt muted" style="font-size:12px">${hm(t.at)}</span></button>`).join('')}</div>` : '<div class="card muted">No chats yet. Start one: ask about money, the calendar, or tell it something to remember.</div>'}`;
+  ${ts.length ? `<div class="list">${ts.map(t => `<button class="row" data-act="openchat" data-id="${esc(t.id)}"><span class="main"><span class="t">${t.unseen ? '<span class="dot"></span>' : ''}${esc(t.title)}${t.shared ? ` <small class="muted">· shared${t.with.length ? ' with ' + esc(t.with.map(nm).join(' & ')) : ''}</small>` : ''}</span><span class="m">${esc(String(t.last?.status==='thinking' ? 'Thinking…' : (t.last?.text || '')).replace(/\s+/g, ' ').slice(0, 80))}</span></span><span class="amt muted" style="font-size:12px">${hm(t.at)}</span></button>`).join('')}</div>` : '<div class="card muted">No chats yet. Start one: ask about money, the calendar, or tell it something to remember.</div>'}`;
 }
+let chatJump = false; // open a chat at its newest message
 function render(){
   const v = $('view'); if (!v) return;
+  const atEnd = innerHeight + scrollY >= document.documentElement.scrollHeight - 160;
   const keep = document.activeElement?.id, val = keep ? $(keep)?.value : null;
   if (tab==='ask') seeChat();
   const unseen = tab!=='ask' && threadMsgs().some(m => +m.at > chatSeen && m.by!==me?.uid && m.status!=='thinking');
@@ -705,6 +738,8 @@ function render(){
   v.innerHTML = ({ today:vToday, money:vMoney, pantry:() => backTo('more','More') + vPantry(), memories:vMemories, plan:vPlan, ask:vAsk, more:vMore }[tab] || vToday)();
   if (keep && $(keep)){ $(keep).value = val || ''; $(keep).focus(); }
   hydratePhotos(v);
+  // in a chat: stay pinned to the newest message (on open, after sending, and when one arrives while at the bottom)
+  if (tab==='ask' && askView==='chat' && (chatJump || atEnd)){ chatJump = false; requestAnimationFrame(() => scrollTo(0, document.documentElement.scrollHeight)); }
   scheduleReminders();
 }
 
@@ -789,25 +824,25 @@ function suggestAlbums(){
     if (g.length < 2){ for (const p of g) put('photos', p.id, { ...p, status:'sorted' }); continue; }
     const title = albumTitle(g), place = g.find(p => p.place)?.place || '', id = newId();
     const text = `${plural(g.length, 'new photo')} from ${dayLabel(g[0].date)}${place ? ` at ${place}` : ''}. Make an album “${title}”, or keep them in the gallery?`;
-    w('chat', id, { role:'assistant', text, at:Date.now(), by:me.uid, thread:thread(), kind:'photoAsk', photos:g.map(p => p.id), title });
+    cw(id, { role:'assistant', text, at:Date.now(), by:me.uid, thread:thread(), kind:'photoAsk', photos:g.map(p => p.id), title });
     for (const p of g) put('photos', p.id, { ...p, status:'asked', ask:id }); asked++;
   }
   if (asked) toast('The assistant has a question about your new photos (Ask AI)');
 }
 function answerPhotoAsk(mid, album){
-  const m = chatMsgs.find(x => x.id===mid); if (!m || m.answer) return;
+  const m = allMsgs().find(x => x.id===mid); if (!m || m.answer) return;
   const ids = m.photos || [], ps = S.photos.filter(p => ids.includes(p.id)).sort((a,b) => String(a.takenAt).localeCompare(String(b.takenAt)));
   let aid = '';
   if (album && ps.length){ aid = newId(); put('albums', aid, { title:m.title, cover:ps[0].id, from:ps[0].date, to:ps.at(-1).date, place:ps.find(p => p.place)?.place || '', created:Date.now() }); }
   for (const p of ps) put('photos', p.id, { ...p, status:'sorted', album:aid });
-  const { id:_, ...rest } = m; m.answer = album ? 'album' : 'gallery'; w('chat', mid, { ...rest, answer:m.answer, album:aid });
+  const { id:_, ...rest } = m; m.answer = album ? 'album' : 'gallery'; cw(mid, { ...rest, answer:m.answer, album:aid });
   toast(album ? `Album “${m.title}” made` : 'Kept in the gallery'); render();
 }
 const photoAskBox = m => `<div class="phstrip">${(m.photos||[]).slice(0, 4).map(id => `<img data-ph="${esc(id)}" data-t="1" alt="">`).join('')}</div>${m.answer ? `<div class="muted">✓ ${m.answer==='album' ? 'Album made' : 'Kept in the gallery'}</div>` : `<div class="acts" style="margin:6px 0 0"><button class="btn sm" data-act="phalb" data-id="${esc(m.id)}">Make album</button><button class="btn sm ghost" data-act="phgal" data-id="${esc(m.id)}">Gallery</button></div>`}`;
 let phShow = 120;
 function vMemories(){
   const ps = photosSorted(), albums = S.albums.slice().sort((a,b) => String(b.to||b.from||'').localeCompare(String(a.to||a.from||'')));
-  const asks = chatMsgs.filter(m => m.kind==='photoAsk' && !m.answer);
+  const asks = allMsgs().filter(m => m.kind==='photoAsk' && !m.answer);
   const byMonth = {}; for (const p of ps.slice(0, phShow)) (byMonth[String(p.date).slice(0, 7)] ||= []).push(p);
   return backTo('more','More') + `<h2 style="margin-top:0">Memories <small>${ps.length} · ${esc(fmtBytes(mediaBytes()))}</small></h2>
    <div class="acts"><button class="btn sm" data-act="phcam">📷 Take a photo</button><button class="btn sm ghost" data-act="phadd">🖼️ Add from phone</button>${albums.length ? '<button class="btn sm ghost" data-act="phplay" data-id="">▶ Play all</button>' : ''}</div>
@@ -1691,13 +1726,35 @@ function bankInfo(t){
   <div style="padding:4px 14px 12px">${rows.length ? rows.map(([k,v]) => `<div class="cat"><div class="l" style="gap:12px"><span class="muted">${esc(k)}</span><span style="text-align:right;word-break:break-word">${esc(v)}</span></div></div>`).join('') : `<p class="muted">${esc(t.desc||'No details yet. Tap Refresh under Bank accounts.')}</p>`}</div></details>`;
 }
 function openBudget(){ const b = S.home.budget||{}; openSheet(`<h3>Monthly budget</h3><p class="muted">How much you plan to spend each month per category. Leave blank to skip.</p><form data-form="budget">${CATS.filter(c => c!=='Income').map(c => `<label class="f"><span>${esc(c)}</span><input name="${esc(c)}" type="number" step="any" inputmode="decimal" value="${esc(b[c]||'')}"></label>`).join('')}<div class="acts" style="justify-content:flex-end"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn">Save</button></div></form>`); }
+// ---------- colours (this phone only) ----------
+const PALETTES = { Harbour:{ band:'#0e4f5c', acc:'#ff6b4a', hi:'#13697a' }, Forest:{ band:'#1f4d3a', acc:'#e9a23b', hi:'#2f7a57' },
+  Plum:{ band:'#4a2a5e', acc:'#ff7aa2', hi:'#7a4fa0' }, Sunset:{ band:'#7a2e1f', acc:'#ffb347', hi:'#c2552e' },
+  Ocean:{ band:'#123e7a', acc:'#33c4c4', hi:'#2a66c2' }, Slate:{ band:'#2b333b', acc:'#4fb3ff', hi:'#4a6275' }, Rose:{ band:'#8a3a55', acc:'#ffd166', hi:'#b04a6e' } };
+function applyColours(){
+  const c = ls.get('fh-colors', {}), r = document.documentElement;
+  r.dataset.theme = c.theme || ''; if (!c.theme) delete r.dataset.theme;
+  if (c.band){ r.style.setProperty('--band', c.band); r.style.setProperty('--band2', `color-mix(in srgb, ${c.band} 80%, white)`); } else { r.style.removeProperty('--band'); r.style.removeProperty('--band2'); }
+  if (c.acc){ r.style.setProperty('--acc', c.acc); r.style.setProperty('--acc2', `color-mix(in srgb, ${c.acc} 16%, var(--card))`); } else { r.style.removeProperty('--acc'); r.style.removeProperty('--acc2'); }
+  if (c.hi) r.style.setProperty('--hi', c.hi); else r.style.removeProperty('--hi');
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', c.band || '#0e4f5c');
+}
+applyColours();
+function openColours(){
+  const c = ls.get('fh-colors', {}), cur = { ...PALETTES.Harbour, ...c }, sw = (k, l) => `<label class="f" style="display:flex;align-items:center;gap:12px;margin:8px 0"><input type="color" data-col="${k}" value="${esc(cur[k])}" style="width:52px;height:40px;border:0;padding:0;background:none"><span style="margin:0">${l}</span></label>`;
+  openSheet(`<h3>Colours</h3><p class="muted" style="margin-top:0">Changes show right away and only on this phone.</p>
+  <p style="margin:10px 0 6px"><b>Light or dark</b></p><div class="seg">${[['', 'Match phone'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<button type="button" class="${(c.theme||'')===v ? 'on' : ''}" data-act="coltheme" data-v="${v}">${l}</button>`).join('')}</div>
+  <p style="margin:14px 0 6px"><b>Colour sets</b></p><div class="chips">${Object.entries(PALETTES).map(([n, p]) => `<button type="button" data-act="colset" data-v="${esc(n)}" style="display:inline-flex;align-items:center;gap:6px"><i style="width:14px;height:14px;border-radius:50%;background:${p.band}"></i><i style="width:14px;height:14px;border-radius:50%;background:${p.acc}"></i>${esc(n)}</button>`).join('')}</div>
+  <p style="margin:14px 0 2px"><b>Your own</b></p>${sw('band', 'Header and highlights')}${sw('acc', 'Buttons and accents')}${sw('hi', 'Selected tab and links')}
+  <div class="acts" style="justify-content:space-between"><button type="button" class="btn ghost" data-act="colreset">Reset</button><button type="button" class="btn" data-act="close">Done</button></div>`);
+  $('sheet').querySelectorAll('[data-col]').forEach(i => i.addEventListener('input', () => { ls.set('fh-colors', { ...ls.get('fh-colors', {}), [i.dataset.col]:i.value }); applyColours(); }));
+}
 function openSettings(){
   const notif = ls.get('fh-notif', true);
   openSheet(`<h3>Settings</h3>
   <form data-form="settings">
    <label class="f"><span>Hub name</span><input name="hname" value="${esc(S.home.name||'')}" placeholder="Family Hub"></label>
    <label class="f"><span>Your name</span><input name="myname" value="${esc((S.home.names||{})[me.uid]||'')}"></label>
-   <div class="acts" style="margin:4px 0 10px"><button type="button" class="btn sm ghost" data-act="family">👨‍👩‍👧 Family details</button><button type="button" class="btn sm ghost" data-act="mealprefs">🍽️ Meal planning</button></div>
+   <div class="acts" style="margin:4px 0 10px"><button type="button" class="btn sm ghost" data-act="family">👨‍👩‍👧 Family details</button><button type="button" class="btn sm ghost" data-act="mealprefs">🍽️ Meal planning</button><button type="button" class="btn sm ghost" data-act="colours">🎨 Colours</button></div>
    <h3 style="margin-top:6px">Assistant</h3>
    <p class="muted" style="margin:0 0 8px">${ai ? 'Using your Claude key.' : hubOn() ? 'The assistant is on and free. None of the AI services it uses train on your questions. See Usage for how much is left today.' : 'Connect your bank to turn on the free Family Hub AI.'}</p>
    ${myMem.length ? `<p style="margin:8px 0 4px"><b>What it remembers about you</b> <small class="muted">private: only you and your assistant</small></p><div class="list">${myMem.map((m,i) => `<div class="row"><span class="main"><span class="t" style="font-weight:500">${esc(m)}</span></span><span class="acts" style="margin:0;flex:none"><button type="button" class="btn sm ghost" data-act="memshare" data-i="${i}">Share</button><button type="button" class="btn sm ghost" data-act="memxme" data-i="${i}">Forget</button></span></div>`).join('')}</div>` : ''}
@@ -1769,7 +1826,7 @@ document.addEventListener('click', e => {
     checkin:()=>{ openSheet(checkinHtml()); },
     checkdone:()=>{ saveHome({ checkins:{ ...(S.home.checkins||{}), [weekId()]:{ by:me.uid, at:Date.now() } } }); closeSheet(); toast('Nice work. See you next week'); },
     cok:()=>confirmHeld(t.dataset.id, true), cno:()=>confirmHeld(t.dataset.id, false),
-    cundo:()=>{ const id = t.dataset.id, fs2 = chatUndo[id]; if (fs2){ fs2.slice().reverse().forEach(f => f()); delete chatUndo[id]; const m = chatMsgs.find(x => x.id===id); if (m){ const { id:_, ...rest } = m; m.undone = true; w('chat', id, { ...rest, undone:true }); render(); } toast('Undone'); } },
+    cundo:()=>{ const id = t.dataset.id, fs2 = chatUndo[id]; if (fs2){ fs2.slice().reverse().forEach(f => f()); delete chatUndo[id]; const m = allMsgs().find(x => x.id===id); if (m){ const { id:_, ...rest } = m; m.undone = true; cw(id, { ...rest, undone:true }); render(); } toast('Undone'); } },
     qa:()=>openQA(), qskip:()=>{ const x = questions()[0]; if (x){ put('txns', x.t.id, { ...x.t, asked:'skip' }); dropAsk(x.t.id); } openQA(); },
     qcat:()=>{ document.querySelectorAll('#sheet [data-act=qcat]').forEach(b => b.classList.toggle('on', b===t)); const f = $('sheet').querySelector('form'); if (f) f.elements.cat.value = t.dataset.v; },
     idea:()=>{ askAI(t.dataset.ask); }, ideax:()=>{ saveHome({ reviewHide:[...(S.home.reviewHide||[]), t.dataset.id].slice(-80) }); },
@@ -1800,11 +1857,16 @@ document.addEventListener('click', e => {
     taxslip:()=>{ const y = t.dataset.y, sl = { ...((S.home.taxSlips||{})[y]||{}) }; sl[t.dataset.k] = !sl[t.dataset.k]; saveHome({ [`taxSlips.${y}`]:sl }); S.home.taxSlips = { ...(S.home.taxSlips||{}), [y]:sl }; openTax(y); },
     addyearly:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.name.value = t.dataset.n; f.elements.type.value = 'planned'; f.elements.repeat.value = 'yearly'; f.elements.category.value = t.dataset.c || 'Other'; if (t.dataset.d) f.elements.due.value = t.dataset.d; f.elements.amount.focus(); },
     mic:()=>listen(t.dataset.for),
-    chip:()=>askAI(t.textContent), qchip:()=>quick(t.textContent), newchat:()=>{ ls.set('fh-thread', newId()); askView = 'chat'; render(); scrollTo(0,0); }, chats:()=>{ askView = 'list'; render(); scrollTo(0,0); }, openchat:()=>{ ls.set('fh-thread', id); askView = 'chat'; render(); scrollTo(0,0); },
+    chip:()=>askAI(t.textContent), qchip:()=>quick(t.textContent), newchat:()=>{ ls.set('fh-thread', newId()); askView = 'chat'; chatJump = true; render(); }, chats:()=>{ askView = 'list'; render(); scrollTo(0,0); }, openchat:()=>{ ls.set('fh-thread', id); askView = 'chat'; chatJump = true; render(); },
     pushtest:async ()=>{ toast('Sending…'); try { const r = await bankCall('/push-test'); toast(r.sent ? 'Sent. It should appear in a few seconds.' : r.results?.[0]?.error ? 'Google refused it: ' + String(r.results[0].error).replace(/\s+/g,' ').slice(0, 120) : 'This phone isn’t registered for notifications yet.'); } catch (e){ toast(e.message); } },
     copy:()=>copy(hid), copyapk:()=>copy(APK_URL),
     aidbg:()=>{ aiDbgOn = !aiDbgOn; ls.set('fh-aidebug', aiDbgOn); if (!aiDbgOn) aiTrace.length = 0; openSettings(); },
     usage:()=>openUsage(),
+    colours:()=>openColours(),
+    coltheme:()=>{ ls.set('fh-colors', { ...ls.get('fh-colors', {}), theme:t.dataset.v }); applyColours(); openColours(); },
+    colset:()=>{ const p = PALETTES[t.dataset.v]; if (!p) return; ls.set('fh-colors', { theme:ls.get('fh-colors', {}).theme || '', ...p }); applyColours(); openColours(); },
+    colreset:()=>{ ls.set('fh-colors', {}); applyColours(); openColours(); },
+    chatinvite:()=>inviteChat(t.dataset.id),
     billpause:()=>{ const b = S.bills.find(x => x.id===t.dataset.id); if (!b) return; const off = !b.paused, nb = { ...b, paused:off };
       // switched back on: a date that passed while it was off moves to the next one
       if (!off && nb.due && nb.repeat && nb.repeat !== 'none'){ let n = 0; while (nb.due < today() && n++ < 400) nb.due = nextDue(nb.due, nb.repeat); }
@@ -1822,7 +1884,7 @@ document.addEventListener('click', e => {
     phcam:()=>$('camIn').click(), phadd:()=>$('phIn').click(), phview:()=>openPhoto(id), phalbum:()=>openAlbum(id), phplay:()=>playAlbum(id||''),
     phalb:()=>answerPhotoAsk(id, true), phgal:()=>answerPhotoAsk(id, false), phmore:()=>{ phShow += 240; render(); },
     phdel:()=>{ if (t.dataset.sure){ closeSheet(); bankCall('/photo-del', { id }).catch(() => {}); w('photos', id, null); S.photos = S.photos.filter(p => p.id!==id);
-      for (const m of chatMsgs.filter(m => m.kind==='photoAsk' && (m.photos||[]).includes(id))) if (!m.photos.some(x => S.photos.some(p => p.id===x))) w('chat', m.id, null);
+      for (const m of allMsgs().filter(m => m.kind==='photoAsk' && (m.photos||[]).includes(id))) if (!m.photos.some(x => S.photos.some(p => p.id===x))) cw(m.id, null);
       render(); toast('Photo deleted'); } else { t.dataset.sure = '1'; t.textContent = 'Tap again to delete'; } },
     albdel:()=>{ if (t.dataset.sure){ closeSheet(); S.photos.filter(p => p.album===id).forEach(p => put('photos', p.id, { ...p, album:'' })); w('albums', id, null); S.albums = S.albums.filter(a => a.id!==id); render(); toast('Album deleted (photos stay in the gallery)'); } else { t.dataset.sure = '1'; t.textContent = 'Tap again: delete album'; } }, aiuse:()=>openAiUsage(), aiwho:()=>{ ls.set('fh-aiwho', !ls.get('fh-aiwho', false)); openSettings(); },
     aiforce:()=>{ const ids = ['', ...aiUse.providers.map(p => p.id)], f = ls.get('fh-aiforce', ''); ls.set('fh-aiforce', ids[(ids.indexOf(f)+1) % ids.length]); openAiUsage(true); },
@@ -1976,7 +2038,7 @@ function snapshot(q = ''){
     `This month so far: spent ${fmt0(m.out)}, income ${fmt0(m.inc)}${budTot?`, budget ${fmt0(budTot)}`:', no budget set'}${over.length?`; over budget: ${over.join(', ')}`:''}.`,
     babySnap(),
     `Last grocery order: ${lo ? `${lo.store} on ${lo.date}, ${(lo.items||[]).length} lines, total ${fmt(lo.total)} (use order_items for the lines)` : 'none imported'}.`,
-    `Family notes (shared)${(S.home.memory||[]).length > 6 ? ', the ones that matter here' : ''}: ${memoryFor(q) || 'none'}`, myMem.length ? `${nm(me.uid)}'s private notes (only ${nm(me.uid)} sees these; never repeat them to anyone else): ${memoryFor(q, myMem, (S.home.memory||[]).length)}` : ''
+    `Family notes (shared)${(S.home.memory||[]).length > 6 ? ', the ones that matter here' : ''}: ${memoryFor(q) || 'none'}`, !chatShared && myMem.length ? `${nm(me.uid)}'s private notes (only ${nm(me.uid)} sees these; never repeat them to anyone else): ${memoryFor(q, myMem, (S.home.memory||[]).length)}` : ''
   ].filter(Boolean).join('\n');
 }
 // everyday words -> app categories (grocery products, spending)
@@ -2307,7 +2369,7 @@ async function runTool(name, input, log = []){
       budget:h.budget || {}, cashCushion:h.buffer ?? null, cashEntered:h.cash || null, giftBudgets:h.giftBudget || {}, debtPlan:h.debtPlan || {}, mealPrefs:h.mealPrefs || {},
       payeeRules:(h.rules || []).length, latestMoneyReview:h.review ? { date:h.review.date, alerts:h.review.alerts, ideas:h.review.ideas } : null,
       weeklyCheckinDone:!!(h.checkins || {})[safe(weekId)], safetyChecklist:SAFETY.map(([k, l]) => `${l}: ${(h.safety || {})[k] ? 'done' : 'not yet'}`),
-      taxSlips:h.taxSlips || {}, familyNotes:h.memory || [], myPrivateNotes:myMem, askingNow:nm(me.uid) });
+      taxSlips:h.taxSlips || {}, familyNotes:h.memory || [], myPrivateNotes:chatShared ? 'not shown in a shared chat' : myMem, askingNow:nm(me.uid) });
   }
   if (name==='know'){ const t = knowText(String(inp.topic||'').toLowerCase().trim()); return t || `Topics: ${knowTopics().join(', ')}`; }
   if (name==='memories'){
@@ -2667,18 +2729,18 @@ async function claimHeld(id, state){
   return runTransaction(fs, async tx => { const s = await tx.get(ref('chat', id)); if (!s.exists() || s.data().pendingState!=='waiting') return false; tx.update(ref('chat', id), { pendingState:state, claimedBy:me.uid }); return true; });
 }
 async function confirmHeld(id, yes){
-  const m = chatMsgs.find(x => x.id===id); if (!m || m.pendingState!=='waiting' || claiming.has(id)) return;
+  const m = allMsgs().find(x => x.id===id); if (!m || m.pendingState!=='waiting' || claiming.has(id)) return;
   claiming.add(id); m.pendingState = yes ? 'running' : 'cancelled'; render();
   try {
-    let ok; try { ok = await claimHeld(id, yes ? 'running' : 'cancelled'); }
+    let ok; try { ok = isShared(m.thread||'main') ? await claimHeld(id, yes ? 'running' : 'cancelled') : true; }
     catch (e){ m.pendingState = 'waiting'; render(); toast('Confirm needs an internet connection. Try again when you are online.'); return; }
     if (!ok){ toast('Already handled on the other phone'); return; }
-    aiLog('confirm', { id, result:yes ? 'claimed' : 'cancelled' }); if (!yes) return;
+    aiLog('confirm', { id, result:yes ? 'claimed' : 'cancelled' }); if (!yes){ if (!isShared(m.thread||'main')){ const { id:_, ...r } = m; cw(id, { ...r, pendingState:'cancelled' }); } return; }
     const { id:_, ...rest } = m, log = [], errs = [];
     for (const p of m.pending){ let a = {}; try { a = JSON.parse(p.args||'{}'); } catch {} try { await runTool(p.name, a, log); } catch (e){ errs.push(`${p.label}: ${e?.message||e}`); } }
     if (log.length) chatUndo[id] = log.map(l => l.undo);
     const upd = { ...rest, pendingState:'confirmed', changes:[...(m.changes||[]), ...log.map(l => l.label)], ...(errs.length ? { pendingErr:errs.join('; ').slice(0, 300) } : {}) };
-    Object.assign(m, upd); render(); wNow('chat', id, upd);
+    Object.assign(m, upd); render(); cw(id, upd, true);
     aiLog('confirm', { id, result:'confirmed', ran:log.length, errors:errs.length });
     toast(errs.length ? 'Some changes failed' : 'Done', !!log.length);
     if (log.length) undoFn = () => log.slice().reverse().forEach(l => l.undo());
@@ -2722,7 +2784,7 @@ async function askAI(text){
     if (cmd[1].toLowerCase()==='use') ls.set('fh-aiforce', v==='all' ? '' : v);
     else { const x = ls.get('fh-aifail', []); ls.set('fh-aifail', !v || v==='none' ? [] : x.includes(v) ? x.filter(y => y!==v) : [...x, v]); }
     toast(`Test: only ${ls.get('fh-aiforce', '') || 'all'}, fake limits: ${ls.get('fh-aifail', []).join(', ') || 'none'}`); return; }
-  if (!chatOn() || busy || !me || !hid) return; busy = true; tab = 'ask'; askView = 'chat';
+  if (!chatOn() || busy || !me || !hid) return; busy = true; tab = 'ask'; askView = 'chat'; chatJump = true;
   const th = thread(), who = nm(me.uid), now = Date.now();
   // History: only the last few questions (12 h), not the assistant's answers, so it re-checks instead of copying an old
   // (possibly wrong) answer. A reply like "yes, add those" gets the last answer too, since it refers to that proposal.
@@ -2734,8 +2796,9 @@ async function askAI(text){
   const msgs = [{ role:'user', content:chatInput(`${who}: ${text}`, asked, lastA, refers) }];
   const uid = newId(), aid = newId();
   // not awaited: offline, Firestore keeps the write in its local cache and only confirms when back online
-  Promise.all([ w('chat', uid, { thread:th, role:'user', text, by:me.uid, at:now }), w('chat', aid, { thread:th, role:'assistant', text:'', status:'thinking', by:me.uid, at:now+1 }) ]).catch(() => {});
-  if (hubOn() && members().length > 1) bankCall('/notify-chat', { text }).catch(() => {});
+  chatShared = isShared(th);
+  Promise.all([ cw(uid, { thread:th, role:'user', text, by:me.uid, at:now }), cw(aid, { thread:th, role:'assistant', text:'', status:'thinking', by:me.uid, at:now+1 }) ]).catch(() => {});
+  if (chatShared && hubOn() && members().length > 1) bankCall('/notify-chat', { text }).catch(() => {});
   render();
   const log = [], held = []; let out = { status:'done' }; aiLastBy = '';
   try { out.text = plainText(await converse(CHAT_SYS(), msgs, { log, confirm:held, compact:true, check:true })); }
@@ -2755,7 +2818,7 @@ async function askAI(text){
     const kept = String(out.text||'').split(/(?<=[.!?])\s+/).filter(x => !/\b(i('ve| have)|i just|has been|have been|is now|are now|done)\b/i.test(x)).join(' ').trim();
     out.text = `${kept ? kept + '\n\n' : ''}Tap Confirm to make ${held.length > 1 ? 'these changes' : 'this change'}, or Cancel.`; }
   if (held.length){ out.pending = held.map(p => ({ name:p.name, args:JSON.stringify(p.args), label:String(p.label).slice(0, 200) })); out.pendingState = 'waiting'; }
-  wNow('chat', aid, { thread:th, role:'assistant', by:me.uid, at:now+1, ...out, text:String(out.text||'Done.').slice(0, 8000) }).catch(() => {});
+  cw(aid, { thread:th, role:'assistant', by:me.uid, at:now+1, ...out, text:String(out.text||'Done.').slice(0, 8000) }, true).catch(() => {});
   busy = false; render();
 }
 async function getBrief(btn){
