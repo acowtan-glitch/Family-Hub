@@ -112,6 +112,8 @@ jobs:
       - name: Install and build web app
         run: |
           npm ci
+          # test branches: WebView debugging on, so the agent can inspect the app over adb (never on main)
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then jq '.android.webContentsDebuggingEnabled = true' capacitor.config.json > cc.json && mv cc.json capacitor.config.json; fi
           npm run build
           npx cap sync android
 

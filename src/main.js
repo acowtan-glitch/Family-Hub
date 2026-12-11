@@ -1787,6 +1787,8 @@ function splitArgs(s){
 // AI request log, console (logcat) only: size, time, tools, errors. Test builds (VITE_AI_DEBUG) also dump the full request.
 const AI_DEBUG = import.meta.env.VITE_AI_DEBUG === '1';
 function aiLog(tag, o){ try { console.log(`[ai] ${tag} ${JSON.stringify(o)}`); } catch {} }
+// Test builds only: lets the agent read the app's state over Chrome DevTools (WebView debugging is on only in ai/** builds).
+if (AI_DEBUG) window.__fh = { S, render:() => render(), get me(){ return me; }, get tab(){ return tab; }, set tab(v){ tab = v; render(); } };
 function aiDump(body){ if (!AI_DEBUG) return; const s = JSON.stringify(body); for (let i = 0; i < s.length; i += 3000) console.log(`[ai-dump ${Math.floor(i/3000)}] ${s.slice(i, i+3000)}`); }
 // AI debug view (Settings > AI debug, off by default): the last 10 exchanges kept in memory on this phone only, never uploaded.
 let aiDbgOn = ls.get('fh-aidebug', false);
