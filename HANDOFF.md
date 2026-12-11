@@ -4,6 +4,11 @@ Read this first (rules: `AGENTS.md`). Keep under ~200 lines; replace stale text 
 Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md` (local, private).
 
 ## 1. Current state (update every session)
+- **Branch ai/people (2026-12-11, awaiting OK to merge):** each person has a private assistant memory
+  (`users/{uid}.memory`, `myMem`; Settings: Make private / Share), Ask AI knows who is asking and whose pay/calendar is
+  whose; Pay shows your own pay first and asks "Whose pay is X?"; Create/Join a family wording. Today money box =
+  bank balance - bills before the next paycheque + other deposits (`payWindow`; money_view payday uses the same).
+  Phone calendars re-read on return to the app (`loadPhoneCal('resume')`), new phone calendars picked up, event counts.
 - **2026-12-10 merged ai/revamp:** schedule + money first, phone calendars, pay reading, Memories (R2), Settings >
   Usage, smarter Ask AI with chat list (§12). Natalie's phone updates from the /releases/latest APK link.
 - On main: Ask AI overhaul (§9), free AI provider chain (§10), Firestore read fixes (§8, Settings > Database use).
@@ -77,6 +82,8 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
 3. Optimization pass of main.js (split views into modules; `cal.js` and `money.js` are the start).
 
 ## 8. Decisions
+- 2026-12-11: assistant memory split: family notes stay in `households/{hid}.memory`; personal notes in `users/{uid}.memory`
+  (only that person can read; existing rules already allow it). remember tool has scope me|family.
 - 2026-12: Cloudflare + Firestore live sync kept (user likes it). AI: free Gemma on Workers AI; Claude optional via
   the user's own key through the relay (key never in the app bundle).
 - 2026-12: Grocery classification = learned corrections -> local rules -> Gemma (only for unknowns).
