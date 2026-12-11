@@ -714,7 +714,7 @@ function vAsk(){
   // oldest first, the box at the bottom; the chat opens scrolled to the newest message (keyboard stays closed)
   return `<button class="back" data-act="chats">‹ Chats</button>
   <h2 style="margin-top:4px"><span>${ms.length ? esc(String((ms.find(m => m.role==='user')||{}).text || 'Chat').slice(0, 40)) : 'New chat'}</span><span class="acts" style="margin:0">${invite}${aiDbgOn?'<button class="btn sm ghost" data-act="aidbgview">Debug</button>':''}</span></h2>
-  <p class="muted" style="margin:-6px 4px 10px;font-size:13px">${shared ? `Shared with ${esc(inChat.map(nm).join(' & ') || 'your family')}: everyone in it sees new messages live.` : 'Private: only on this phone.'}</p>
+  <p class="muted" style="margin:-6px 4px 10px;font-size:13px">${shared && inChat.length ? `Shared with ${esc(inChat.map(nm).join(' & '))}: everyone in it sees new messages live.` : shared ? 'Private: only you have used this chat.' : 'Private: only on this phone.'}</p>
   <div class="chat" id="chat">${chatWithDays(ms) || `<div class="card muted">${noAI()?'The assistant needs the hub server (bank connection) or a Claude key in Settings.':`Tell me what happened or what you need, and I’ll update the hub: “bought shoes for $50”, “we switched to Freedom Mobile at $45 a month”, “plan dinners for the week”. Every change shows here with an Undo.${two?` This chat is shared: ${esc(members().map(nm).join(' and '))} both see it live, so you can plan together from anywhere.`:''}`}</div>`}</div>
   ${ms.length ? '' : `<div class="chips">${['When is my next pay and how much?','What bills are due before payday?','What does our week look like?','How are we doing on budget this month?','Where did our money go this week?','Which bills could we cut or lower?'].map(q => `<button data-act="chip">${esc(q)}</button>`).join('')}</div>`}
   <form class="ask dock" data-form="ask"><input id="askI" placeholder="${noAI()?'AI is off':'Ask or tell me something…'}" autocomplete="off" aria-label="Ask the assistant" ${noAI()?'disabled':''}>${noAI()?'':micBtn('askI')}<button class="btn sm" ${!noAI()&&!busy?'':'disabled'}>${busy?'…':'Send'}</button></form>`;
@@ -723,7 +723,7 @@ function vChats(){
   const ts = chatThreads(), hm = at => { const d = new Date(at), k = ymd(d); return k===today() ? d.toLocaleTimeString('en-CA', { hour:'numeric', minute:'2-digit' }) : d.toLocaleDateString('en-CA', { month:'short', day:'numeric' }); };
   return `<h2 style="margin-top:4px">Ask your hub</h2>
   <button class="btn" data-act="newchat" style="width:100%;margin-bottom:12px">＋ New chat</button>
-  ${ts.length ? `<div class="list">${ts.map(t => `<button class="row" data-act="openchat" data-id="${esc(t.id)}"><span class="main"><span class="t">${t.unseen ? '<span class="dot"></span>' : ''}${esc(t.title)}${t.shared ? ` <small class="muted">· shared${t.with.length ? ' with ' + esc(t.with.map(nm).join(' & ')) : ''}</small>` : ''}</span><span class="m">${esc(String(t.last?.status==='thinking' ? 'Thinking…' : (t.last?.text || '')).replace(/\s+/g, ' ').slice(0, 80))}</span></span><span class="amt muted" style="font-size:12px">${hm(t.at)}</span></button>`).join('')}</div>` : '<div class="card muted">No chats yet. Start one: ask about money, the calendar, or tell it something to remember.</div>'}`;
+  ${ts.length ? `<div class="list">${ts.map(t => `<button class="row" data-act="openchat" data-id="${esc(t.id)}"><span class="main"><span class="t">${t.unseen ? '<span class="dot"></span>' : ''}${esc(t.title)}${t.shared && t.with.length ? ` <small class="muted">· shared with ${esc(t.with.map(nm).join(' & '))}</small>` : ''}</span><span class="m">${esc(String(t.last?.status==='thinking' ? 'Thinking…' : (t.last?.text || '')).replace(/\s+/g, ' ').slice(0, 80))}</span></span><span class="amt muted" style="font-size:12px">${hm(t.at)}</span></button>`).join('')}</div>` : '<div class="card muted">No chats yet. Start one: ask about money, the calendar, or tell it something to remember.</div>'}`;
 }
 let chatJump = false; // open a chat at its newest message
 function render(){
@@ -1733,9 +1733,10 @@ const PALETTES = { Harbour:{ band:'#0e4f5c', acc:'#ff6b4a', hi:'#13697a' }, Fore
 function applyColours(){
   const c = ls.get('fh-colors', {}), r = document.documentElement;
   r.dataset.theme = c.theme || ''; if (!c.theme) delete r.dataset.theme;
-  if (c.band){ r.style.setProperty('--band', c.band); r.style.setProperty('--band2', `color-mix(in srgb, ${c.band} 80%, white)`); } else { r.style.removeProperty('--band'); r.style.removeProperty('--band2'); }
+  if (c.band){ r.style.setProperty('--band', c.band); r.style.setProperty('--band', `light-dark(${c.band}, color-mix(in srgb, ${c.band} 75%, black))`); r.style.setProperty('--band2', `color-mix(in srgb, ${c.band} 80%, white)`); } else { r.style.removeProperty('--band'); r.style.removeProperty('--band2'); }
   if (c.acc){ r.style.setProperty('--acc', c.acc); r.style.setProperty('--acc2', `color-mix(in srgb, ${c.acc} 16%, var(--card))`); } else { r.style.removeProperty('--acc'); r.style.removeProperty('--acc2'); }
-  if (c.hi) r.style.setProperty('--hi', c.hi); else r.style.removeProperty('--hi');
+  // dark mode gets a lighter version of the highlight, so text and buttons stay readable
+  if (c.hi) r.style.setProperty('--hi', `light-dark(${c.hi}, color-mix(in srgb, ${c.hi} 50%, white))`); else r.style.removeProperty('--hi');
   document.querySelector('meta[name=theme-color]')?.setAttribute('content', c.band || '#0e4f5c');
 }
 applyColours();

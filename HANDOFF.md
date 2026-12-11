@@ -14,6 +14,10 @@ Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\L
   keeps only $-alerts) -> `takeAlert`/`parseAlert` -> txns `source:'notif', pending:true` (merchant, marks a matching bill
   paid with `alertPaid`); Worker `/sync` replaces the alert with the bank record (alertId carried pending->posted, no
   double bill move), client `matchAlerts` does the same for records already there. Today box adds alerts since lastSync.
+- ai/people also: Ask AI chats private to the phone (localStorage `fh-pchat`, `cw()` writes where the chat lives);
+  Invite moves a chat to Firestore `chat` + `home.sharedChats[thread].members` (live for both; private notes left out
+  via `chatShared`). Older Firestore chats show to whoever took part. Box at the bottom, opens at the newest message
+  (`chatJump`), no autofocus. Settings > Colours (`fh-colors`, `applyColours`, per phone).
 - **2026-12-10 merged ai/revamp:** schedule + money first, phone calendars, pay reading, Memories (R2), Settings >
   Usage, smarter Ask AI with chat list (§12). Natalie's phone updates from the /releases/latest APK link.
 - On main: Ask AI overhaul (§9), free AI provider chain (§10), Firestore read fixes (§8, Settings > Database use).
@@ -87,6 +91,8 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
 3. Optimization pass of main.js (split views into modules; `cal.js` and `money.js` are the start).
 
 ## 8. Decisions
+- 2026-12-11: Ask AI chats are private to the phone (never leave it) until shared with Invite; shared chats live in
+  `households/{hid}/chat`. Uninstalling the app loses private chats (user asked for phone-private).
 - 2026-12-11: assistant memory split: family notes stay in `households/{hid}.memory`; personal notes in `users/{uid}.memory`
   (only that person can read; existing rules already allow it). remember tool has scope me|family.
 - 2026-12: Cloudflare + Firestore live sync kept (user likes it). AI: free Gemma on Workers AI; Claude optional via
