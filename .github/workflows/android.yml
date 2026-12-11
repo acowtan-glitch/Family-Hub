@@ -68,8 +68,8 @@ jobs:
           if [ "$GITHUB_REF" != "refs/heads/main" ]; then ENVARG="--env test"; NAME="family-hub-bank-test"; else ENVARG=""; NAME="family-hub-bank"; fi
           # Memories: family photos live in a private R2 bucket (free 10 GB). Bound only if it exists, so a token without
           # R2 rights still deploys everything else (the app then says photo storage isn't set up).
-          if npx --yes wrangler@4 r2 bucket create family-hub-photos > "$RUNNER_TEMP/r2.txt" 2>&1 || grep -qi "already exists" "$RUNNER_TEMP/r2.txt"; then
-            printf '\n[[r2_buckets]]\nbinding = "PHOTOS"\nbucket_name = "family-hub-photos"\n\n[[env.test.r2_buckets]]\nbinding = "PHOTOS"\nbucket_name = "family-hub-photos"\n' >> wrangler.toml
+          if npx --yes wrangler@4 r2 bucket create photostorage > "$RUNNER_TEMP/r2.txt" 2>&1 || grep -qi "already exists" "$RUNNER_TEMP/r2.txt"; then
+            printf '\n[[r2_buckets]]\nbinding = "PHOTOS"\nbucket_name = "photostorage"\n\n[[env.test.r2_buckets]]\nbinding = "PHOTOS"\nbucket_name = "photostorage"\n' >> wrangler.toml
           else echo "::warning::No photo bucket (the Cloudflare token may lack R2 rights): $(grep -v "^ *$" "$RUNNER_TEMP/r2.txt" | grep -iv "wrangler\|─\|npm" | tr "\n" " " | tail -c 400)"; fi
           npx --yes wrangler@4 deploy $ENVARG
           umask 077

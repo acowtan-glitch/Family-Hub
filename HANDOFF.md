@@ -113,7 +113,7 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   "Government benefits". Android permission READ_CALENDAR (read-only). WebView debugging only in ai/** test builds.
   Memories: collections `photos/{id}` {takenAt, date, w, h, lat?, lon?, place, album, status new|asked|sorted, ask,
   dateFrom photo|file, by} and `albums/{id}` {title, cover, from, to, place}; image bytes only in private R2 bucket
-  `family-hub-photos` (binding PHOTOS, shared by live and test Workers) behind the member check. Place names: rounded
+  `photostorage` (binding PHOTOS, shared by live and test Workers) behind the member check. Place names: rounded
   coordinates (about 100 m) to OpenStreetMap Nominatim through the Worker; the photo itself never leaves Cloudflare.
 - 2026-12 (branch ai/baby-mode): household `family` map gains `bag` {key:true}, `ctx` [{s,e} ms, last 60, 24 h],
   `go` {hosp, hospPhone, care, carePhone, sit1, sit1Phone, sit2, sit2Phone, notes}, `born`, `dueWas`. Written by dotted
@@ -196,7 +196,7 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
 - Debts cap their bills in the calendar: none after `ends` or once `left` is paid; the last shows the remainder.
 - Memories (More > Memories, `vMemories`, helpers `src/photos.js`): camera (`capture`) or gallery picker -> EXIF
   date/GPS read on the phone -> resized (2048 px + 480 px thumb, EXIF dropped by the re-encode) -> Worker
-  `/photo-put` into private R2 `family-hub-photos` at `{hid}/{id}.jpg` (members only; `/photo-get`, `/photo-del`;
+  `/photo-put` into private R2 `photostorage` at `{hid}/{id}.jpg` (members only; `/photo-get`, `/photo-del`;
   phones cache in Cache Storage `fh-photos`). `/geo` sends rounded coordinates to OpenStreetMap Nominatim, cached.
   Photos close in time/place -> assistant chat message (`kind:'photoAsk'`) "make an album or keep in the gallery?".
   Albums play full screen (`playAlbum`: title card, pan/zoom, crossfades, date/place captions). AI tool `memories`.
