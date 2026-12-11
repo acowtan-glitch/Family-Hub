@@ -39,7 +39,7 @@ export function forecast({ start, bills, txns, today, days = 30, pays = [], caps
   for (const p of pays) {
     const key = payeeKey(p.name), rep = PER_MONTH[p.repeat] ? p.repeat : 'weekly'; if (!key) continue; payKeys.add(key);
     const seen = deposits.filter(t => payeeKey(t.note) === key).sort((a, b) => a.date.localeCompare(b.date));
-    const auto = seen.length ? r2(median(seen.slice(-3).map(t => +t.amount))) : 0, amt = +p.amount > 0 ? r2(+p.amount) : auto;
+    const auto = seen.length ? r2(median(seen.slice(-6).map(t => +t.amount))) : 0, amt = +p.amount > 0 ? r2(+p.amount) : auto;
     let d = p.next || (seen.length ? nextDue(seen.at(-1).date, rep) : null), n = 0;
     if (d) { while (d < today && n++ < 60) d = nextDue(d, rep); if (d === today && seen.some(t => t.date === today)) d = nextDue(d, rep); }
     incomes.push({ label: p.name, repeat: rep, amount: amt, auto, next: d, seen: seen.length });

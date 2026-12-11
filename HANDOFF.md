@@ -4,6 +4,7 @@ Read this first (rules: `AGENTS.md`). Keep under ~200 lines; replace stale text 
 Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md` (local, private).
 
 ## 1. Current state (update every session)
+- **Branch ai/revamp (2026-12-10, awaiting the user's OK to merge):** app re-centred on schedule + money (§12).
 - On main: Ask AI overhaul (§9), free AI provider chain (§10), Firestore read fixes (§8, Settings > Database use).
 - **2026-12-07 merged:** meal plan from real recipes (§11); Money > Debt additions (a loan by payment + last payment
   date via `balanceFromEnd`, "leaves out N loans" on the debt-free date, lender-date warning); "Read a statement"
@@ -59,27 +60,20 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
 2. adb lives in the TEV3 toolchain folder (path in LOCAL_NOTES; just use the binary, touch nothing else there).
    Find the port: TCP-scan the phone's Tailscale IP ports 30000–50000, then `adb connect ip:port`.
 3. Git Bash: prefix `MSYS_NO_PATHCONV=1` and use Windows paths for `adb push`/`install`.
-4. Verify cheaply (user asked to keep usage lean): prefer `adb logcat -d | grep -i capacitor`,
-   `adb shell dumpsys package com.familyhub.app | grep versionName`, `adb shell uiautomator dump` + read the XML.
-   Screenshots only when layout itself matters, and downscale them.
-5. Web console: `adb logcat -d -s Capacitor/Console`. Release builds print nothing there unless `capacitor.config.json`
-   has `"loggingBehavior": "production"` (set it on a test branch only, revert before merging). The app logs `[ai] done`
-   (time, tools, held writes), `[ai] fixed-calls`, `[ai] confirm` and `[sync] server confirmed ...` lines.
-   Settings > "AI debug" (off by default, this phone only) keeps the last 10 exchanges: prompt, tool calls, the exact
-   tool results Gemma got, replies, timing; Ask AI shows a Debug button while it is on. Read it with uiautomator.
-   Helper scripts (ask.py: ask + time + record; ui.sh/tap.sh/top.sh; collect.sh reads a long sheet) are private, in
-   `C:\Users\ACowt\Family Hub\tools\` (they hold the phone address). Never tap below y=2200 (system nav bar).
-7. Driving the UI: tap only after a fresh uiautomator dump and after checking `dumpsys activity activities |
-   grep topResumedActivity` is com.familyhub.app (otherwise taps land in other apps). Lists scroll, so re-dump
-   right before each tap. Keyevent 111 (Esc) and 4 (Back) now trigger `window.fhBack` (close sheet / go to Today).
-   The off-screen postal input reports EditText bounds [0,0][0,0]: skip it. With the keyboard up, sheets move above it.
-   Chat with the AI shares one thread with the other phone: don't press "New chat" while testing.
+4. Verify cheaply: test builds (ai/**) have WebView debugging, so `python -I tools/js.py "<js>"` reads the app's state
+   (`window.__fh.S`, `__fh.tab = 'plan'`) and `document.querySelector('#view').innerText` without tapping. Otherwise
+   `adb shell uiautomator dump` + read the XML. Screenshots only when layout matters, downscaled.
+5. Logs: `adb logcat -d -s Capacitor/Console` (release builds need `"loggingBehavior": "production"` on a test branch).
+   Settings > "AI debug" keeps the last 10 AI exchanges on that phone. Helper scripts (private, hold the phone address):
+   `C:\Users\ACowt\Family Hub\tools\` (js.py, syncheck.py, ci.sh, ask.py, ui.sh/tap.sh). Never tap below y=2200.
+7. Taps: only after a fresh uiautomator dump and checking `topResumedActivity` is com.familyhub.app. Back/Esc call
+   `window.fhBack`. Ask AI shares one thread with the other phone: never press "New chat" while testing.
 6. Test files (order pages, exports) go to `/sdcard/Download` via `adb push`; they stay on the PC outside the repo.
 
 ## 7. Next steps (user chooses)
-1. Meal planner from real recipes only (TheMealDB + import from link + family recipes); research done, waiting for OK.
-2. PC Express regular shelf prices via the Worker, to raise cheapest-store coverage for No Frills/Superstore/Zehrs.
-3. Optimization pass of main.js (split views into modules).
+1. Pay & Tax (PDF paystubs, ADP reader, CPP/EI across employers, tax estimate, tax pack) — user sends the prompt.
+2. PC Express regular shelf prices via the Worker (cheapest-store coverage).
+3. Optimization pass of main.js (split views into modules; `cal.js` and `money.js` are the start).
 
 ## 8. Decisions
 - 2026-12: Cloudflare + Firestore live sync kept (user likes it). AI: free Gemma on Workers AI; Claude optional via
@@ -92,7 +86,6 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   looks everything else up with read tools. In the chat, every write tool waits for the user's Confirm tap (the
   quick-add bar still writes at once, with Undo). History = earlier questions only (no old answers to copy).
   Free Gemma passes the stress test with tools, so the Claude relay stays optional (no "smart mode" needed yet).
-
 - 2026-12 (branch ai/meal-plan): meal plan = collection `meals` (doc id `YYYY-MM-DD-dinner|lunch`: date, slot, name,
   mins, servings, ingredients [{name, qty, unit g|ml|each, staple}], steps, locked). Preferences in household field
   `mealPrefs`. Items gained `boughtOn`, `openedOn`, and plan notes `need`, `needText`, `store`, `price`, `deal`,
@@ -103,21 +96,21 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   category, cuisine, mealdbId, ingredients [{name, qty, unit g|ml|each|null, staple, text}] (old docs: plain strings,
   parsed on read), steps. Meals add recipeId, source, url, site, image, protein, style. TheMealDB key: Worker secret
   `MEALDB_KEY` (GitHub secret, optional). Personal use: one page per import, always credited and linked.
-
 - 2026-12 (branch ai/meal-plan): Firestore reads. App listens to `txns` with `date >= 1st of the month ~92 days ago`
   (forecast 60 d, leaks 90 d, week summary 8 weeks all fit); `needTx(from)` / `ensureTxns(from)` fetch older months for
   month view, tax, debts, Ask AI tools, statement import (from the phone cache if already fetched today). Read counts per
   phone in localStorage, shared via `households/{hid}/meta/reads-{Pacific day}` (one write per 10 min). Worker: verified
   token -> uid and membership remembered in memory up to 10 min (never past token expiry; only positive results);
   AI usage/state cached 20-30 s; Worker reads/writes counted into `fsUsage/{day}` (one write per minute), `/fs-usage`.
-
 - 2026-12 (branch ai/debt-plan): `debts` docs gain `ends` (last payment date) and `estBal` (balance worked out from
   payment + ends at the loan's rate). No rules change.
-
 - 2026-12 (branch ai/loan-import): loan statements are read by the Worker, not stored: a PDF becomes text with Workers
   AI `toMarkdown` (free) and goes through the free chain with `LOAN_SCHEMA`; photos go to Cloudflare vision. The prompt
   asks only for loan figures (no account numbers, names, addresses). Nothing new in Firestore beyond the debt fields.
-
+- 2026-12 (branch ai/revamp): new collection `calShare/{uid}` {events:[{id,date,endDate,time,endTime,title,loc,allDay,
+  calName}], at} = phone-calendar events a member chose to share (no rules change: generic `{coll}`). Household gains
+  `incomeNames` {payerKey:{label, who, kind pay|benefit|regular}}, `ownNames`, `notOwn`. New income category
+  "Government benefits". Android permission READ_CALENDAR (read-only). WebView debugging only in ai/** test builds.
 - 2026-12 (branch ai/baby-mode): household `family` map gains `bag` {key:true}, `ctx` [{s,e} ms, last 60, 24 h],
   `go` {hosp, hospPhone, care, carePhone, sit1, sit1Phone, sit2, sit2Phone, notes}, `born`, `dueWas`. Written by dotted
   key (`family.ctx`...) so both phones can change different parts at once. No rules change.
@@ -139,7 +132,6 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
 - Stress test 2026-12-06 on the S26 Ultra (v53-v62, free Gemma). Exact answers with real figures are private:
   `C:\Users\ACowt\Family Hub\ai-stress-test-2026-12-06.md`. Times: median 5.3 s, average 7.1 s, slowest 27.1 s.
 
-
 ## 10. Free AI provider chain
 - `worker/src/ai.js` `PROVIDERS`, tried in order: Groq qwen3.8-27b (best answers) -> Groq gpt-oss-120b -> Cloudflare Gemma 4 26B ->
   OpenRouter gemma-4-31b-it:free (`provider.data_collection: deny`). Nemotron 3 Ultra was dropped: OpenRouter serves it
@@ -153,29 +145,16 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   The test Worker (`TEST_WORKER=1`) refuses bank link/relink/remove so a bank's Plaid webhook can't point at it. State in
   Firestore `aiChain/state` (until, why, recent answers); usage per UTC day in `aiUsage/{day}` (`calls_<id>`, `tokens_<id>`).
   All resting -> `AI_RESTING` + time -> app shows "AI is resting until HH:MM". JSON-schema calls use Groq gpt-oss or Cloudflare.
-- Keys (Worker secrets, from GitHub Actions secrets via `secret bulk`; empty = provider skipped): `GROQ_API_KEY`,
-  `OPENROUTER_API_KEY`. Neither expires unless one is set when created. Free limits: Groq 30 req/min, 1,000 req/day,
-  8k tokens/min, 200k tokens/day per model (rolling); Cloudflare 10k neurons/day (00:00 UTC = 7pm EST); OpenRouter 50
-  req/day for all free models together (00:00 UTC; 1,000/day after a one-time $10 credit, which the user declined for now).
+- Keys: Worker secrets `GROQ_API_KEY`, `OPENROUTER_API_KEY` (from GitHub secrets; empty = skipped). Free limits: Groq
+  30 req/min, 1,000/day, 8k tokens/min, 200k tokens/day per model; Cloudflare 10k neurons/day; OpenRouter 50 req/day.
 - Privacy: only providers that don't train on prompts. Gemini's free tier does (and humans may read it), so it's out.
-- App: chat uses the compact `CHAT_SYS()` + `CHAT_TOOLS` (short descriptions); tool results capped at 6,000 chars.
-  Settings > "Free AI usage" (per provider: ready/resting/no key, today's use vs limit, reset; recent answers) and
-  "Show which AI answered" (off by default). With AI debug on, that sheet can force one provider and fake a limit.
-- Tokens: a typical question = 2 calls, about 2,500 + 3,300 tokens (compact prompt + compact order_items text). Groq
-  per-minute limits (8k TPM; Qwen also counts input per minute) mean about one question a minute per Groq model; the
-  chain hands the next call to the next provider (tested: GPT-OSS limit mid-question -> Qwen finished, ~5 s, no break).
-  Groq 200k tokens/day = about 35 questions per model.
+- App: compact `CHAT_SYS()` + `CHAT_TOOLS`; tool results capped at 6,000 chars. Settings > "Free AI usage" and "Show which
+  AI answered"; with AI debug on, that sheet can force one provider and fake a limit.
+- Tokens: a question = 2 calls, ~2,500 + 3,300 tokens; Groq 8k/min means ~1 question/min per Groq model (chain moves on).
 - Testing (AI debug on): type `/use groq_qwen` (or groq_oss, cf_gemma, or_gemma, all) or `/fail <id>` / `/fail none` in
   Ask AI; not sent to the AI. Logs: `[ai] call` has `provider` and `failover`; `[ai] error` has `tried` (reasons).
-- Results 2026-12-06 (v71-v75, quick set: fruit count, "Bananas?", order total, budget, dentist (no data), add eggs):
-  | Provider | Pass | Typical time | Notes |
-  |---|---|---|---|
-  | Groq GPT-OSS 120B | 11/11 (6 quick + 5 core) | 4.8 s | terse; once mixed the forecast's lowest balance into the budget answer |
-  | Groq Qwen 3.8 27B | 6/6 | 4.8 s | best answers (names items, offers next step) |
-  | Cloudflare Gemma 4 26B | 5/6, then 3/3 banana retest | 5.0 s | once read "Bananas?" as house stock; echoed "Alex:" (now stripped) |
-  | OpenRouter Gemma 4 31B | not testable | - | "temporarily rate-limited upstream" all evening (shared free capacity) |
-  Failover: fake limits on both Groq -> Cloudflare answered, ~5 s. All exhausted -> "AI is resting until HH:MM"; a
-  short per-minute wait -> "busy for a moment, try again at HH:MM".
+- Results 2026-12-06 (v71-v75): Groq GPT-OSS 11/11, Groq Qwen 6/6 (best answers), Cloudflare Gemma 5/6 then 3/3, OpenRouter
+  untestable (rate-limited upstream); ~5 s each. Failover tested (fake limits -> next provider; all out -> "AI is resting until").
 - Money review (`reviewHousehold`) stores `review.by` (provider), `review.tried` (skipped) and `review.aiError`; Settings
   shows them under "Run the money review now" (the button only re-runs if today's review hasn't run yet).
 - Test Worker: `ai/**` pushes deploy `family-hub-bank-test` (wrangler `[env.test]`, no cron) with the same secrets.
@@ -202,15 +181,32 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   Make shopping list (preview, Confirm) merges needs per food, skips what's on the list, groups by store with price/deal.
   Cheapest store: per store subtotal, X of Y priced, unknown items, low-coverage warning, 2-store split over threshold.
   Ask AI: `meal_plan`, `where_to_shop` (read), `plan_meal` (stored recipe names only, held for Confirm).
-- Tested 2026-12-07 (v97-v103, S26 Ultra): imported by link Budget Bytes (via Share), Ontario Foodland, Natasha's
-  Kitchen; Share also from a closed app; Wikipedia -> "No recipe found" + "Type it in instead" (title + link filled);
-  TheMealDB search (free key). Plan from the library: 6 dinners in ~1 s, all stored recipes, $43.62 of $70, beef and
-  chicken twice at most; swap gave a different recipe instantly. Ask AI planned a stored recipe (held for Confirm,
-  cancelled) and refused an invented one. Not tested: "nothing fits" message, TheMealDB top-up while planning (library
-  had 55 recipes), saving a typed recipe. Old family recipes have no amounts -> estimated (marked) until edited.
-- Tested 2026-12-07 evening (v104-v105): typed recipe saved and parsed (cups->ml, cloves->g, staples), then deleted;
-  "nothing fits" message (diet note "vegan", app offline); TheMealDB top-up (dislikes beef/pork/chicken -> fish pie,
-  lentils, shrimp; diet "vegetarian" -> TheMealDB Vegetarian/Vegan categories). Fixed from those runs: an empty day
-  drops its old draft; a disliked protein also rules out its forms (pork -> sausage, bacon); top-up follows the diet;
-  plant/egg dinners up to 4 a week for vegetarian/vegan; "PKG OF 4" flyer deals read as 4-packs (3 peppers had cost
-  3 packs). Not re-tested on the phone: the 4-a-week veg cap (v106) and the pack fix (lists made earlier keep their price).
+- Tested 2026-12-07 (v97-v111, S26 Ultra): link import (Share), "No recipe found" -> type it in, TheMealDB search and top-up,
+  plan of 6 dinners in ~1 s, swap, Ask AI plan/refuse, typed recipe, "nothing fits". Old family recipes have no amounts ->
+  estimated (marked) until edited.
+
+## 12. Revamp: schedule + money first (branch ai/revamp)
+- Tabs: Today · Calendar · Money · Ask AI · More (Groceries & meals, Gifts, Baby, Family, Binder, Settings). `TAB_OF`
+  keeps More lit on screens opened from it; Back returns to More. Today = greeting, quick add, one money card
+  (`todayMoney`: safe to spend until payday, next pay, bills this week, cash-short warning), 2 cards + "more", this week
+  (`todayAhead`, paydays and bills included), briefing folded. Grocery stats/"use it up" left Today.
+- Calendar (`vPlan`, helpers `src/cal.js`): Agenda (2 weeks / month / 3 / 6 months / year, week headers past a month,
+  empty days hidden), Month grid with dots (family, phone, payday, bill) + day list, To-dos. Event repeats: none, weekly,
+  every 2 weeks, monthly, yearly + optional `until` (`occurs`). `agenda(from, days, { money })` adds paydays
+  (`payDates` from `payInfo`) and later due dates of repeating bills (`proj`). "Paydays & bills" toggle per phone.
+- Phone calendars: native `PhoneCalendarPlugin.java` (READ_CALENDAR, asked only on Connect; read-only; Instances query
+  expands repeats). Per calendar: Show (this phone only, cached in localStorage `fh-pcal-ev`) and Share (next 120 days,
+  title/time/place, to `calShare/{uid}`, written only when changed). Tap -> details, "Copy to family calendar".
+- Money > Pay (`vPay`, logic `src/money.js`): income sources read from the bank (`incomeStreams`: payer from
+  "X - Direct deposit"/"X - INTERAC e-Transfer", 3+ deposits at a steady gap, usual weekday from the live feed, typical
+  /range/last/next, missed deposits), editable name/whose/kind (`home.incomeNames`), "is this one of you?" for
+  e-transfers from a member's name (`home.ownNames` -> not income or spending; `notOwn`), paystubs, pay schedule.
+  Government deposits -> new income category "Government benefits" (Worker, statement import, and an in-app fix-up).
+  Unnamed Wealthsimple card purchases ("Prepaid Card" -> "Card purchase") get "probably <store>" from exact-amount
+  history on statements (`unnamedGuesses`). Money segments: Month · Pay · Forecast · Debt · Savings (goals + leaks);
+  Month folds bank/statements/tax away.
+- AI: snapshot + briefing get `payFacts()`; `money_view income`; transaction results carry `probably`, `ownTransfer`,
+  `pending`; CHAT_SYS explains pay questions and bank wording. Ask chips are schedule/money questions.
+- Look: plain header (no teal band), softer cards, smaller headings, teal primary buttons, active tab pill.
+- Test builds (ai/** only) turn on WebView debugging and expose `window.__fh`; the private `tools/js.py` runs JS in
+  the app over adb and `tools/syncheck.py` parse-checks JS on the phone (no Node on the PC).
