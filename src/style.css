@@ -162,3 +162,9 @@ img.broken{opacity:.2}
 .row .t .dot{display:inline-block;margin-right:6px;vertical-align:middle;background:var(--hi)}
 .chat.newest{margin-top:12px}
 form.ask{position:sticky;top:calc(env(safe-area-inset-top) + 58px);z-index:3;box-shadow:0 4px 14px rgba(0,0,0,.06)}
+
+/* on/off switch */
+.tog{flex:none;width:46px;height:28px;border-radius:14px;border:0;padding:3px;background:var(--mute);position:relative;cursor:pointer;margin-left:10px;transition:background .15s}
+.tog i{display:block;width:22px;height:22px;border-radius:50%;background:var(--card);transition:transform .15s}
+.tog.on{background:var(--hi)}
+.tog.on i{transform:translateX(18px)}

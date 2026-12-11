@@ -28,6 +28,17 @@
             </intent-filter>
         </activity>
 
+        <!-- Bank alerts -> pending transactions; Android runs it only after the person turns on Notification access -->
+        <service
+            android:name=".BankNotifService"
+            android:label="Family Hub bank alerts"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
