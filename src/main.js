@@ -226,9 +226,18 @@ function agenda(from, days, opt = {}){
     else for (const d of keys) if (occurs(e, d)){ out[d].push({k:'event',r:e,time:e.time}); hubKey.add(d+'|'+String(e.title).toLowerCase().trim()); } }
   // phone calendars: this phone's (if shown here) and what the other phones share; skip one already in the hub
   if (opt.phone !== false) for (const p of phoneAll()) for (const d of phoneDays(p)) if (out[d] && !hubKey.has(d+'|'+String(p.title).toLowerCase().trim())) out[d].push({k:'pcal',r:p,time:p.allDay?'':p.time});
-  for (const b of openBills()){ if (out[b.due]) out[b.due].push({k:'bill',r:b,time:''});
+  // A bill tied to a debt stops when the debt is paid off (its last payment date, or the balance running out), and the
+  // last payment shows only what's left.
+  const ds = opt.money ? debtsNow() : [];
+  for (const b of openBills()){
+    const debt = ds.find(d => d.keys.includes(payeeKey(b.name))), end = debt?.ends || '';
+    let left = debt && (+debt.balance > 0 || debt.estBal) ? debt.now : Infinity;
+    const take = () => { const a = Math.min(+b.amount||0, left); left -= a; return Math.round(a*100)/100; };
+    if (out[b.due]){ const a = take(); if (a > 0.005 || !debt) out[b.due].push({k:'bill',r:b,time:'',amt:a}); }
+    else if (b.due < from) take();
     // the calendar also shows later due dates of repeating bills
-    if (opt.money && b.repeat && b.repeat!=='none' && b.due) for (let d = nextDue(b.due, b.repeat), n = 0; d <= last && n < 60; d = nextDue(d, b.repeat), n++) if (out[d]) out[d].push({k:'bill',r:b,time:'',proj:true}); }
+    if (opt.money && b.repeat && b.repeat!=='none' && b.due) for (let d = nextDue(b.due, b.repeat), n = 0; d <= last && n < 60; d = nextDue(d, b.repeat), n++){
+      if ((end && d > end) || left <= 0.005) break; const a = take(); if (out[d]) out[d].push({k:'bill',r:b,time:'',proj:true,amt:a}); } }
   if (opt.money) for (const p of payDates(from, last)) if (out[p.date]) out[p.date].unshift({k:'pay',r:p,time:''});
   for (const t of S.tasks) if (!t.done && t.due){ const d = t.due<from ? from : t.due; if (out[d] && d<=last) out[d].push({k:'task',r:t,time:'',late:t.due<from}); }
   const rank = x => x.k==='pay' ? 0 : !x.time ? 1 : 2;
@@ -279,12 +288,14 @@ async function openPhoneCals(){
   let r = await PhoneCal.access({ ask:true }).catch(() => ({ granted:false }));
   if (!r.granted){ openSheet(`<h3>Phone calendars</h3><p class="muted">Family Hub needs permission to read your calendars. Allow it in Android Settings → Apps → Family Hub → Permissions → Calendar, then try again.</p><div class="acts" style="justify-content:flex-end"><button class="btn" data-act="close">OK</button></div>`); return; }
   const { calendars = [] } = await PhoneCal.calendars().catch(() => ({}));
-  const cfg = pcalCfg(), first = !cfg.on && !Object.keys(cfg.cals).length;
+  let cfg = pcalCfg(); const first = !cfg.on && !Object.keys(cfg.cals).length;
+  if (first && calendars.length){ cfg = { on:true, cals:Object.fromEntries(calendars.filter(c => c.visible).map(c => [c.id, { name:c.name, show:true, share:false }])) }; ls.set('fh-pcal', cfg); loadPhoneCal(true); }
   const rows = calendars.map(c => { const set = cfg.cals[c.id] || {}, show = first ? c.visible : set.show !== false && !!cfg.cals[c.id];
+    const show2 = first ? !!cfg.cals[c.id] : show;
     return `<div class="row" style="align-items:flex-start"><i style="width:12px;height:12px;border-radius:4px;background:${esc(c.color)};flex:none;margin-top:6px"></i><span class="main"><span class="t">${esc(c.name)}</span><span class="m">${esc(c.account||'')}</span>
-      <label class="f c" style="margin:6px 0 0"><input type="checkbox" name="show_${esc(c.id)}" ${show?'checked':''}><span>Show in Family Hub</span></label>
+      <label class="f c" style="margin:6px 0 0"><input type="checkbox" name="show_${esc(c.id)}" ${show2?'checked':''}><span>Show in Family Hub</span></label>
       <label class="f c" style="margin:4px 0 0"><input type="checkbox" name="share_${esc(c.id)}" ${set.share?'checked':''}><span>Share with ${esc(members().filter(x => x!==me.uid).map(nm).join(' & ') || 'family')}</span></label></span></div>`; }).join('');
-  openSheet(`<h3>Phone calendars</h3><p class="muted" style="margin-top:0">Family Hub only reads them; it never changes your phone's calendar. "Share" sends the next 4 months (title, time, place) so the other phone sees them too.</p>
+  openSheet(`<h3>Phone calendars</h3>${first ? '<p style="margin-top:0"><b>Connected.</b> Your calendars now show in the Calendar tab. Untick any you don’t want.</p>' : ''}<p class="muted" style="margin-top:0">Family Hub only reads them; it never changes your phone's calendar. "Share" sends the next 4 months (title, time, place) so the other phone sees them too.</p>
   <form data-form="pcal">${calendars.length ? `<div class="list">${rows}</div>` : '<div class="empty">No calendars found on this phone.</div>'}
   <div class="acts" style="justify-content:space-between">${cfg.on?'<button type="button" class="btn ghost" data-act="pcaloff">Turn off</button>':'<span></span>'}<span class="acts" style="margin:0"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn">Save</button></span></div></form>`);
   $('sheet').querySelector('form').dataset.names = JSON.stringify(Object.fromEntries(calendars.map(c => [c.id, c.name])));
@@ -324,7 +335,7 @@ function itemRow(x){
   if (x.k==='pcal'){ const r = x.r; return row(`<span class="time">${esc(r.allDay?'All day':t12(r.time))}</span><span class="main"><span class="t">${esc(r.title)}</span><span class="m">${r.mine?'Your':esc(nm(r.who))+'’s'} phone calendar${r.loc?' · '+esc(r.loc):''}</span></span>`, `data-act="pev" data-id="${esc(r.id)}"`); }
   const r = x.r, a = `data-act="edit" data-c="${x.k==='event'?'events':x.k==='bill'?'bills':'tasks'}" data-id="${esc(r.id)}"`;
   if (x.k==='event') return row(`<span class="time">${esc(t12(r.time))}</span><span class="main"><span class="t">${esc(r.title)}</span><span class="m">${esc(nm(r.who||'both'))}${r.notes?' · '+esc(r.notes):''}${r.repeat==='weekly'?' · weekly':''}</span></span>`, a);
-  if (x.k==='bill') return row(`<span class="time">Bill</span><span class="main"><span class="t">${esc(r.name)} due</span><span class="m">${x.proj?'Expected · ':''}${r.autopay?'Autopay':'Pay manually'}</span></span><span class="amt">${fmt(r.amount)}</span>`, a);
+  if (x.k==='bill') return row(`<span class="time">Bill</span><span class="main"><span class="t">${esc(r.name)} due</span><span class="m">${x.proj?'Expected · ':''}${r.autopay?'Autopay':'Pay manually'}</span></span><span class="amt">${fmt(x.amt ?? r.amount)}</span>`, a);
   return `<div class="row"><button class="chk" data-act="done" data-id="${esc(r.id)}" aria-label="Mark done"></button><span class="main"><span class="t">${esc(r.title)}</span><span class="m">${esc(nm(r.who||'both'))}${x.late?' · overdue':''}</span></span>${x.late?'<span class="tag warn">Late</span>':''}</div>`;
 }
 function billRow(b){ const n = dayDiff(today(),b.due); return `<div class="row"><span class="main" data-act="edit" data-c="bills" data-id="${esc(b.id)}" role="button" tabindex="0"><span class="t">${esc(b.name)}</span><span class="m">${n<0?'Overdue · ':''}${esc(dayLabel(b.due))} · ${esc(b.repeat||'once')}${b.autopay?' · autopay':''}</span></span><span class="amt">${fmt(b.amount)}</span><button class="btn sm ghost" data-act="pay" data-id="${esc(b.id)}">Paid</button></div>`; }
@@ -1985,7 +1996,7 @@ function splitArgs(s){
 const AI_DEBUG = import.meta.env.VITE_AI_DEBUG === '1';
 function aiLog(tag, o){ try { console.log(`[ai] ${tag} ${JSON.stringify(o)}`); } catch {} }
 // Test builds only: lets the agent read the app's state over Chrome DevTools (WebView debugging is on only in ai/** builds).
-if (AI_DEBUG) window.__fh = { S, render:() => render(), get me(){ return me; }, get tab(){ return tab; }, set tab(v){ tab = v; render(); } };
+if (AI_DEBUG) window.__fh = { S, render:() => render(), put:(c, id, b) => put(c, id, b), get me(){ return me; }, get tab(){ return tab; }, set tab(v){ tab = v; render(); } };
 function aiDump(body){ if (!AI_DEBUG) return; const s = JSON.stringify(body); for (let i = 0; i < s.length; i += 3000) console.log(`[ai-dump ${Math.floor(i/3000)}] ${s.slice(i, i+3000)}`); }
 // AI debug view (Settings > AI debug, off by default): the last 10 exchanges kept in memory on this phone only, never uploaded.
 let aiDbgOn = ls.get('fh-aidebug', false);
