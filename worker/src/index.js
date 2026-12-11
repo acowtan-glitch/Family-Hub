@@ -302,15 +302,6 @@ async function handle(req, env, ctx){
   if (req.method === 'OPTIONS') return J({});
   if (req.method === 'GET' && path === '/') return J({ ok:true, service:'family-hub-bank' });
   if (req.method !== 'POST') throw new Fail('Not found', 404);
-  // Memories videos arrive in raw 20 MB pieces (R2 multipart), so the size isn't limited by one request.
-  if (path === '/media-part'){
-    const hid = url.searchParams.get('hid') || ''; await member(env, req, hid);
-    if (!env.PHOTOS) throw new Fail('Photo storage is not set up yet.', 503);
-    const id = url.searchParams.get('id') || '', n = +url.searchParams.get('n'), up = url.searchParams.get('up') || '';
-    if (!/^[A-Za-z0-9_-]{6,40}$/.test(id) || !(n >= 1 && n <= 100) || !up) throw new Fail('Bad upload');
-    const part = await env.PHOTOS.resumeMultipartUpload(`${hid}/${id}_v`, up).uploadPart(n, await req.arrayBuffer());
-    return J({ ok:true, n, etag:part.etag });
-  }
   const body = await req.json().catch(() => ({}));
 
   // Plaid tells us when there's something new: just sync that item (the webhook carries no data we trust).
@@ -329,7 +320,7 @@ async function handle(req, env, ctx){
   // The test copy (ai/** branches) shares the live Plaid and Firestore: it must never point a bank's webhook at itself.
   if (env.TEST_WORKER && ['/link-token', '/exchange', '/relinked', '/remove'].includes(path)) throw new Fail('Bank linking is off in test builds. Use the released app.', 403);
   // Memories: photos in R2 under the household id; only members get here (checked above). JPEG only, base64 in JSON.
-  if (['/photo-put', '/photo-get', '/photo-del', '/media-start', '/media-done'].includes(path)){
+  if (['/photo-put', '/photo-get', '/photo-del'].includes(path)){
     if (!env.PHOTOS) throw new Fail('Photo storage is not set up yet.', 503);
     const id = String(body.id || ''); if (!/^[A-Za-z0-9_-]{6,40}$/.test(id)) throw new Fail('Bad photo id');
     const key = k => `${hid}/${id}${k}.jpg`;
@@ -339,15 +330,8 @@ async function handle(req, env, ctx){
         await env.PHOTOS.put(key(k), bin, { httpMetadata:{ contentType:'image/jpeg' } }); };
       await put('', body.full); await put('_t', body.thumb); return J({ ok:true });
     }
-    const vkey = `${hid}/${id}_v`;
-    if (path === '/media-start'){ const type = String(body.type || 'video/mp4'); if (!/^video\/[a-z0-9.+-]{2,30}$/i.test(type)) throw new Fail('Not a video');
-      const mp = await env.PHOTOS.createMultipartUpload(vkey, { httpMetadata:{ contentType:type } }); return J({ ok:true, up:mp.uploadId }); }
-    if (path === '/media-done'){ const parts = (Array.isArray(body.parts) ? body.parts : []).slice(0, 100).map(p => ({ partNumber:+p.n, etag:String(p.etag) }));
-      const mp = env.PHOTOS.resumeMultipartUpload(vkey, String(body.up || ''));
-      if (body.abort){ await mp.abort().catch(() => {}); return J({ ok:true }); }
-      const o = await mp.complete(parts); return J({ ok:true, size:o.size }); }
-    if (path === '/photo-del'){ await env.PHOTOS.delete([key(''), key('_t'), vkey]); return J({ ok:true }); }
-    const o = await env.PHOTOS.get(body.v ? vkey : key(body.t ? '_t' : '')); if (!o) throw new Fail('Photo not found', 404);
+    if (path === '/photo-del'){ await env.PHOTOS.delete([key(''), key('_t')]); return J({ ok:true }); }
+    const o = await env.PHOTOS.get(key(body.t ? '_t' : '')); if (!o) throw new Fail('Photo not found', 404);
     return new Response(o.body, { headers:{ 'content-type':o.httpMetadata?.contentType || 'image/jpeg', 'cache-control':'private, max-age=31536000', 'access-control-allow-origin':'*' } });
   }
   // Place name for a photo: only the rounded coordinates go to OpenStreetMap (never the photo); cached a month.

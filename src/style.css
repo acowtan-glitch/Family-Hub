@@ -158,5 +158,3 @@ img.broken{opacity:.2}
 #cine .cx{position:absolute;top:calc(14px + env(safe-area-inset-top));right:14px;z-index:3;width:42px;height:42px;border-radius:50%;border:0;background:rgba(0,0,0,.45);color:#fff;font-size:18px}
 #cine .cbar{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.15);z-index:3}#cine .cbar i{display:block;height:100%;background:#fff;transition:width .6s}
 @media(prefers-reduced-motion:reduce){#cine .fg.kb,#cine .fg.kb2{animation:none}}
-.ph{position:relative}.ph .vb{position:absolute;right:4px;bottom:4px;background:rgba(0,0,0,.6);color:#fff;font-size:11px;font-weight:700;padding:2px 6px;border-radius:8px}
-#cine video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:none}#cine video[src]{display:block}

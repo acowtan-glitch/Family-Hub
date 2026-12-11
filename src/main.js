@@ -9,7 +9,7 @@ import { parseIngredient, toIng, ingsOf, scaleRecipe, proteinOf, styleOf, isDinn
 import { allocate, leftover, storeMatch, priceContext as mealPriceCtx, priceIng, mealCost, weekBudget, plate, needsOf, compareStores, cleanMeals, sameFood, foodKey, amountText, daysLeft, NOT_FOOD, DEFAULT_STORES, MEAL_SCHEMA } from './meals.js';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { incomeStreams, ownNameSuggestions, unnamedGuesses, isOwnMove, payerOf, payerKey, BENEFIT_RE } from './money.js';
-import { readExif, readMp4, groupPhotos } from './photos.js';
+import { readExif, groupPhotos } from './photos.js';
 import { occurs, fromPhone, phoneDays, monthGrid, ymAdd, weekStart, REPEATS } from './cal.js';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { PushNotifications } from '@capacitor/push-notifications';
@@ -141,7 +141,7 @@ async function openUsage(){
   openSheet(`<h3>Usage <small>today</small></h3>
    ${bar('Assistant', aiPct, `Free daily allowance across the AI services the hub uses. Resets at ${esc(resetT)}${/\.$/.test(resetT) ? '' : '.'}${aiPct >= 100 ? ' The assistant is resting until then.' : ''}`)}
    ${bar('Sync', dbPct, 'The shared database both phones use. Resets at 3:00 a.m.')}
-   ${bar('Photos and videos', Math.min(100, Math.round(mediaBytes() / 1e8)), `${esc(fmtBytes(mediaBytes()))} of the 10 GB free storage (${S.photos.filter(p => p.type!=='video').length} photos, ${S.photos.filter(p => p.type==='video').length} videos). Not a daily limit.`)}
+   ${bar('Photo storage', Math.min(100, Math.round(mediaBytes() / 1e8)), `${esc(fmtBytes(mediaBytes()))} of the 10 GB free storage · ${esc(plural(S.photos.length, 'photo'))} (about ${S.photos.length ? esc(fmtBytes(Math.round(mediaBytes() / Math.max(1, S.photos.filter(p => p.bytes).length)))) : '150 KB'} each). Not a daily limit.`)}
    ${aiDbgOn ? '<div class="acts"><button class="btn sm ghost" data-act="aiuse">AI detail</button><button class="btn sm ghost" data-act="reads">Database detail</button></div>' : ''}
    <div class="acts" style="justify-content:flex-end"><button class="btn ghost" data-act="close">Close</button></div>`);
 }
@@ -345,13 +345,13 @@ function mountShell(){
   <div class="sheet-bg" id="sheetBg"><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div></div>
   <div class="toast" id="toast"><span id="toastT"></span><button id="toastU" hidden>Undo</button></div>
   <input type="file" id="receipt" accept="image/*" hidden><input type="file" id="orderFile" hidden><input type="file" id="stubFile" accept="image/*" hidden><input type="file" id="loanFile" accept="image/*,application/pdf,.pdf" hidden>
-  <input type="file" id="camIn" accept="image/*" capture="environment" hidden><input type="file" id="phIn" accept="image/*,video/*" multiple hidden><input type="file" id="vidIn" accept="video/*" capture="environment" hidden>
+  <input type="file" id="camIn" accept="image/*" capture="environment" hidden><input type="file" id="phIn" accept="image/*" multiple hidden>
   <input type="file" id="stmtFile" accept="application/pdf,.pdf,text/csv,.csv,text/plain" multiple hidden>`;
   $('sheetBg').addEventListener('click', e => { if (e.target.id==='sheetBg') closeSheet(); });
   $('toastU').onclick = () => { if (undoFn){ undoFn(); undoFn = null; } $('toast').classList.remove('on'); };
   $('receipt').addEventListener('change', onReceipt); $('orderFile').addEventListener('change', onOrderFile); $('stubFile').addEventListener('change', onStub); $('loanFile').addEventListener('change', onLoanFile);
   $('stmtFile').addEventListener('change', onStatement);
-  for (const k of ['camIn','phIn','vidIn']) $(k).addEventListener('change', e => { const fl = [...e.target.files]; e.target.value = ''; addPhotos(fl); });
+  for (const k of ['camIn','phIn']) $(k).addEventListener('change', e => { const fl = [...e.target.files]; e.target.value = ''; addPhotos(fl); });
 }
 function sync(state){ const d = $('dot'), t = $('syncT'); if(!d) return; d.className = 'dot'+(state==='live'?' live':state==='off'?' off':''); t.textContent = state==='live'?'Live':state==='off'?'Offline':'Syncing'; }
 window.addEventListener('online', () => sync('live')); window.addEventListener('offline', () => sync('off'));
@@ -588,65 +588,33 @@ function vMore(){
 const phCache = new Map();
 const photosSorted = () => S.photos.slice().sort((a,b) => String(b.takenAt).localeCompare(String(a.takenAt)));
 function photoBlob(id, t){
-  const key = id + (t==='v' ? '_v' : t ? '_t' : ''); if (phCache.has(key)) return phCache.get(key);
+  const key = id + (t ? '_t' : ''); if (phCache.has(key)) return phCache.get(key);
   const p = (async () => {
     let cache = null; try { cache = await caches.open('fh-photos'); const hit = await cache.match('/p/' + key); if (hit) return URL.createObjectURL(await hit.blob()); } catch {}
     const token = await auth.currentUser.getIdToken();
-    const r = await fetch(BANK_URL + '/photo-get', { method:'POST', headers:{ 'content-type':'application/json', authorization:`Bearer ${token}` }, body:JSON.stringify({ hid, id, t:t===true ? 1 : 0, v:t==='v' ? 1 : 0 }) });
+    const r = await fetch(BANK_URL + '/photo-get', { method:'POST', headers:{ 'content-type':'application/json', authorization:`Bearer ${token}` }, body:JSON.stringify({ hid, id, t:t ? 1 : 0 }) });
     if (!r.ok) throw new Error('photo ' + r.status);
-    const b = await r.blob(); if (t !== 'v' || b.size < 60e6) try { await cache?.put('/p/' + key, new Response(b, { headers:{ 'content-type':b.type || 'image/jpeg' } })); } catch {}
+    const b = await r.blob(); try { await cache?.put('/p/' + key, new Response(b, { headers:{ 'content-type':b.type || 'image/jpeg' } })); } catch {}
     return URL.createObjectURL(b);
   })();
   phCache.set(key, p); p.catch(() => phCache.delete(key)); return p;
 }
-function hydratePhotos(root = document){ root.querySelectorAll('img[data-ph]:not([src])').forEach(img => photoBlob(img.dataset.ph, img.dataset.t === '1').then(u => { img.src = u; }).catch(() => img.classList.add('broken')));
-  root.querySelectorAll('video[data-vid]:not([src])').forEach(el => photoBlob(el.dataset.vid, 'v').then(u => { el.src = u; }).catch(() => el.classList.add('broken'))); }
+function hydratePhotos(root = document){ root.querySelectorAll('img[data-ph]:not([src])').forEach(img => photoBlob(img.dataset.ph, img.dataset.t === '1').then(u => { img.src = u; }).catch(() => img.classList.add('broken'))); }
 const blobB64 = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = no; r.readAsDataURL(blob); });
 async function shrinkPhoto(bmp, max, q){
-  const W = bmp.videoWidth || bmp.width, H = bmp.videoHeight || bmp.height, k = Math.min(1, max / Math.max(W, H)), c = document.createElement('canvas'); c.width = Math.round(W*k); c.height = Math.round(H*k);
+  const W = bmp.width, H = bmp.height, k = Math.min(1, max / Math.max(W, H)), c = document.createElement('canvas'); c.width = Math.round(W*k); c.height = Math.round(H*k);
   c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); const b = await new Promise(r => c.toBlob(r, 'image/jpeg', q)); return { b64:await blobB64(b), w:c.width, h:c.height };
 }
-// A video: poster frame + size from a <video>, date/place from the MP4 header, uploaded in 20 MB pieces.
-function videoInfo(f){
-  return new Promise((ok, no) => { const v = document.createElement('video'), u = URL.createObjectURL(f); v.muted = true; v.preload = 'auto'; v.src = u; v.playsInline = true;
-    const done = (e, r) => { URL.revokeObjectURL(u); e ? no(e) : ok(r); };
-    v.onloadedmetadata = () => { v.currentTime = Math.min(1, (v.duration || 2) / 3); };
-    v.onseeked = async () => { try { done(null, { dur:Math.round(v.duration || 0), w:v.videoWidth, h:v.videoHeight, thumb:await shrinkPhoto(v, 480, 0.72) }); } catch (e){ done(e); } };
-    v.onerror = () => done(new Error('This video can’t be read on this phone')); setTimeout(() => done(new Error('Video took too long to open')), 20000); });
-}
-const VIDEO_MAX = 1.5e9, PART = 20 * 1024 * 1024;
-async function uploadVideo(id, f, prog){
-  const { up } = await bankCall('/media-start', { id, type:f.type || 'video/mp4' }), parts = [], token = await auth.currentUser.getIdToken();
-  try {
-    for (let n = 1, at = 0; at < f.size; n++, at += PART){
-      prog(at / f.size);
-      const r = await fetch(`${BANK_URL}/media-part?hid=${encodeURIComponent(hid)}&id=${id}&n=${n}&up=${encodeURIComponent(up)}`, { method:'POST', headers:{ 'content-type':'application/octet-stream', authorization:`Bearer ${token}` }, body:f.slice(at, at + PART) });
-      const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(j.error || 'Upload stopped'), { status:r.status }); parts.push({ n, etag:j.etag });
-    }
-    return (await bankCall('/media-done', { id, up, parts })).size || f.size;
-  } catch (e){ bankCall('/media-done', { id, up, abort:true }).catch(() => {}); throw e; }
-}
-const fmtBytes = n => n >= 1e9 ? `${(n/1e9).toFixed(n >= 1e10 ? 0 : 1)} GB` : n >= 1e6 ? `${Math.round(n/1e6)} MB` : `${Math.max(1, Math.round(n/1e3))} KB`;
+const fmtBytes = n => !n ? '0 MB' : n >= 1e9 ? `${(n/1e9).toFixed(n >= 1e10 ? 0 : 1)} GB` : n >= 1e6 ? `${Math.round(n/1e6)} MB` : `${Math.max(1, Math.round(n/1e3))} KB`;
 const mediaBytes = () => S.photos.reduce((a, p) => a + (+p.bytes || 0), 0);
 let phBusy = '';
 async function addPhotos(list){
-  const files = [...(list||[])].filter(f => /^(image|video)\//.test(f.type) || /\.(jpe?g|png|webp|heic|mp4|mov|3gp|webm)$/i.test(f.name)); if (!files.length) return;
+  const files = [...(list||[])].filter(f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|heic)$/i.test(f.name)); if (!files.length) return;
   if (!hubOn()){ toast('Photos need the hub server'); return; }
   let ok = 0, bad = 0;
   for (const [i, f] of files.entries()){
     phBusy = `Adding ${i+1} of ${files.length}…`; if (tab==='memories') render();
     try {
-      if (/^video\//.test(f.type) || /\.(mp4|mov|3gp|webm)$/i.test(f.name)){
-        if (f.size > VIDEO_MAX){ bad++; toast(`${f.name} is over 1.5 GB; trim it first`); continue; }
-        const head = await f.slice(0, 4e6).arrayBuffer(), tail = f.size > 4e6 ? await f.slice(Math.max(4e6, f.size - 6e6)).arrayBuffer() : new ArrayBuffer(0);
-        const ex = readMp4(head, tail), info = await videoInfo(f), id = newId();
-        await bankCall('/photo-put', { id, thumb:info.thumb.b64 });
-        const size = await uploadVideo(id, f, x => { phBusy = `Uploading video ${i+1} of ${files.length}: ${Math.round(x*100)}% of ${fmtBytes(f.size)}…`; if (tab==='memories') render(); });
-        const lm = f.lastModified ? new Date(f.lastModified) : new Date(), takenAt = ex.date || `${ymd(lm)}T${pad(lm.getHours())}:${pad(lm.getMinutes())}`;
-        put('photos', id, { type:'video', takenAt, date:takenAt.slice(0, 10), w:info.w, h:info.h, dur:info.dur, bytes:size + Math.round(info.thumb.b64.length * 0.75), orig:f.size,
-          ...(ex.lat != null ? { lat:ex.lat, lon:ex.lon } : {}), place:'', album:'', status:'new', dateFrom:ex.date ? 'photo' : 'file', added:Date.now() });
-        ok++; continue;
-      }
       const ex = /jpe?g/i.test(f.type) || /\.jpe?g$/i.test(f.name) ? readExif(await f.arrayBuffer()) : {};
       const bmp = await createImageBitmap(f, { imageOrientation:'from-image' });
       const full = await shrinkPhoto(bmp, 2048, 0.82), thumb = await shrinkPhoto(bmp, 480, 0.72); bmp.close?.();
@@ -703,17 +671,17 @@ function vMemories(){
   const asks = chatMsgs.filter(m => m.kind==='photoAsk' && !m.answer);
   const byMonth = {}; for (const p of ps.slice(0, phShow)) (byMonth[String(p.date).slice(0, 7)] ||= []).push(p);
   return backTo('more','More') + `<h2 style="margin-top:0">Memories <small>${ps.length} · ${esc(fmtBytes(mediaBytes()))}</small></h2>
-   <div class="acts"><button class="btn sm" data-act="phcam">📷 Photo</button><button class="btn sm ghost" data-act="phvid">🎥 Video</button><button class="btn sm ghost" data-act="phadd">🖼️ Add from phone</button>${albums.length ? '<button class="btn sm ghost" data-act="phplay" data-id="">▶ Play all</button>' : ''}</div>
+   <div class="acts"><button class="btn sm" data-act="phcam">📷 Take a photo</button><button class="btn sm ghost" data-act="phadd">🖼️ Add from phone</button>${albums.length ? '<button class="btn sm ghost" data-act="phplay" data-id="">▶ Play all</button>' : ''}</div>
    ${phBusy ? `<div class="card soft">${esc(phBusy)}</div>` : ''}
    ${asks.map(m => `<div class="card soft"><b>${esc(m.text)}</b>${photoAskBox(m)}</div>`).join('')}
    ${albums.length ? `<h2>Albums <small>tap to play</small></h2><div class="albums">${albums.map(a => `<div class="album"><button data-act="phplay" data-id="${esc(a.id)}" aria-label="Play ${esc(a.title)}"><img data-ph="${esc(a.cover)}" data-t="1" alt=""><span class="play">▶</span></button><button class="meta" data-act="phalbum" data-id="${esc(a.id)}"><span class="t">${esc(a.title)}</span><span class="m">${S.photos.filter(p => p.album===a.id).length} · ${esc(a.from ? short(a.from) : '')}</span></button></div>`).join('')}</div>` : ''}
-   ${ps.length ? Object.entries(byMonth).map(([k, xs]) => `<div class="day">${esc(pd(k+'-01').toLocaleDateString('en-CA', { month:'long', year:'numeric' }))}</div><div class="pgrid">${xs.map(p => `<button class="ph" data-act="phview" data-id="${esc(p.id)}"><img data-ph="${esc(p.id)}" data-t="1" alt="${p.type==='video' ? 'Video' : 'Photo'} ${esc(short(p.date))}">${p.type==='video' ? `<span class="vb">▶ ${Math.floor((p.dur||0)/60)}:${pad((p.dur||0)%60)}</span>` : ''}</button>`).join('')}</div>`).join('') + (ps.length > phShow ? '<div class="acts"><button class="btn sm ghost" data-act="phmore">Show more</button></div>' : '')
+   ${ps.length ? Object.entries(byMonth).map(([k, xs]) => `<div class="day">${esc(pd(k+'-01').toLocaleDateString('en-CA', { month:'long', year:'numeric' }))}</div><div class="pgrid">${xs.map(p => `<button class="ph" data-act="phview" data-id="${esc(p.id)}"><img data-ph="${esc(p.id)}" data-t="1" alt="Photo ${esc(short(p.date))}"></button>`).join('')}</div>`).join('') + (ps.length > phShow ? '<div class="acts"><button class="btn sm ghost" data-act="phmore">Show more</button></div>' : '')
      : '<div class="card muted">Add photos from your camera or gallery. The hub reads when (and where) each was taken, groups them, and asks whether they should become an album. Tap an album to play it like a movie.</div>'}`;
 }
 function openPhoto(id){
   const p = S.photos.find(x => x.id===id); if (!p) return;
-  openSheet(`${p.type==='video' ? `<video data-vid="${esc(id)}" class="phfull" controls playsinline></video>` : `<img data-ph="${esc(id)}" class="phfull" alt="">`}
-   <p style="margin:10px 0 2px"><b>${esc(dayLabel(p.date))}</b>${p.takenAt?.length > 10 ? ` · ${esc(t12(p.takenAt.slice(11, 16)))}` : ''}${p.dateFrom==='file' ? ' <span class="muted">(date from the file)</span>' : ''}</p>${p.place ? `<p class="muted" style="margin:0 0 8px">📍 ${esc(p.place)}</p>` : ''}${p.bytes ? `<p class="muted" style="margin:0 0 8px;font-size:12px">Uses ${esc(fmtBytes(p.bytes))}${p.orig ? ` (original ${esc(fmtBytes(p.orig))})` : ''}</p>` : ''}
+  openSheet(`<img data-ph="${esc(id)}" class="phfull" alt="">
+   <p style="margin:10px 0 2px"><b>${esc(dayLabel(p.date))}</b>${p.takenAt?.length > 10 ? ` · ${esc(t12(p.takenAt.slice(11, 16)))}` : ''}${p.dateFrom==='file' ? ' <span class="muted">(date from the file)</span>' : ''}</p>${p.place ? `<p class="muted" style="margin:0 0 8px">📍 ${esc(p.place)}</p>` : ''}${p.bytes ? `<p class="muted" style="margin:0 0 8px;font-size:12px">Stored at ${esc(fmtBytes(p.bytes))}${p.orig ? ` (original ${esc(fmtBytes(p.orig))})` : ''}</p>` : ''}
    <form data-form="phmeta" data-id="${esc(id)}"><label class="f"><span>Album</span><select name="album"><option value="">Gallery only</option>${S.albums.map(a => `<option value="${esc(a.id)}" ${p.album===a.id?'selected':''}>${esc(a.title)}</option>`).join('')}</select></label>
    <label class="f"><span>Date</span><input name="date" type="date" value="${esc(p.date||'')}"></label><label class="f"><span>Place</span><input name="place" value="${esc(p.place||'')}"></label>
    <div class="acts" style="justify-content:space-between"><button type="button" class="btn ghost" data-act="phdel" data-id="${esc(id)}" style="color:var(--warn)">Delete</button><span class="acts" style="margin:0"><button type="button" class="btn ghost" data-act="close">Close</button><button class="btn">Save</button></span></div></form>`);
@@ -735,37 +703,33 @@ function playAlbum(aid){
   if (!ps.length){ toast('No photos in this album yet'); return; } closeSheet(); closeCine();
   const el = document.createElement('div'); el.id = 'cine';
   const span = ps[0].date === ps.at(-1).date ? dayLabel(ps[0].date) : `${short(ps[0].date)} – ${short(ps.at(-1).date)}`;
-  el.innerHTML = `<div class="cl"><i class="bg"></i><i class="fg"></i><video playsinline></video></div><div class="cl"><i class="bg"></i><i class="fg"></i><video playsinline></video></div><div class="ccap"></div>
+  el.innerHTML = `<div class="cl"><i class="bg"></i><i class="fg"></i></div><div class="cl"><i class="bg"></i><i class="fg"></i></div><div class="ccap"></div>
    <div class="ctitle"><b>${esc(a?.title || 'Our memories')}</b><span>${esc(span)}${a?.place ? ' · ' + esc(a.place.split(',')[0]) : ''}</span></div><button class="cx" aria-label="Close">✕</button><div class="cbar"><i></i></div>`;
   document.body.appendChild(el); requestAnimationFrame(() => el.classList.add('in'));
   cine = { ps, i:-1, el, paused:false, t:null, layer:0, last:'' };
   el.addEventListener('click', e => { if (!cine) return; if (e.target.closest('.cx')) return closeCine(); const x = e.clientX / innerWidth;
-    if (x < 0.3) cineGo(-1); else if (x > 0.7) cineGo(1); else { cine.paused = !cine.paused; el.classList.toggle('paused', cine.paused); clearTimeout(cine.t); const v = el.querySelector('.cl.on video[src]');
-      if (v){ cine.paused ? v.pause() : v.play().catch(() => {}); } else if (!cine.paused) cine.t = setTimeout(() => cineGo(1), 1200); } });
-  photoBlob(ps[0].id, ps[0].type==='video' ? true : false).catch(() => {});
+    if (x < 0.3) cineGo(-1); else if (x > 0.7) cineGo(1); else { cine.paused = !cine.paused; el.classList.toggle('paused', cine.paused); clearTimeout(cine.t); if (!cine.paused) cine.t = setTimeout(() => cineGo(1), 1200); } });
+  photoBlob(ps[0].id).catch(() => {});
   cine.t = setTimeout(() => { el.querySelector('.ctitle')?.classList.add('out'); cineGo(1); }, 2800);
 }
 async function cineGo(step){
   const c = cine; if (!c) return; clearTimeout(c.t);
   if (c.i + step >= c.ps.length){ c.el.querySelector('.ctitle').classList.remove('out'); c.el.querySelector('.ctitle b').textContent = 'The end'; c.t = setTimeout(closeCine, 3500); return; }
   c.i = Math.max(0, c.i + step); const p = c.ps[c.i];
-  const vid = p.type==='video', poster = vid ? await photoBlob(p.id, true).catch(() => null) : null, url = await photoBlob(p.id, vid ? 'v' : false).catch(() => null); if (c !== cine) return;
+  const url = await photoBlob(p.id).catch(() => null); if (c !== cine) return;
   if (url){
-    c.layer ^= 1; const L = c.el.querySelectorAll('.cl'), cur = L[c.layer], old = L[c.layer ^ 1], ov = old.querySelector('video');
-    const cv = cur.querySelector('video'); cv.onended = null; if (ov.getAttribute('src')){ ov.pause(); setTimeout(() => { if (!old.classList.contains('on')) ov.removeAttribute('src'); }, 1300); }
-    cur.querySelector('.bg').style.backgroundImage = `url("${vid ? poster || '' : url}")`; cur.querySelector('.fg').style.backgroundImage = vid ? 'none' : `url("${url}")`;
-    if (vid){ cv.src = url; cv.currentTime = 0; cv.muted = false; cv.play().catch(() => { cv.muted = true; cv.play().catch(() => {}); });
-      cv.onended = () => { if (cine === c && !c.paused) cineGo(1); }; } else cv.removeAttribute('src');
+    c.layer ^= 1; const L = c.el.querySelectorAll('.cl'), cur = L[c.layer], old = L[c.layer ^ 1];
+    cur.querySelector('.bg').style.backgroundImage = cur.querySelector('.fg').style.backgroundImage = `url("${url}")`;
     const fg = cur.querySelector('.fg'); fg.style.setProperty('--ox', `${30 + Math.random()*40}%`); fg.style.setProperty('--oy', `${30 + Math.random()*40}%`);
     fg.classList.remove('kb', 'kb2'); void fg.offsetWidth; fg.classList.add(c.i % 2 ? 'kb2' : 'kb'); cur.classList.add('on'); old.classList.remove('on');
   }
   const cap = `${dayLabel(p.date)}${p.place ? ' · ' + p.place.split(',')[0] : ''}`, capEl = c.el.querySelector('.ccap');
   if (cap !== c.last){ c.last = cap; capEl.textContent = cap; capEl.classList.remove('show'); void capEl.offsetWidth; capEl.classList.add('show'); }
   c.el.querySelector('.cbar i').style.width = `${(c.i + 1) / c.ps.length * 100}%`;
-  const nx = c.ps[c.i + 1]; if (nx) photoBlob(nx.id, nx.type==='video' ? 'v' : false).catch(() => {});
-  if (!c.paused) c.t = setTimeout(() => cineGo(1), vid && url ? Math.min(180, (p.dur || 30) + 3) * 1000 : 5200);
+  if (c.ps[c.i + 1]) photoBlob(c.ps[c.i + 1].id).catch(() => {});
+  if (!c.paused) c.t = setTimeout(() => cineGo(1), 5200);
 }
-function closeCine(){ if (!cine) return; clearTimeout(cine.t); const el = cine.el; el.querySelectorAll('video').forEach(v => v.pause()); cine = null; el.classList.remove('in'); setTimeout(() => el.remove(), 400); }
+function closeCine(){ if (!cine) return; clearTimeout(cine.t); const el = cine.el; cine = null; el.classList.remove('in'); setTimeout(() => el.remove(), 400); }
 // ---------- sheets ----------
 function openSheet(html){ $('sheet').innerHTML = html; $('sheet').scrollTop = 0; $('sheetBg').classList.add('on'); }
 function closeSheet(){ $('sheetBg')?.classList.remove('on'); }
@@ -1684,9 +1648,11 @@ document.addEventListener('click', e => {
     copy:()=>copy(hid), copyapk:()=>copy(APK_URL),
     aidbg:()=>{ aiDbgOn = !aiDbgOn; ls.set('fh-aidebug', aiDbgOn); if (!aiDbgOn) aiTrace.length = 0; openSettings(); },
     usage:()=>openUsage(),
-    phcam:()=>$('camIn').click(), phvid:()=>$('vidIn').click(), phadd:()=>$('phIn').click(), phview:()=>openPhoto(id), phalbum:()=>openAlbum(id), phplay:()=>playAlbum(id||''),
+    phcam:()=>$('camIn').click(), phadd:()=>$('phIn').click(), phview:()=>openPhoto(id), phalbum:()=>openAlbum(id), phplay:()=>playAlbum(id||''),
     phalb:()=>answerPhotoAsk(id, true), phgal:()=>answerPhotoAsk(id, false), phmore:()=>{ phShow += 240; render(); },
-    phdel:()=>{ if (t.dataset.sure){ closeSheet(); bankCall('/photo-del', { id }).catch(() => {}); w('photos', id, null); S.photos = S.photos.filter(p => p.id!==id); render(); toast('Photo deleted'); } else { t.dataset.sure = '1'; t.textContent = 'Tap again to delete'; } },
+    phdel:()=>{ if (t.dataset.sure){ closeSheet(); bankCall('/photo-del', { id }).catch(() => {}); w('photos', id, null); S.photos = S.photos.filter(p => p.id!==id);
+      for (const m of chatMsgs.filter(m => m.kind==='photoAsk' && (m.photos||[]).includes(id))) if (!m.photos.some(x => S.photos.some(p => p.id===x))) w('chat', m.id, null);
+      render(); toast('Photo deleted'); } else { t.dataset.sure = '1'; t.textContent = 'Tap again to delete'; } },
     albdel:()=>{ if (t.dataset.sure){ closeSheet(); S.photos.filter(p => p.album===id).forEach(p => put('photos', p.id, { ...p, album:'' })); w('albums', id, null); S.albums = S.albums.filter(a => a.id!==id); render(); toast('Album deleted (photos stay in the gallery)'); } else { t.dataset.sure = '1'; t.textContent = 'Tap again: delete album'; } }, aiuse:()=>openAiUsage(), aiwho:()=>{ ls.set('fh-aiwho', !ls.get('fh-aiwho', false)); openSettings(); },
     aiforce:()=>{ const ids = ['', ...aiUse.providers.map(p => p.id)], f = ls.get('fh-aiforce', ''); ls.set('fh-aiforce', ids[(ids.indexOf(f)+1) % ids.length]); openAiUsage(true); },
     aifail:()=>{ const x = ls.get('fh-aifail', []), v = t.dataset.v; ls.set('fh-aifail', x.includes(v) ? x.filter(y => y!==v) : [...x, v]); openAiUsage(true); },

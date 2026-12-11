@@ -55,26 +55,3 @@ export function groupPhotos(photos) {
   return groups;
 }
 
-// MP4/MOV: recording time from 'mvhd' (seconds since 1904, UTC) and position from the '©xyz' tag ("+43.65-079.38/").
-// Pass the first and last few MB of the file (the index can sit at either end).
-export function readMp4(...bufs) {
-  const out = {};
-  for (const buf of bufs) {
-    const b = new Uint8Array(buf), v = new DataView(buf);
-    for (let i = 4; i + 24 < b.length; i++) {
-      if (!out.date && b[i] === 0x6D && b[i+1] === 0x76 && b[i+2] === 0x68 && b[i+3] === 0x64) { // mvhd
-        const ver = b[i+4], secs = ver === 1 ? v.getUint32(i+8) * 2 ** 32 + v.getUint32(i+12) : v.getUint32(i+8);
-        const ms = (secs - 2082844800) * 1000;
-        if (ms > Date.UTC(1995, 0, 1) && ms < Date.now() + 864e5) { const d = new Date(ms), p = n => String(n).padStart(2, '0');
-          out.date = `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; }
-      }
-      if (out.lat == null && b[i] === 0xA9 && b[i+1] === 0x78 && b[i+2] === 0x79 && b[i+3] === 0x7A) { // ©xyz
-        let s = ''; for (let k = i + 8; k < i + 48 && k < b.length; k++) { const c = b[k]; if (c === 0x2F || !c) break; s += String.fromCharCode(c); }
-        const m = s.match(/([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)/);
-        if (m && Math.abs(+m[1]) <= 90 && Math.abs(+m[2]) <= 180 && (+m[1] || +m[2])) { out.lat = +(+m[1]).toFixed(5); out.lon = +(+m[2]).toFixed(5); }
-      }
-      if (out.date && out.lat != null) return out;
-    }
-  }
-  return out;
-}
