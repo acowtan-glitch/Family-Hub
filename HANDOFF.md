@@ -115,26 +115,22 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   dateFrom photo|file, by} and `albums/{id}` {title, cover, from, to, place}; image bytes only in private R2 bucket
   `photostorage` (binding PHOTOS, shared by live and test Workers) behind the member check. Place names: rounded
   coordinates (about 100 m) to OpenStreetMap Nominatim through the Worker; the photo itself never leaves Cloudflare.
+  Assistant memory (`home.memory`, max 60 notes) now holds ~21 family facts incl. sensitive money details (user's choice,
+  2026-12-10); both members can see and delete them in Settings.
 - 2026-12 (branch ai/baby-mode): household `family` map gains `bag` {key:true}, `ctx` [{s,e} ms, last 60, 24 h],
   `go` {hosp, hospPhone, care, carePhone, sit1, sit1Phone, sit2, sit2Phone, notes}, `born`, `dueWas`. Written by dotted
   key (`family.ctx`...) so both phones can change different parts at once. No rules change.
 
 ## 9. Ask AI (branch ai/ask-ai-overhaul)
-- What it sees: `RULES()` + `SHARED()` + `CHAT_RULES` (system), then one user message: `snapshot()` (today, 7-day
-  events and meal plan, to-dos, bills due, shopping list, house count + low, restock due, month spend vs budget, last
-  order date/store/lines/total, memory) + the last 4 questions (12 h) + the new question. Only a reply like "yes, add
-  those" also gets the last answer. `ctx()` (the old dump) is still used by quick-add, briefing and cook ideas.
+- What it sees: CHAT_SYS + one user message from `chatInput()` (see §12). RULES()/ctx() still serve quick-add, briefing, cook.
 - Read tools: `search_records` (every collection in COLLS, text/category/date filters, sort largest, trimmed fields,
   "shopping list" understood), `order_items` (every line: qty, weight, $/kg, unit price, paid, category, plus
   fruitLines/vegetableLines decided by the app, weighedItems), `spending_summary`, `price_check` (plural-safe, weighed
   items show what was paid, flyer item named with its size), `price_changes`, `money_view` (+ `outlook` = month-end
   estimate), `find_transactions`. Write tools (held for Confirm): add/update/delete_record, pay_bill,
   set_category_for_payee, update_settings, add_to_list, add_task, add_event, mark_done; "who" names map to member ids.
-- Robustness: glued tool calls `{..}{..}` are split, unreadable arguments never sent back (was the 8007 "AI is not
-  responding"); markdown stripped; chat writes not awaited (offline no longer hangs; clear no-internet message); a
-  question cut off by closing the app shows "No answer" right after restart; a question typed while busy is kept.
-- Stress test 2026-12-06 on the S26 Ultra (v53-v62, free Gemma). Exact answers with real figures are private:
-  `C:\Users\ACowt\Family Hub\ai-stress-test-2026-12-06.md`. Times: median 5.3 s, average 7.1 s, slowest 27.1 s.
+- Robustness: glued tool calls split, bad arguments never sent back, markdown stripped, offline-safe chat writes.
+  Private test notes: `C:\Users\ACowt\Family Hub\ai-stress-test-2026-12-06.md`, `tools/ai_eval.js`.
 
 ## 10. Free AI provider chain
 - `worker/src/ai.js` `PROVIDERS`, in order: Groq qwen3.8-27b -> Groq gpt-oss-120b -> Cloudflare Gemma 4 26B -> OpenRouter
@@ -203,6 +199,14 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   CI binds the user's bucket `photostorage` (R2 enabled 2026-12-10); stored ~150 KB a photo (originals 1-20 MB).
   Android's photo picker strips GPS, so gallery picks get dates but no place (user: leave it; fix would be a native
   plugin with READ_MEDIA_IMAGES + ACCESS_MEDIA_LOCATION). Videos were tried and dropped at the user's request.
+- Ask AI intelligence (2026-12-10): `chatInput()` = snapshot (with the remembered notes that match the question,
+  `memoryFor`) + `dateSheet()` (next 14 days with weekdays, this weekend, next week) + expert notes from `src/know.js`
+  (`notesFor`: Ontario/Canada pay, benefits, RDSP, tax, debt, bills, budget, baby, postpartum, leave, speech, food,
+  kids; general info only, no personal data). CHAT_SYS: advisor reasoning (bottom line, facts, next step, one proactive
+  line), 2 examples. Tools added: `household` (everything not in a list), `know`; search_records covers every collection.
+  Money results carry a plain `summary`. Fact-check: a dollar amount not in the data (or a sum/difference of two) gets
+  one "check before answering" retry (`unbacked`). Thinking mode tested and left off (same quality, 36-60 s vs 3-6 s).
+  Exam (private tools/ai_eval.js, 5 hard questions, Cloudflare Gemma): before 1.5/5, after ~4.5/5.
 - Settings > Usage: one bar each for the assistant (mean of each provider's share of its daily allowance) and the
   database (% of 50k reads). Provider/collection detail only with AI debug on.
 - Look: plain header (no teal band), softer cards, smaller headings, teal primary buttons, active tab pill.
