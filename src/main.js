@@ -1572,7 +1572,7 @@ function outlook(m, p){
 }
 function ctx(){
   const m = month(ym0()); const d = new Date(); d.setDate(1); d.setMonth(d.getMonth()-1); const p = month(`${d.getFullYear()}-${pad(d.getMonth()+1)}`);
-  return JSON.stringify({ today:today(), groceryPrices:priceContext(), recipes:S.recipes.slice(0, 40).map(r => ({ name:r.name, mins:r.mins, kid:r.kid, uses:ingsOf(r).filter(g => !g.staple).slice(0, 8).map(g => g.name) })), weekday:new Date().toLocaleDateString('en-CA',{weekday:'long'}), time:new Date().toTimeString().slice(0,5),
+  return JSON.stringify({ today:today(), moneyComingIn:payFacts(), groceryPrices:priceContext(), recipes:S.recipes.slice(0, 40).map(r => ({ name:r.name, mins:r.mins, kid:r.kid, uses:ingsOf(r).filter(g => !g.staple).slice(0, 8).map(g => g.name) })), weekday:new Date().toLocaleDateString('en-CA',{weekday:'long'}), time:new Date().toTimeString().slice(0,5),
     members:members().map(id => ({ id, name:(S.home.names||{})[id]||'Someone', isMe:id===me.uid })), budget:S.home.budget||{},
     thisMonth:{ income:m.inc, spent:m.out, byCategory:m.by }, lastMonth:{ income:p.inc, spent:p.out, byCategory:p.by }, monthOutlook:outlook(m, p),
     bills:openBills().map(({id,name,type,amount,due,repeat,category,autopay}) => ({id,name,type:type||'bill',amount,due,repeat,category,autopay,perMonth:Math.round(perMonth({amount,repeat})*100)/100})),
