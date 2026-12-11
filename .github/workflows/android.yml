@@ -114,9 +114,14 @@ jobs:
         run: |
           if node .github/scripts/google-services.mjs android/app/google-services.json; then echo "VITE_PUSH=1" >> "$GITHUB_ENV"; fi
 
-      - name: Install and build web app
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build web app
         run: |
-          npm ci
           # test branches: WebView debugging on, so the agent can inspect the app over adb (never on main)
           if [ "$GITHUB_REF" != "refs/heads/main" ]; then jq '.android.webContentsDebuggingEnabled = true' capacitor.config.json > cc.json && mv cc.json capacitor.config.json; fi
           npm run build

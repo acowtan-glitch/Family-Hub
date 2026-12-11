@@ -47,6 +47,10 @@ the household doc, not the repo), Sort & tidy with Gemma, kitchen_manager JSON i
 - Check CI without auth: `https://api.github.com/repos/acowtan-glitch/Family-Hub/actions/runs?per_page=3`, then
   `.../runs/<id>/jobs` and `.../check-runs/<job id>/annotations` for the error line (full logs need auth).
 - No Node/npm on the user's PC: CI is the build check. After pushing, poll the runs API until success.
+- Unit tests: `test/*.test.js` (Node's built-in `node:test`, no extra deps) cover the pure modules plan, money, shared,
+  cal, recipes, meals. Run `npm test` (= `node --test test/*.test.js`, Node 22.15+). CI runs it after `npm ci` in the
+  build job: a failing test stops the APK/release. Fixtures are made up and dates frozen (pass `today`/`now`).
+  meals/recipes load via `test/helpers/json-hook.js` (grocery.js's JSON import has no attribute). grocery.js not tested.
 - Test branches `ai/**` build too: the Worker is NOT deployed (only its address is read), the APK is published as a
   **prerelease** `v<run>` (phones only offer `releases/latest`, so nobody gets it as an update) and has
   `VITE_AI_DEBUG=1` (full AI request dumped to logcat). Install it by adb from `.../releases/download/v<run>/FamilyHub.apk`.
