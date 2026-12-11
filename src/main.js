@@ -319,7 +319,7 @@ function parseAlert(a){
   const inc = /\b(deposit(ed)?|received|credited|refund(ed)?|incoming|sent you|you got|paid you|payroll|direct deposit)\b/i.test(s) && !/\b(purchase|spent|charged|you sent|sent to|withdraw|payment to|debited)\b/i.test(s);
   // merchant: the name after at / to / from / @ (or "Merchant: X"), cleaned of store numbers and province codes
   const mm = s.match(/\bmerchant:?\s+([^.,!;]{2,40})/i) || s.match(/(?:\bat|\bto|\bfrom|@)\s+(?!your\b|you\b|the account\b|account\b|card\b)([A-Za-z0-9][\w&'*#.\- ]{1,40}?)(?=\s*(?:[.,!;]|\s(?:on|for|was|has|using|with|ending|received|deposited|sent|in the amount|of \$|\$)|$))/i) || s.match(/(?:^|[.!] )([A-Z][\w&'\- ]{1,30}?) (?:sent you|has sent you|paid you)\b/);
-  let merchant = mm ? cleanDesc(mm[1]).replace(/[#*].*$/, '').replace(/\s+\S*\d{3,}\S*/g, '').replace(/\s{2,}/g, ' ').trim() : '';
+  let merchant = mm ? cleanDesc(mm[1]).replace(/[#*].*$/, '').replace(/\s+\S*\d{3,}\S*/g, '').replace(/([A-Za-z])\d{4,}\b/g, '$1').replace(/\s{2,}/g, ' ').trim() : '';
   if (/^(card|account|chequing|checking|savings|visa|mastercard|debit|credit)\b/i.test(merchant) || merchant.length < 2) merchant = '';
   merchant = merchant ? (canonName(merchant) || titleCase(merchant.toLowerCase())) : '';
   const date = new Date(+a.at || Date.now()).toLocaleDateString('en-CA');
