@@ -532,7 +532,14 @@ function openPhoneEvent(id){
   <div class="acts" style="justify-content:flex-end"><button class="btn ghost" data-act="close">Close</button><button class="btn" data-act="pcalcopy" data-id="${esc(e.id)}">Copy to family calendar</button></div>`);
 }
 // The chat lives in Firestore, so it survives closing the app and shows live on both phones.
-const thread = () => S.home.chatThread || 'main';
+// Which chat this phone has open (each phone picks its own; older builds shared one household thread).
+let askView = 'list';
+const thread = () => ls.get('fh-thread', '') || S.home.chatThread || 'main';
+function chatThreads(){
+  const by = {}; for (const m of chatMsgs){ const k = m.thread || 'main'; (by[k] ||= []).push(m); }
+  return Object.entries(by).map(([id, ms]) => { const first = ms.find(m => m.role==='user') || ms[0], last = ms.at(-1);
+    return { id, title:String(first?.text || 'New chat').slice(0, 70), last, n:ms.length, at:+last?.at || 0, unseen:ms.some(m => +m.at > chatSeen && m.by!==me?.uid && m.status!=='thinking') }; }).sort((a, b) => b.at - a.at);
+}
 const threadMsgs = () => chatMsgs.filter(m => (m.thread||'main')===thread());
 const STALE = 3*60*1000, APP_START = Date.now(); // a question from this phone before the app restarted has no one answering it
 // A small date line whenever the day changes, so old answers ("busy, try again at 7:35") don't look current.
@@ -549,11 +556,20 @@ function chatRow(c){
   return `<div class="msg ${c.role==='user'?(mine?'u':'u p'):'a'}">${who}${esc(text)}${c.kind==='photoAsk' ? photoAskBox(c) : ''}${pend}${chg}${by}${ts}</div>`;
 }
 function vAsk(){
+  if (askView==='list') return vChats();
   const ms = threadMsgs(), two = members().length>1;
-  return `<h2 style="margin-top:4px">Ask your hub ${aiDbgOn?'<button class="btn sm ghost" data-act="aidbgview">Debug</button>':''}${ms.length?'<button class="btn sm ghost" data-act="newchat">New chat</button>':''}</h2>
-  <div class="chips">${['When is my next pay and how much?','What bills are due before payday?','What does our week look like?','How are we doing on budget this month?','Where did our money go this week?','Which bills could we cut or lower?'].map(q => `<button data-act="chip">${esc(q)}</button>`).join('')}</div>
-  <div class="chat" id="chat">${chatWithDays(ms) || `<div class="card muted">${noAI()?'The assistant needs the hub server (bank connection) or a Claude key in Settings.':`Tell me what happened or what you need, and I’ll update the hub: “bought shoes for $50”, “we switched to Freedom Mobile at $45 a month”, “plan dinners for the week”. Every change shows here with an Undo.${two?` This chat is shared: ${esc(members().map(nm).join(' and '))} both see it live, so you can plan together from anywhere.`:''}`}</div>`}</div>
-  <form class="ask" data-form="ask"><input id="askI" placeholder="${noAI()?'AI is off':'Ask or tell me something…'}" autocomplete="off" aria-label="Ask the assistant" ${noAI()?'disabled':''}>${noAI()?'':micBtn('askI')}<button class="btn sm" ${!noAI()&&!busy?'':'disabled'}>${busy?'…':'Send'}</button></form>`;
+  // newest first: the box is at the top and scrolling down goes back in time
+  return `<button class="back" data-act="chats">‹ Chats</button>
+  <h2 style="margin-top:4px">${ms.length ? esc(String((ms.find(m => m.role==='user')||{}).text || 'Chat').slice(0, 40)) : 'New chat'} ${aiDbgOn?'<button class="btn sm ghost" data-act="aidbgview">Debug</button>':''}</h2>
+  <form class="ask" data-form="ask"><input id="askI" placeholder="${noAI()?'AI is off':'Ask or tell me something…'}" autocomplete="off" aria-label="Ask the assistant" ${noAI()?'disabled':''}>${noAI()?'':micBtn('askI')}<button class="btn sm" ${!noAI()&&!busy?'':'disabled'}>${busy?'…':'Send'}</button></form>
+  ${ms.length ? '' : `<div class="chips">${['When is my next pay and how much?','What bills are due before payday?','What does our week look like?','How are we doing on budget this month?','Where did our money go this week?','Which bills could we cut or lower?'].map(q => `<button data-act="chip">${esc(q)}</button>`).join('')}</div>`}
+  <div class="chat newest" id="chat">${chatWithDays(ms.slice().reverse()) || `<div class="card muted">${noAI()?'The assistant needs the hub server (bank connection) or a Claude key in Settings.':`Tell me what happened or what you need, and I’ll update the hub: “bought shoes for $50”, “we switched to Freedom Mobile at $45 a month”, “plan dinners for the week”. Every change shows here with an Undo.${two?` This chat is shared: ${esc(members().map(nm).join(' and '))} both see it live, so you can plan together from anywhere.`:''}`}</div>`}</div>`;
+}
+function vChats(){
+  const ts = chatThreads(), hm = at => { const d = new Date(at), k = ymd(d); return k===today() ? d.toLocaleTimeString('en-CA', { hour:'numeric', minute:'2-digit' }) : d.toLocaleDateString('en-CA', { month:'short', day:'numeric' }); };
+  return `<h2 style="margin-top:4px">Ask your hub</h2>
+  <button class="btn" data-act="newchat" style="width:100%;margin-bottom:12px">＋ New chat</button>
+  ${ts.length ? `<div class="list">${ts.map(t => `<button class="row" data-act="openchat" data-id="${esc(t.id)}"><span class="main"><span class="t">${t.unseen ? '<span class="dot"></span>' : ''}${esc(t.title)}</span><span class="m">${esc(String(t.last?.status==='thinking' ? 'Thinking…' : (t.last?.text || '')).replace(/\s+/g, ' ').slice(0, 80))}</span></span><span class="amt muted" style="font-size:12px">${hm(t.at)}</span></button>`).join('')}</div>` : '<div class="card muted">No chats yet. Start one: ask about money, the calendar, or tell it something to remember.</div>'}`;
 }
 function render(){
   const v = $('view'); if (!v) return;
@@ -565,7 +581,6 @@ function render(){
   $('hSub').textContent = members().length>1 ? members().map(nm).join(' & ') : 'Invite your partner in Settings';
   v.innerHTML = ({ today:vToday, money:vMoney, pantry:() => backTo('more','More') + vPantry(), memories:vMemories, plan:vPlan, ask:vAsk, more:vMore }[tab] || vToday)();
   if (keep && $(keep)){ $(keep).value = val || ''; $(keep).focus(); }
-  if (tab==='ask') $('chat')?.lastElementChild?.scrollIntoView({ block:'end' });
   hydratePhotos(v);
   scheduleReminders();
 }
@@ -735,7 +750,7 @@ function closeCine(){ if (!cine) return; clearTimeout(cine.t); const el = cine.e
 function openSheet(html){ $('sheet').innerHTML = html; $('sheet').scrollTop = 0; $('sheetBg').classList.add('on'); }
 function closeSheet(){ $('sheetBg')?.classList.remove('on'); }
 // Android Back (MainActivity calls this): close a sheet, then return to Today; false lets the app go to the background.
-window.fhBack = () => { if (cine){ closeCine(); return true; } if ($('sheetBg')?.classList.contains('on')){ closeSheet(); return true; } if (TAB_OF[tab]){ tab = TAB_OF[tab]; render(); scrollTo(0,0); return true; } if (tab !== 'today'){ tab = 'today'; render(); scrollTo(0,0); return true; } return false; };
+window.fhBack = () => { if (cine){ closeCine(); return true; } if ($('sheetBg')?.classList.contains('on')){ closeSheet(); return true; } if (tab==='ask' && askView==='chat'){ askView = 'list'; render(); scrollTo(0,0); return true; } if (TAB_OF[tab]){ tab = TAB_OF[tab]; render(); scrollTo(0,0); return true; } if (tab !== 'today'){ tab = 'today'; render(); scrollTo(0,0); return true; } return false; };
 function openForm(coll,id,preset){
   const sp = SPEC[coll], rec = id ? S[coll].find(x => x.id===id) : { ...sp.def(), ...(preset||{}) }; if (!rec) return;
   openSheet(`<h3>${id?'Edit':'New'} ${sp.label.toLowerCase()}</h3><form data-form="rec" data-c="${coll}" data-id="${esc(id||'')}">${sp.f.map(([k,l,t,o]) => t==='check'
@@ -1580,7 +1595,7 @@ async function copy(text){ try{ await navigator.clipboard.writeText(text); toast
 
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-act],[data-tab]'); if (!t) return;
-  if (t.dataset.tab){ tab = t.dataset.tab; render(); scrollTo(0,0); return; }
+  if (t.dataset.tab){ if (t.dataset.tab==='ask' && tab!=='ask') askView = 'list'; tab = t.dataset.tab; render(); scrollTo(0,0); return; }
   const a = t.dataset.act, id = t.dataset.id;
   const act = {
     edit:()=>openForm(t.dataset.c,id), new:()=>openForm(t.dataset.c), close:closeSheet,
@@ -1644,7 +1659,7 @@ document.addEventListener('click', e => {
     taxslip:()=>{ const y = t.dataset.y, sl = { ...((S.home.taxSlips||{})[y]||{}) }; sl[t.dataset.k] = !sl[t.dataset.k]; saveHome({ [`taxSlips.${y}`]:sl }); S.home.taxSlips = { ...(S.home.taxSlips||{}), [y]:sl }; openTax(y); },
     addyearly:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.name.value = t.dataset.n; f.elements.type.value = 'planned'; f.elements.repeat.value = 'yearly'; f.elements.category.value = t.dataset.c || 'Other'; if (t.dataset.d) f.elements.due.value = t.dataset.d; f.elements.amount.focus(); },
     mic:()=>listen(t.dataset.for),
-    chip:()=>askAI(t.textContent), qchip:()=>quick(t.textContent), newchat:()=>{ saveHome({ chatThread:newId() }); },
+    chip:()=>askAI(t.textContent), qchip:()=>quick(t.textContent), newchat:()=>{ ls.set('fh-thread', newId()); askView = 'chat'; render(); scrollTo(0,0); }, chats:()=>{ askView = 'list'; render(); scrollTo(0,0); }, openchat:()=>{ ls.set('fh-thread', id); askView = 'chat'; render(); scrollTo(0,0); },
     pushtest:async ()=>{ toast('Sending…'); try { const r = await bankCall('/push-test'); toast(r.sent ? 'Sent. It should appear in a few seconds.' : r.results?.[0]?.error ? 'Google refused it: ' + String(r.results[0].error).replace(/\s+/g,' ').slice(0, 120) : 'This phone isn’t registered for notifications yet.'); } catch (e){ toast(e.message); } },
     copy:()=>copy(hid), copyapk:()=>copy(APK_URL),
     aidbg:()=>{ aiDbgOn = !aiDbgOn; ls.set('fh-aidebug', aiDbgOn); if (!aiDbgOn) aiTrace.length = 0; openSettings(); },
@@ -2421,7 +2436,11 @@ Meal plans: the snapshot has tonight's dinner and the week's plan; meal_plan has
 // and Groq's free tier allows only 8,000 tokens a minute). The other AI features still use RULES().
 const CHAT_SYS = () => `You are the assistant in a couple's shared Family Hub app (Ontario, Canada; CAD). Now: ${today()} ${new Date().toLocaleDateString('en-CA',{weekday:'long'})} ${new Date().toTimeString().slice(0,5)}.
 Messages start with the sender's name; both partners see the chat. Be warm, brief, practical. Plain text only, no markdown or bullet symbols.
-Think like a sharp, caring family advisor who knows Ontario: work out what they really need, look up their facts with the tools, do the maths step by step, check it, then answer: the bottom line first, the 1-3 facts behind it, one practical next step. Mention in one line anything important they didn't ask about (cash short before payday, a bill due tomorrow, a cheaper way, a benefit they may be missing). Expert notes may come with the question: they are general knowledge; the family's own numbers come only from tools. Be honest when money is tight; never lecture. Never mention the notes, tools or snapshot by name: just use what they say. When cash is short or debts are behind, don't suggest saving or investing products (TFSA, FHSA, RRSP); money in comes first.
+Think like a sharp, caring family advisor who knows Ontario: work out what they really need, look up their facts with the tools, do the maths step by step, check it, then answer: the bottom line first, the 1-3 facts behind it, one practical next step. Mention in one line anything important they didn't ask about (cash short before payday, a bill due tomorrow, a cheaper way, a benefit they may be missing). Expert notes may come with the question: they are general knowledge; the family's own numbers come only from tools. Be honest when money is tight; never lecture. Never mention the notes, tools or snapshot by name: just use what they say.
+Answer the message actually sent, at its size: a simple question gets 1-3 sentences. Don't repeat earlier answers or bring back old bad news unless it changed.
+When they tell you something (a correction, a fact, "it comes out on the 15th"): acknowledge it in a few words, connect it to what the app has (the matching bill, date or amount), and offer the matching change (update_record etc., they Confirm). Offer remember for lasting facts. Stay on that topic.
+No exact match? Give the closest one and why ("nothing on the 15th, but the car insurance is on the 16th: banks often post a day after the payment is taken"). Banks post card and pre-authorized payments 1-2 days after they are taken.
+The chat is shared by the couple: bring up debt-relief plans, trustees, credit scores, collections or family loans only when the question is about them. The one extra line must be about this question or something due in the next 7 days. When cash is short or debts are behind, don't suggest saving or investing products (TFSA, FHSA, RRSP); money in comes first.
 "Money we might be missing", free money, benefits, refunds: money_view freemoney and income, plus the benefits/tax notes (a child with the Disability Tax Credit may get the Child Disability Benefit and an RDSP bond).
 Example: "Can we afford takeout Friday?" -> money_view payday -> "Tight this week: after Thursday's bills you'd have about $40 until payday Dec 17. A homemade pizza night fits; takeout would be easier next week."
 Example: "Why was my cheque smaller?" -> paystubs + money_view income -> "It was $212 less because you worked 37 hours, not 45; nothing looks wrong with the deductions."
@@ -2502,7 +2521,8 @@ function dateSheet(){
 function memoryFor(q){
   const mem = (S.home.memory||[]).map((x, i) => ({ x, i })); if (mem.map(m => m.x).join('').length < 1800) return mem.map(m => `${m.i+1}. ${m.x}`).join(' ');
   const qw = new Set(words(q).filter(w => w.length > 3)), score = m => words(m.x).filter(w => qw.has(w) || [...qw].some(v => w.startsWith(v.slice(0, 5)))).length;
-  const pick = new Set(mem.slice(0, 3).map(m => m.i)), ranked = mem.slice(3).map(m => ({ ...m, s:score(m) })).filter(m => m.s > 0).sort((a, b) => b.s - a.s);
+  const SENS = /trustee|consumer proposal|credit score|borrowed|collections?\b|food bank|211\b/i, asksSens = /debt|trustee|proposal|credit|collection|owe|borrow|bankrupt|help|food bank|struggl|behind/i.test(q);
+  const pick = new Set(mem.slice(0, 3).map(m => m.i)), ranked = mem.slice(3).filter(m => asksSens || !SENS.test(m.x)).map(m => ({ ...m, s:score(m) })).filter(m => m.s > 0).sort((a, b) => b.s - a.s);
   let len = mem.filter(m => pick.has(m.i)).reduce((a, m) => a + m.x.length, 0);
   for (const m of ranked){ if (len + m.x.length > 1800) break; pick.add(m.i); len += m.x.length; }
   return mem.filter(m => pick.has(m.i)).map(m => `${m.i+1}. ${m.x}`).join(' ');
@@ -2513,7 +2533,7 @@ function chatInput(text, asked = [], lastA = null, refers = false){
   return `Household snapshot (look everything else up with the tools):\n${snapshot(text)}\n${dateSheet()}\n\n`
     + (notes.length ? `Expert notes for this question (general knowledge, not the family's data):\n${notes.join('\n')}\n\n` : '')
     + (asked.length ? `Earlier questions in this chat, oldest first (context only; look the facts up again):\n${asked.join('\n')}\n\n` : '')
-    + (refers && lastA ? `Your last answer, which this message replies to:\n${String(lastA.text).slice(0, 1500)}\n\n` : '')
+    + (refers && lastA ? `Your last answer in this chat (the new message may follow up on it or correct it):\n${String(lastA.text).slice(0, 1200)}\n\n` : '')
     + `Now: ${text}`;
 }
 // Judgement questions. Thinking mode was tested on them (2026-12-10): same quality, 36-60 s instead of 3-6 s, so chat
@@ -2527,14 +2547,15 @@ async function askAI(text){
     if (cmd[1].toLowerCase()==='use') ls.set('fh-aiforce', v==='all' ? '' : v);
     else { const x = ls.get('fh-aifail', []); ls.set('fh-aifail', !v || v==='none' ? [] : x.includes(v) ? x.filter(y => y!==v) : [...x, v]); }
     toast(`Test: only ${ls.get('fh-aiforce', '') || 'all'}, fake limits: ${ls.get('fh-aifail', []).join(', ') || 'none'}`); return; }
-  if (!chatOn() || busy || !me || !hid) return; busy = true; tab = 'ask';
+  if (!chatOn() || busy || !me || !hid) return; busy = true; tab = 'ask'; askView = 'chat';
   const th = thread(), who = nm(me.uid), now = Date.now();
   // History: only the last few questions (12 h), not the assistant's answers, so it re-checks instead of copying an old
   // (possibly wrong) answer. A reply like "yes, add those" gets the last answer too, since it refers to that proposal.
   const recent = threadMsgs().filter(m => m.text && m.status!=='thinking' && now - (+m.at||0) < 12*3600e3);
   const asked = recent.filter(m => m.role==='user').slice(-4).map(m => `${nm(m.by)}: ${m.text}`);
   const lastA = recent.filter(m => m.role==='assistant' && m.status!=='error').at(-1);
-  const refers = /^\s*(yes|yeah|yep|yup|ok(ay)?|sure|please|do it|do that|go ahead|sounds good|perfect|great|add (them|those|it|that)|that one|the (first|second|third|last) one|both)\b/i.test(text);
+  const lastRecent = lastA && now - (+lastA.at||0) < 30*60e3;
+  const refers0 = /^\s*(yes|yeah|yep|yup|ok(ay)?|sure|please|do it|do that|go ahead|sounds good|perfect|great|add (them|those|it|that)|that one|the (first|second|third|last) one|both)\b/i.test(text), refers = refers0 || lastRecent;
   const msgs = [{ role:'user', content:chatInput(`${who}: ${text}`, asked, lastA, refers) }];
   const uid = newId(), aid = newId();
   // not awaited: offline, Firestore keeps the write in its local cache and only confirms when back online
