@@ -17,6 +17,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(PhoneCalendarPlugin.class); // read-only phone calendars (Calendar tab)
+        registerPlugin(BankNotifPlugin.class); // bank alerts -> pending transactions (Money)
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
         // Android Back: the web app closes an open sheet or returns to Today (window.fhBack);

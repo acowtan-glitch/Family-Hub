@@ -203,7 +203,7 @@ export function paydayPlan({ amount, paid, next, repeat = 'weekly', bills = [], 
     if (b.paidOn || !(+b.amount > 0) || !b.due) continue;
     const cap = caps.find(c => c.keys.includes(payeeKey(b.name)));
     const amt = cap ? Math.min(+b.amount, left.get(cap)) : +b.amount; if (cap) left.set(cap, r2(left.get(cap) - amt));
-    add(b.name, amt, b.due < today ? today : b.due, { yearly: b.type === 'planned' || b.repeat === 'yearly', late: b.due < today });
+    add(b.name, amt, b.due < today ? today : b.due, { yearly: b.type === 'planned' || b.repeat === 'yearly', late: b.due < today, id: b.id, autopay: !!b.autopay });
   }
   for (const e of extras) add(e.label, +e.amount, e.due < today ? today : e.due, { yearly: true });
   for (const g of goals) if (+g.per > 0 && !g.done) items.push({ label: g.name, amount: r2(+g.per), kind: 'goal' });
