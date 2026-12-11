@@ -111,6 +111,10 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   calName}], at} = phone-calendar events a member chose to share (no rules change: generic `{coll}`). Household gains
   `incomeNames` {payerKey:{label, who, kind pay|benefit|regular}}, `ownNames`, `notOwn`. New income category
   "Government benefits". Android permission READ_CALENDAR (read-only). WebView debugging only in ai/** test builds.
+  Memories: collections `photos/{id}` {takenAt, date, w, h, lat?, lon?, place, album, status new|asked|sorted, ask,
+  dateFrom photo|file, by} and `albums/{id}` {title, cover, from, to, place}; image bytes only in private R2 bucket
+  `family-hub-photos` (binding PHOTOS, shared by live and test Workers) behind the member check. Place names: rounded
+  coordinates (about 100 m) to OpenStreetMap Nominatim through the Worker; the photo itself never leaves Cloudflare.
 - 2026-12 (branch ai/baby-mode): household `family` map gains `bag` {key:true}, `ctx` [{s,e} ms, last 60, 24 h],
   `go` {hosp, hospPhone, care, carePhone, sit1, sit1Phone, sit2, sit2Phone, notes}, `born`, `dueWas`. Written by dotted
   key (`family.ctx`...) so both phones can change different parts at once. No rules change.
@@ -133,31 +137,15 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   `C:\Users\ACowt\Family Hub\ai-stress-test-2026-12-06.md`. Times: median 5.3 s, average 7.1 s, slowest 27.1 s.
 
 ## 10. Free AI provider chain
-- `worker/src/ai.js` `PROVIDERS`, tried in order: Groq qwen3.8-27b (best answers) -> Groq gpt-oss-120b -> Cloudflare Gemma 4 26B ->
-  OpenRouter gemma-4-31b-it:free (`provider.data_collection: deny`). Nemotron 3 Ultra was dropped: OpenRouter serves it
-  free only to accounts that allow training on prompts (404 "No endpoints found matching your data policy"). All OpenAI format,
-  so tools, snapshot, rules and Confirm work the same everywhere. Groq/OpenRouter are streamed: no first token in 8 s = next.
-- Failover on 429/quota (rests until the provider's retry-after / reset header, else 00:00 UTC), 401/402/403 (1 h), 404
-  (6 h), 5xx (2 min), stall/no first token in 8 s/cut stream (1 min); 413 too large and malformed tool call or empty reply:
-  next provider, no rest (if no provider does better, the malformed reply is returned and the app repairs it). Stops that
-  only apply to one caller (Cloudflare chat cap 9,000 of 10,000 neurons, test `/fail`) are not saved for everyone.
-  JSON-schema calls are not streamed (Groq structured outputs can't stream); photo calls only go to Cloudflare (vision).
-  The test Worker (`TEST_WORKER=1`) refuses bank link/relink/remove so a bank's Plaid webhook can't point at it. State in
-  Firestore `aiChain/state` (until, why, recent answers); usage per UTC day in `aiUsage/{day}` (`calls_<id>`, `tokens_<id>`).
-  All resting -> `AI_RESTING` + time -> app shows "AI is resting until HH:MM". JSON-schema calls use Groq gpt-oss or Cloudflare.
-- Keys: Worker secrets `GROQ_API_KEY`, `OPENROUTER_API_KEY` (from GitHub secrets; empty = skipped). Free limits: Groq
-  30 req/min, 1,000/day, 8k tokens/min, 200k tokens/day per model; Cloudflare 10k neurons/day; OpenRouter 50 req/day.
-- Privacy: only providers that don't train on prompts. Gemini's free tier does (and humans may read it), so it's out.
-- App: compact `CHAT_SYS()` + `CHAT_TOOLS`; tool results capped at 6,000 chars. Settings > "Free AI usage" and "Show which
-  AI answered"; with AI debug on, that sheet can force one provider and fake a limit.
-- Tokens: a question = 2 calls, ~2,500 + 3,300 tokens; Groq 8k/min means ~1 question/min per Groq model (chain moves on).
-- Testing (AI debug on): type `/use groq_qwen` (or groq_oss, cf_gemma, or_gemma, all) or `/fail <id>` / `/fail none` in
-  Ask AI; not sent to the AI. Logs: `[ai] call` has `provider` and `failover`; `[ai] error` has `tried` (reasons).
-- Results 2026-12-06 (v71-v75): Groq GPT-OSS 11/11, Groq Qwen 6/6 (best answers), Cloudflare Gemma 5/6 then 3/3, OpenRouter
-  untestable (rate-limited upstream); ~5 s each. Failover tested (fake limits -> next provider; all out -> "AI is resting until").
-- Money review (`reviewHousehold`) stores `review.by` (provider), `review.tried` (skipped) and `review.aiError`; Settings
-  shows them under "Run the money review now" (the button only re-runs if today's review hasn't run yet).
-- Test Worker: `ai/**` pushes deploy `family-hub-bank-test` (wrangler `[env.test]`, no cron) with the same secrets.
+- `worker/src/ai.js` `PROVIDERS`, in order: Groq qwen3.8-27b -> Groq gpt-oss-120b -> Cloudflare Gemma 4 26B -> OpenRouter
+  gemma-4-31b-it:free (`data_collection: deny`). Only providers that don't train on prompts (Gemini free is out). All
+  OpenAI format; Groq/OpenRouter streamed (no first token in 8 s = next). Photo calls only to Cloudflare (vision).
+- Failover: 429 rests until the reset header, else 00:00 UTC only for real daily limits (per day/RPD/TPD); 401-403 1 h,
+  404 6 h, 5xx 2 min, stall 1 min; 413/malformed -> next, no rest. State `aiChain/state`, usage `aiUsage/{day}`. All
+  resting -> app shows "AI is resting until HH:MM". Keys: Worker secrets `GROQ_API_KEY`, `OPENROUTER_API_KEY`.
+  Free limits: Groq 1,000 req + 200k tokens/day/model, 8k tokens/min; Cloudflare 10k neurons/day; OpenRouter 50 req/day.
+- App: Settings > Usage (one % per day); with AI debug: per-provider detail, force one provider (`/use <id>`), fake a
+  limit (`/fail <id>`). Test Worker `family-hub-bank-test` (`[env.test]`, no cron) refuses bank link/relink/remove.
 
 ## 11. Weekly meal plan -> shopping list (branch ai/meal-plan)
 - Math in `src/meals.js` (pure): `daysLeft` (expiry date, else purchase date + shelf life by food; opened items first),
@@ -181,9 +169,6 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   Make shopping list (preview, Confirm) merges needs per food, skips what's on the list, groups by store with price/deal.
   Cheapest store: per store subtotal, X of Y priced, unknown items, low-coverage warning, 2-store split over threshold.
   Ask AI: `meal_plan`, `where_to_shop` (read), `plan_meal` (stored recipe names only, held for Confirm).
-- Tested 2026-12-07 (v97-v111, S26 Ultra): link import (Share), "No recipe found" -> type it in, TheMealDB search and top-up,
-  plan of 6 dinners in ~1 s, swap, Ask AI plan/refuse, typed recipe, "nothing fits". Old family recipes have no amounts ->
-  estimated (marked) until edited.
 
 ## 12. Revamp: schedule + money first (branch ai/revamp)
 - Tabs: Today · Calendar · Money · Ask AI · More (Groceries & meals, Gifts, Baby, Family, Binder, Settings). `TAB_OF`
@@ -206,7 +191,18 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   history on statements (`unnamedGuesses`). Money segments: Month · Pay · Forecast · Debt · Savings (goals + leaks);
   Month folds bank/statements/tax away.
 - AI: snapshot + briefing get `payFacts()`; `money_view income`; transaction results carry `probably`, `ownTransfer`,
-  `pending`; CHAT_SYS explains pay questions and bank wording. Ask chips are schedule/money questions.
+  `pending`; CHAT_SYS explains pay questions and bank wording. Ask chips are schedule/money questions. Tool `calendar`
+  (any range up to a year: family + phone events, paydays at the typical amount, debt-capped bills, to-dos).
+- Debts cap their bills in the calendar: none after `ends` or once `left` is paid; the last shows the remainder.
+- Memories (More > Memories, `vMemories`, helpers `src/photos.js`): camera (`capture`) or gallery picker -> EXIF
+  date/GPS read on the phone -> resized (2048 px + 480 px thumb, EXIF dropped by the re-encode) -> Worker
+  `/photo-put` into private R2 `family-hub-photos` at `{hid}/{id}.jpg` (members only; `/photo-get`, `/photo-del`;
+  phones cache in Cache Storage `fh-photos`). `/geo` sends rounded coordinates to OpenStreetMap Nominatim, cached.
+  Photos close in time/place -> assistant chat message (`kind:'photoAsk'`) "make an album or keep in the gallery?".
+  Albums play full screen (`playAlbum`: title card, pan/zoom, crossfades, date/place captions). AI tool `memories`.
+  CI creates the bucket and binds `PHOTOS` only if the Cloudflare token can; otherwise the app says storage isn't set up.
+- Settings > Usage: one bar each for the assistant (mean of each provider's share of its daily allowance) and the
+  database (% of 50k reads). Provider/collection detail only with AI debug on.
 - Look: plain header (no teal band), softer cards, smaller headings, teal primary buttons, active tab pill.
 - Test builds (ai/** only) turn on WebView debugging and expose `window.__fh`; the private `tools/js.py` runs JS in
   the app over adb and `tools/syncheck.py` parse-checks JS on the phone (no Node on the PC).
