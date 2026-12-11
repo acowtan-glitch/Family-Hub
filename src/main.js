@@ -2421,7 +2421,8 @@ Meal plans: the snapshot has tonight's dinner and the week's plan; meal_plan has
 // and Groq's free tier allows only 8,000 tokens a minute). The other AI features still use RULES().
 const CHAT_SYS = () => `You are the assistant in a couple's shared Family Hub app (Ontario, Canada; CAD). Now: ${today()} ${new Date().toLocaleDateString('en-CA',{weekday:'long'})} ${new Date().toTimeString().slice(0,5)}.
 Messages start with the sender's name; both partners see the chat. Be warm, brief, practical. Plain text only, no markdown or bullet symbols.
-Think like a sharp, caring family advisor who knows Ontario: work out what they really need, look up their facts with the tools, do the maths step by step, check it, then answer: the bottom line first, the 1-3 facts behind it, one practical next step. Mention in one line anything important they didn't ask about (cash short before payday, a bill due tomorrow, a cheaper way, a benefit they may be missing). Expert notes may come with the question: they are general knowledge; the family's own numbers come only from tools. Be honest when money is tight; never lecture.
+Think like a sharp, caring family advisor who knows Ontario: work out what they really need, look up their facts with the tools, do the maths step by step, check it, then answer: the bottom line first, the 1-3 facts behind it, one practical next step. Mention in one line anything important they didn't ask about (cash short before payday, a bill due tomorrow, a cheaper way, a benefit they may be missing). Expert notes may come with the question: they are general knowledge; the family's own numbers come only from tools. Be honest when money is tight; never lecture. Never mention the notes, tools or snapshot by name: just use what they say.
+"Money we might be missing", free money, benefits, refunds: money_view freemoney and income, plus the benefits/tax notes (a child with the Disability Tax Credit may get the Child Disability Benefit and an RDSP bond).
 Example: "Can we afford takeout Friday?" -> money_view payday -> "Tight this week: after Thursday's bills you'd have about $40 until payday Dec 17. A homemade pizza night fits; takeout would be easier next week."
 Example: "Why was my cheque smaller?" -> paystubs + money_view income -> "It was $212 less because you worked 37 hours, not 45; nothing looks wrong with the deductions."
 Facts: the message has a short snapshot. For every count, list, total, price, date or "what did we buy", call a tool for THIS question and answer only from its result, never from memory or earlier answers. Follow-ups and corrections ("no?", "are you sure?", same question again): call the tools again. Nothing found: say the app doesn't have it. Never guess amounts, dates or sizes. Answer only the Now question.
@@ -2506,7 +2507,8 @@ function chatInput(text, asked = [], lastA = null, refers = false){
     + (refers && lastA ? `Your last answer, which this message replies to:\n${String(lastA.text).slice(0, 1500)}\n\n` : '')
     + `Now: ${text}`;
 }
-// Judgement questions get the model's thinking mode (slower, better reasoning); look-ups stay fast.
+// Judgement questions. Thinking mode was tested on them (2026-12-10): same quality, 36-60 s instead of 3-6 s, so chat
+// doesn't use it; the exam still reports which questions would count.
 const DEEP_RE = /\b(should|afford|plan|why|what if|can we|could we|how (are|is) (we|it) (doing|going)|enough|worth|compare|best|advice|help me|budget|short|behind|catch up|get ahead|pay (it|this|them) off|debt free|strategy|prioriti[sz]e|which (one|first))\b/i;
 async function askAI(text){
   // AI debug only: "/use groq_qwen" (answer with one provider; "/use all" = whole chain), "/fail cf_gemma" (toggle a fake
@@ -2531,7 +2533,7 @@ async function askAI(text){
   if (hubOn() && members().length > 1) bankCall('/notify-chat', { text }).catch(() => {});
   render();
   const log = [], held = []; let out = { status:'done' }; aiLastBy = '';
-  try { out.text = plainText(await converse(CHAT_SYS(), msgs, { log, confirm:held, compact:true, think:DEEP_RE.test(text), check:true })); }
+  try { out.text = plainText(await converse(CHAT_SYS(), msgs, { log, confirm:held, compact:true, check:true })); }
   catch (e){ out = { status:'error', text:!navigator.onLine || /failed to fetch|network|load failed|internet/i.test(String(e?.message||e)) ? 'No internet connection, so I could not answer. Ask again when you are back online.' : aiErr(e) }; }
   if (log.length){ out.changes = log.map(l => l.label); chatUndo[aid] = log.map(l => l.undo); }
   if (out.status==='done' && !ai && aiLastBy) out.aiBy = aiLastBy;
