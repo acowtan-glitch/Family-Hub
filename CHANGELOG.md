@@ -2,6 +2,9 @@
 
 Newest first. 2-4 lines per task: what changed, where, how it was verified. Archived decisions at the bottom.
 
+## 2026-12-11: ai/tests merged to main
+- Unit tests (`npm test`, run in CI before the build) and the handoff system are on main.
+
 ## 2026-12-11: handoff protocol fix
 - `CLAUDE.md` Session end: never say "safe to /clear" while a question is open; record it in `HANDOFF.md` §4 under
   "Awaiting the user's decision:" and end with "Waiting on your answer before /clear."

@@ -1,5 +1,5 @@
 # HANDOFF
-Last updated: 2026-12-11 evening (Toronto) | Branch: ai/tests | Last commit: see `git log -1` (handoff setup on top of d1eaa1e "Add unit tests for pure modules")
+Last updated: 2026-12-11 evening (Toronto) | Branch: main | Last commit: see `git log -1` (merge of ai/tests)
 
 Rules for this file: overwrite §4 and §5 every task; add a 2-4 line entry to the top of `CHANGELOG.md`; touch §2, §6,
 §7 only when something changed; real paths/functions/errors only; max 250 lines (move old decisions and failed
@@ -52,28 +52,20 @@ Private device/test details: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md` (outside
 - Private, outside the repo: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md`, `C:\Users\ACowt\Family Hub\audit-2026-12-10.md`.
 
 ## 4. Current state
-- Current goal: session handoff system (this file in the template, `CHANGELOG.md`, protocol in `CLAUDE.md`).
-- Last task completed: handoff setup, plus the "don't say safe to /clear while a question is open" rule in `CLAUDE.md`. Rewrote `HANDOFF.md` into the template; moved the old detailed sections to
-  `docs/FEATURES.md` and `docs/DEV.md`; created `CHANGELOG.md` (recent work + archived decisions); added the
-  session start/end block to `CLAUDE.md`; pointed `AGENTS.md` at the new section numbers. Docs only, no code change.
-  Before that: ai/people merged to main and released as v155 (verified on the phone: every screen clicked without
-  errors, New chat, a private chat answer, a bill switch moving the Today box).
-- Last prompt from the user (summarized): set up a session handoff system (HANDOFF.md template with a 250-line limit,
-  CHANGELOG.md, mandatory session start/end blocks in CLAUDE.md), fill it from the repo, mark unknowns, show the result,
-  then follow the protocol for the rest of the project.
-- Awaiting the user's decision: merge branch `ai/tests` (unit tests + handoff docs) into main? Asked 2026-12-11.
-  Nothing else is blocked on it; if yes: `git checkout main && git pull --rebase origin main && git merge --no-ff
-  ai/tests`, push, watch the run, then clear this line.
-- Uncommitted / in-progress work: none after this commit. Branch `ai/tests` (unit tests from another session, CI run
-  156 passed, + this handoff setup) is pushed but NOT merged to main.
+- Current goal: none in progress; the user picks the next task.
+- Last task completed: merged `ai/tests` into main (unit tests in CI via `npm test`, session handoff system:
+  `HANDOFF.md` template, `CHANGELOG.md`, `docs/DEV.md`, `docs/FEATURES.md`, start/end protocol in `CLAUDE.md`).
+  Verified: CI run on main (deploy, tests, build, release) checked after the push.
+- Last prompt from the user: "yes merge it" (merge ai/tests into main).
+- Awaiting the user's decision: nothing.
+- Uncommitted / in-progress work: none.
 
 ## 5. Next steps
-1. Act on the merge decision in §4 (Awaiting the user's decision).
-2. After the user turns on bank alerts (Money > Month > Turn on -> Notification access), check that a real
+1. After the user turns on bank alerts (Money > Month > Turn on -> Notification access), check that a real
    Wealthsimple alert shows under Pending and settles when the bank record arrives (Worker `/sync`).
-3. Check Invite on the second phone (shared chat appears there and updates live).
-4. The user still has to answer "Whose pay is X?" in Money > Pay for both income sources.
-5. Then the user picks the next feature (see §6 "Ideas waiting").
+2. Check Invite on the second phone (shared chat appears there and updates live).
+3. The user still has to answer "Whose pay is X?" in Money > Pay for both income sources.
+4. Then the user picks the next feature (see §6 "Ideas waiting").
 
 ## 6. Known issues and failed approaches
 - Not yet tried live: a real bank alert settling; Invite between two phones.
