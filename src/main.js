@@ -708,7 +708,7 @@ function chatRow(c){
 }
 function vAsk(){
   if (askView==='list') return vChats();
-  const ms = threadMsgs(), th = thread(), shared = isShared(th), meta = sharedMeta(th), others = members().filter(u => u !== me.uid);
+  const ms = threadMsgs(), th = thread(), shared = isShared(th), meta = sharedMeta(th), others = members().filter(u => u !== me.uid), two = members().length > 1;
   const inChat = meta ? (meta.members || []).filter(u => u !== me.uid) : shared ? [...new Set(ms.map(m => m.by).filter(u => u && u !== me.uid))] : [];
   const invite = others.filter(u => !inChat.includes(u)).map(u => `<button class="btn sm ghost" data-act="chatinvite" data-id="${esc(u)}">Invite ${esc(nm(u))}</button>`).join('');
   // oldest first, the box at the bottom; the chat opens scrolled to the newest message (keyboard stays closed)
