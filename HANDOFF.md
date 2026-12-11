@@ -200,7 +200,9 @@ Full device details are in `LOCAL_NOTES.md`. Summary:
   phones cache in Cache Storage `fh-photos`). `/geo` sends rounded coordinates to OpenStreetMap Nominatim, cached.
   Photos close in time/place -> assistant chat message (`kind:'photoAsk'`) "make an album or keep in the gallery?".
   Albums play full screen (`playAlbum`: title card, pan/zoom, crossfades, date/place captions). AI tool `memories`.
-  CI creates the bucket and binds `PHOTOS` only if the Cloudflare token can; otherwise the app says storage isn't set up.
+  CI binds the user's bucket `photostorage` (R2 enabled 2026-12-10); stored ~150 KB a photo (originals 1-20 MB).
+  Android's photo picker strips GPS, so gallery picks get dates but no place (user: leave it; fix would be a native
+  plugin with READ_MEDIA_IMAGES + ACCESS_MEDIA_LOCATION). Videos were tried and dropped at the user's request.
 - Settings > Usage: one bar each for the assistant (mean of each provider's share of its daily allowance) and the
   database (% of 50k reads). Provider/collection detail only with AI debug on.
 - Look: plain header (no teal band), softer cards, smaller headings, teal primary buttons, active tab pill.
