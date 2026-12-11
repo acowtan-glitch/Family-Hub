@@ -9,6 +9,11 @@ Public repo: no personal data here. Device details: `C:\Users\ACowt\Family Hub\L
   whose; Pay shows your own pay first and asks "Whose pay is X?"; Create/Join a family wording. Today money box =
   bank balance - bills before the next paycheque + other deposits (`payWindow`; money_view payday uses the same).
   Phone calendars re-read on return to the app (`loadPhoneCal('resume')`), new phone calendars picked up, event counts.
+- ai/people also: Money > Subs (switch any repeating bill off: `paused`, left out by `liveBills()` everywhere);
+  This paycheque switches (`skip` = this due date only); bank alerts: native `BankNotifService` (Notification access,
+  keeps only $-alerts) -> `takeAlert`/`parseAlert` -> txns `source:'notif', pending:true` (merchant, marks a matching bill
+  paid with `alertPaid`); Worker `/sync` replaces the alert with the bank record (alertId carried pending->posted, no
+  double bill move), client `matchAlerts` does the same for records already there. Today box adds alerts since lastSync.
 - **2026-12-10 merged ai/revamp:** schedule + money first, phone calendars, pay reading, Memories (R2), Settings >
   Usage, smarter Ask AI with chat list (§12). Natalie's phone updates from the /releases/latest APK link.
 - On main: Ask AI overhaul (§9), free AI provider chain (§10), Firestore read fixes (§8, Settings > Database use).
