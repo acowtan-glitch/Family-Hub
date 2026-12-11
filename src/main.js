@@ -238,7 +238,7 @@ function agenda(from, days, opt = {}){
     // the calendar also shows later due dates of repeating bills
     if (opt.money && b.repeat && b.repeat!=='none' && b.due) for (let d = nextDue(b.due, b.repeat), n = 0; d <= last && n < 60; d = nextDue(d, b.repeat), n++){
       if ((end && d > end) || left <= 0.005) break; const a = take(); if (out[d]) out[d].push({k:'bill',r:b,time:'',proj:true,amt:a}); } }
-  if (opt.money) for (const p of payDates(from, last)) if (out[p.date]) out[p.date].unshift({k:'pay',r:p,time:''});
+  if (opt.money) for (const p of payDates(from, last)) if (out[p.date]){ out[p.date].unshift({k:'pay',r:p,time:''}); out[p.date] = out[p.date].filter(x => !(x.k==='pcal' && /^\s*pay ?(day|cheque|check)?\s*$/i.test(x.r.title))); }
   for (const t of S.tasks) if (!t.done && t.due){ const d = t.due<from ? from : t.due; if (out[d] && d<=last) out[d].push({k:'task',r:t,time:'',late:t.due<from}); }
   const rank = x => x.k==='pay' ? 0 : !x.time ? 1 : 2;
   for (const d of keys) out[d].sort((a,b) => rank(a)-rank(b) || (a.time||'00').localeCompare(b.time||'00'));
@@ -247,9 +247,9 @@ function agenda(from, days, opt = {}){
 // Paydays between two dates (the main pay schedule, repeating), for the calendar.
 function payDates(from, to){
   const pi = payInfo(); if (!pi) return [];
-  const out = [], seen = new Set(); let d = pi.landed ? pi.paid : pi.paid, n = 0;
+  const out = [], seen = new Set(), typ = streams().find(x => x.kind==='pay')?.typical || pi.amount; let d = pi.paid, n = 0;
   while (d < from && n++ < 400) d = nextDue(d, pi.repeat);
-  for (n = 0; d <= to && n < 120; d = nextDue(d, pi.repeat), n++) if (!seen.has(d)){ seen.add(d); out.push({ date:d, amount:pi.amount, name:pi.from || 'Pay', done:pi.landed && d===pi.paid }); }
+  for (n = 0; d <= to && n < 120; d = nextDue(d, pi.repeat), n++) if (!seen.has(d)){ seen.add(d); { const done = pi.landed && d===pi.paid; out.push({ date:d, amount:done ? pi.amount : typ, name:pi.from || 'Pay', done }); } }
   return out;
 }
 
@@ -1814,6 +1814,7 @@ const TOOL_DEFS = [
   { name:'update_record', description:'Change fields on an existing record, found by its id.', parameters:{ type:'object', properties:{ collection:{ type:'string', enum:COLL_ENUM }, id:{ type:'string' }, data:{ type:'object', description:'Only the fields to change.' } }, required:['collection','id','data'] } },
   { name:'delete_record', description:'Delete a record by id. Only when the user asked for it or clearly confirmed.', parameters:{ type:'object', properties:{ collection:{ type:'string', enum:COLL_ENUM }, id:{ type:'string' } }, required:['collection','id'] } },
   { name:'pay_bill', description:'Mark a bill as paid: logs the expense and moves the due date to the next cycle.', parameters:{ type:'object', properties:{ id:{ type:'string' } }, required:['id'] } },
+  { name:'calendar', description:'Everything on the calendar for a date range (up to 1 year): family events (repeats expanded), events from the phone calendars, paydays with expected amounts, bills due (later dates of repeating bills included, loans stop when paid off), to-dos. Use for any "what is on", "when is", "what does our week/month look like" question.', parameters:{ type:'object', properties:{ from:{ type:'string', description:'YYYY-MM-DD, default today' }, to:{ type:'string', description:'YYYY-MM-DD, default 14 days later' }, text:{ type:'string', description:'optional words to match in titles' } } } },
   { name:'find_transactions', description:'Search all transactions (the data only shows recent ones). Returns up to 60 matches, newest first, with a total.', parameters:{ type:'object', properties:{ text:{ type:'string', description:'Words in the store or payer name' }, category:{ type:'string' }, from:{ type:'string', description:'YYYY-MM-DD' }, to:{ type:'string', description:'YYYY-MM-DD' }, min:{ type:'number' }, max:{ type:'number' }, kind:{ type:'string', enum:['expense','income'] }, unnamed_only:{ type:'boolean', description:'Only card purchases with no store name' } } } },
   { name:'set_category_for_payee', description:'Put every transaction from one store or payer in a category (and optionally rename it), and remember it for future bank transactions.', parameters:{ type:'object', properties:{ payee:{ type:'string', description:'Store or payer name as it appears' }, category:{ type:'string' }, name:{ type:'string', description:'Optional new display name' } }, required:['payee','category'] } },
   { name:'money_view', description:'Get a calculated view: outlook (this month so far vs last month by the same day, and the estimated amount left over or short at month end: use for "how are we doing", "are we ok", budget questions), forecast (next 30 days of cash, lowest balance and the day it happens), debt (payoff plan), goals, leaks (savings ideas from spending), week (last 7 days), months (spending by category for recent months), income (every source of money coming in from the bank: who pays, how often, usual day, typical/last/next amount, missed deposits; use for any pay question), payday (where this paycheque goes: bills due, set-asides, safe to spend), gifts (gift lists and budgets), tax (this year\'s tax folder: receipts by type, slips to collect, benefits to check), paystubs (recent paystubs, checks and overtime), freemoney (employer match, FHSA, RRSP, TFSA, RESP moves and rough refunds).', parameters:{ type:'object', properties:{ view:{ type:'string', enum:['outlook','forecast','debt','goals','leaks','week','months','income','payday','gifts','tax','paystubs','freemoney'] } }, required:['view'] } },
@@ -1924,6 +1925,18 @@ async function runTool(name, input, log = []){
     const b = S.bills.find(x => x.id===inp.id); if (!b) throw new Error('No bill with that id.');
     const before = { ...b }, had = new Set(S.txns.map(t => t.id)); pay(inp.id);
     log.push({ label:`Paid ${b.name}`, undo:() => { put('bills', before.id, before); S.txns.filter(t => !had.has(t.id)).forEach(t => del2('txns', t.id)); } }); return 'Bill marked paid.';
+  }
+  if (name==='calendar'){
+    const from = /^\d{4}-\d{2}-\d{2}$/.test(inp.from||'') ? inp.from : today(), to0 = /^\d{4}-\d{2}-\d{2}$/.test(inp.to||'') ? inp.to : addDays(from, 14);
+    const days = Math.max(1, Math.min(366, dayDiff(from, to0) + 1)), q = String(inp.text||'').toLowerCase().trim(), out = [];
+    for (const [d, xs] of Object.entries(agenda(from, days, { money:true }))) for (const x of xs){
+      const r = x.r, item = x.k==='pay' ? { kind:'payday', what:r.name, amountAbout:r.amount, landed:!!r.done }
+        : x.k==='bill' ? { kind:'bill', what:r.name, amount:x.amt ?? +r.amount, autopay:!!r.autopay, expected:!!x.proj }
+        : x.k==='task' ? { kind:'to-do', what:r.title, who:nm(r.who||'both'), overdue:!!x.late }
+        : x.k==='pcal' ? { kind:'phone calendar', what:r.title, whose:r.mine ? nm(me.uid) : nm(r.who), time:r.allDay ? 'all day' : r.time, place:r.loc || undefined }
+        : { kind:'event', what:r.title, who:nm(r.who||'both'), time:r.time || 'all day', repeats:r.repeat && r.repeat!=='none' ? r.repeat : undefined, id:r.id };
+      if (!q || String(item.what).toLowerCase().includes(q)) out.push({ date:d, ...item }); }
+    return JSON.stringify({ from, to:addDays(from, days-1), items:out.slice(0, 150), total:out.length });
   }
   if (name==='find_transactions'){
     const q = String(inp.text||'').toLowerCase().trim(), k = q ? payeeKey(q) : '';
@@ -2183,6 +2196,7 @@ Money: "how are we doing/are we ok/budget": money_view outlook; its verdict is t
 Pay: "when do I get paid", "how much was my cheque", "was it short", "who pays us": money_view income (from the bank) and paystubs (hours, overtime, deductions). Next pay amount = the typical amount ("about $X"), never the last cheque: pay changes with hours. A short cheque is usually fewer hours: check paystubs before calling it a mistake. A numbered company ("1234567 Ontario") is a business, not the government; if whose is not set, say so and suggest naming it in Money > Pay.
 Reading the bank: "Card purchase" (unnamed:true) = a card purchase the bank sent without a store name; the names arrive when a statement is imported. Never call those "Other" spending: say "card purchases without a store name" and use "probably" when the tool gives it. "X - Direct deposit" = money paid in by X (an employer = pay; CANADA or a government = benefits like EI, CCB or GST credit). "X - INTERAC e-Transfer" = money sent to or received from person X; ownTransfer:true = our own money moving between accounts, not income or spending. pending:true = not final.
 Changes (add, change, delete, mark done, pay): call the tool; the app shows Confirm/Cancel and nothing happens until someone taps Confirm. Say in one short line what will happen after Confirm; never say it is done. Ask one short question if unclear (which bill? amount?). You can't move money or contact companies.
+Calendar questions (any date, "what's on", "when is"): call calendar; it includes the phone calendars, paydays and bills.
 Dates YYYY-MM-DD, times HH:MM; "who" = a member id from the snapshot or "both". Existing pantry item: update it, don't duplicate. Meals: tonight's dinner is in the snapshot; meal_plan = the week with ingredients and costs; meals they agree on: plan_meal per day with a stored recipe name (Confirm; never invent recipes), missing ingredients: add_to_list. "Where should we shop": where_to_shop.
 Record fields (add_record/update_record): txns kind(expense|income) amount category note date; bills name type(bill|subscription|planned) amount due repeat(monthly|biweekly|weekly|yearly|none) category autopay; items name qty unit low location(Fridge|Freezer|Pantry|Household|Other) onList; events title date time who notes; tasks title who due repeat done; debts name balance apr payment repeat next; goals name target saved per by; gifts person idea price bought occasion when.
 Spending categories: ${CATS.join(', ')}. Income: ${INC_CATS.join(', ')}.
@@ -2201,6 +2215,7 @@ const CHAT_DESC = {
   price_check:'What we last paid for grocery items and the best current flyer deal.',
   add_record:'Create a record (Confirm). data uses the fields listed in the rules.', update_record:'Change fields of a record by id (Confirm).',
   delete_record:'Delete a record by id, only if asked (Confirm).', pay_bill:'Mark a bill paid and move its due date (Confirm).',
+  calendar:'Everything on the calendar for a date range: family events, phone-calendar events, paydays (expected amounts), bills, to-dos. Use for any what/when question about dates.',
   find_transactions:'Search transactions; up to 60 matches with a total.', set_category_for_payee:'File all transactions of a payee under a category and remember it (Confirm).',
   money_view:'Calculated view: outlook (month-end estimate), forecast (30-day cash), income (who pays us, how often, usual day, typical/last/next amount, missed), payday (this paycheque: bills before next payday, safe to spend), debt, goals, leaks, week, months, gifts, tax, paystubs, freemoney.',
   update_settings:'Change pay schedule, monthly budget or cash cushion (Confirm).', remember:'Save a lasting family fact.', forget:'Remove a saved fact by number.',

@@ -72,7 +72,7 @@ async function callOpenAI(env, p, { messages, tools, json, think, max }){
       const txt = (await r.text().catch(() => '')).slice(0, 400);
       if (r.status === 429){
         const ra = secs(r.headers.get('retry-after')), rs = +r.headers.get('x-ratelimit-reset');
-        const until = ra != null ? Date.now() + Math.max(5, ra) * 1000 : rs > 1e12 ? rs : rs > 1e9 ? rs * 1000 : /day|daily|per-day|RPD|TPD/i.test(txt) ? nextUtcMidnight() : Date.now() + 60000;
+        const until = ra != null ? Date.now() + Math.max(5, ra) * 1000 : rs > 1e12 ? rs : rs > 1e9 ? rs * 1000 : /per day|daily|per-day|\(RPD\)|\(TPD\)|requests per day|tokens per day/i.test(txt) ? nextUtcMidnight() : Date.now() + 60000;
         let msg = txt; try { msg = JSON.parse(txt).error?.message || txt; } catch {}
         throw new ProviderError('limit', `rate limit (retry after ${ra ?? '?'} s): ${String(msg).replace(/organization `[^`]*`/, 'org').slice(0, 300)}`, until);
       }
