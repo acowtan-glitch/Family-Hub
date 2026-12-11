@@ -1694,7 +1694,7 @@ document.addEventListener('click', e => {
     copy:()=>copy(hid), copyapk:()=>copy(APK_URL),
     aidbg:()=>{ aiDbgOn = !aiDbgOn; ls.set('fh-aidebug', aiDbgOn); if (!aiDbgOn) aiTrace.length = 0; openSettings(); },
     usage:()=>openUsage(),
-    streamwho:()=>{ const key = t.dataset.v, x = streams().find(s => s.key===key), cur = (S.home.incomeNames||{})[key] || {};
+    streamwho:()=>{ const key = t.dataset.v, id = t.dataset.id, x = streams().find(s => s.key===key), cur = (S.home.incomeNames||{})[key] || {};
       saveHome({ incomeNames:{ ...(S.home.incomeNames||{}), [key]:{ label:cur.label || (x ? streamName(x) : ''), kind:cur.kind || 'pay', ...cur, who:id } } });
       if (x && !cur.kind) S.txns.filter(tx => tx.kind==='income' && !tx.edited && tx.category!=='Paycheque' && payerKey(payerOf(tx).payer)===key).slice(0, 200).forEach(tx => put('txns', tx.id, { ...tx, category:'Paycheque' }));
       toast(id===me.uid ? 'Saved as your pay' : `Saved as ${nm(id)}’s pay`); },
@@ -1855,7 +1855,7 @@ function snapshot(q = ''){
     `This month so far: spent ${fmt0(m.out)}, income ${fmt0(m.inc)}${budTot?`, budget ${fmt0(budTot)}`:', no budget set'}${over.length?`; over budget: ${over.join(', ')}`:''}.`,
     babySnap(),
     `Last grocery order: ${lo ? `${lo.store} on ${lo.date}, ${(lo.items||[]).length} lines, total ${fmt(lo.total)} (use order_items for the lines)` : 'none imported'}.`,
-    `Family notes (shared)${(S.home.memory||[]).length > 6 ? ', the ones that matter here' : ''}: ${memoryFor(q) || 'none'}`, myMem.length ? `${nm(me.uid)}'s private notes (only ${nm(me.uid)} sees these; never repeat them to anyone else): ${memoryFor(q, myMem, (S.home.memory||[]).length)}` : '' : ''
+    `Family notes (shared)${(S.home.memory||[]).length > 6 ? ', the ones that matter here' : ''}: ${memoryFor(q) || 'none'}`, myMem.length ? `${nm(me.uid)}'s private notes (only ${nm(me.uid)} sees these; never repeat them to anyone else): ${memoryFor(q, myMem, (S.home.memory||[]).length)}` : ''
   ].filter(Boolean).join('\n');
 }
 // everyday words -> app categories (grocery products, spending)
