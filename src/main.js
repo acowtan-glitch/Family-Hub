@@ -1784,7 +1784,7 @@ function ctx(){
 }
 // ---------- assistant: a compact snapshot in every chat request; everything else is looked up with read tools ----------
 const lastOrder = () => [...S.orders].sort((a,b) => String(b.date).localeCompare(String(a.date)) || (+b.importedAt||0) - (+a.importedAt||0))[0];
-function snapshot(){
+function snapshot(q = ''){
   const td = today(), ag = agenda(td, 8), m = month(ym0()), bud = S.home.budget || {}, day = Object.entries(ag);
   const evs = day.flatMap(([d, xs]) => xs.filter(x => x.k==='event' || x.k==='pcal').map(x => `${d}${x.r.time?' '+x.r.time:''} ${x.r.title}${x.k==='pcal'?` (${x.r.mine?nm(me.uid):nm(x.r.who)}'s phone calendar)`:x.r.who&&x.r.who!=='both'?` (${nm(x.r.who)})`:''}`));
   const bills = day.flatMap(([d, xs]) => xs.filter(x => x.k==='bill').map(x => `${d} ${x.r.name} ${fmt(x.r.amount)}${x.r.autopay?' autopay':''}`));
@@ -1806,7 +1806,7 @@ function snapshot(){
     `This month so far: spent ${fmt0(m.out)}, income ${fmt0(m.inc)}${budTot?`, budget ${fmt0(budTot)}`:', no budget set'}${over.length?`; over budget: ${over.join(', ')}`:''}.`,
     babySnap(),
     `Last grocery order: ${lo ? `${lo.store} on ${lo.date}, ${(lo.items||[]).length} lines, total ${fmt(lo.total)} (use order_items for the lines)` : 'none imported'}.`,
-    (S.home.memory||[]).length ? `Remembered notes: ${(S.home.memory||[]).map((x,i) => `${i+1}. ${x}`).join(' ').slice(0, 2500)}` : ''
+    (S.home.memory||[]).length ? `Remembered notes${(S.home.memory||[]).length > 6 ? ' (the ones that matter for this question; household has them all)' : ''}: ${memoryFor(q)}` : ''
   ].filter(Boolean).join('\n');
 }
 // everyday words -> app categories (grocery products, spending)
@@ -2498,10 +2498,19 @@ function dateSheet(){
   const list = Array.from({ length:14 }, (_, i) => addDays(td, i)).map((d, i) => `${i === 0 ? 'today ' : i === 1 ? 'tomorrow ' : ''}${pd(d).toLocaleDateString('en-CA', { weekday:'short', month:'short', day:'numeric' })}=${d}`);
   return `Dates: ${list.join('; ')}. This weekend = ${sat} to ${addDays(sat, 1)}. Next week = ${mon} to ${addDays(mon, 6)}.`;
 }
+// Remembered notes for a question: the first 3 (who the family is) plus the ones sharing the most words with it.
+function memoryFor(q){
+  const mem = (S.home.memory||[]).map((x, i) => ({ x, i })); if (mem.map(m => m.x).join('').length < 1800) return mem.map(m => `${m.i+1}. ${m.x}`).join(' ');
+  const qw = new Set(words(q).filter(w => w.length > 3)), score = m => words(m.x).filter(w => qw.has(w) || [...qw].some(v => w.startsWith(v.slice(0, 5)))).length;
+  const pick = new Set(mem.slice(0, 3).map(m => m.i)), ranked = mem.slice(3).map(m => ({ ...m, s:score(m) })).filter(m => m.s > 0).sort((a, b) => b.s - a.s);
+  let len = mem.filter(m => pick.has(m.i)).reduce((a, m) => a + m.x.length, 0);
+  for (const m of ranked){ if (len + m.x.length > 1800) break; pick.add(m.i); len += m.x.length; }
+  return mem.filter(m => pick.has(m.i)).map(m => `${m.i+1}. ${m.x}`).join(' ');
+}
 // The first message of a question: snapshot, expert notes that match it, earlier questions, the last answer if replied to.
 function chatInput(text, asked = [], lastA = null, refers = false){
   const notes = notesFor(text).map(k => k.text);
-  return `Household snapshot (look everything else up with the tools):\n${snapshot()}\n${dateSheet()}\n\n`
+  return `Household snapshot (look everything else up with the tools):\n${snapshot(text)}\n${dateSheet()}\n\n`
     + (notes.length ? `Expert notes for this question (general knowledge, not the family's data):\n${notes.join('\n')}\n\n` : '')
     + (asked.length ? `Earlier questions in this chat, oldest first (context only; look the facts up again):\n${asked.join('\n')}\n\n` : '')
     + (refers && lastA ? `Your last answer, which this message replies to:\n${String(lastA.text).slice(0, 1500)}\n\n` : '')
