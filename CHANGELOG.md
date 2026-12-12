@@ -2,6 +2,14 @@
 
 Newest first. 2-4 lines per task: what changed, where, how it was verified. Archived decisions at the bottom.
 
+## 2026-12-12 Ask AI overhaul, stage 1: the household operation
+- New read-only `operation` tool: TEV3 paper status, phone worker jobs, PC requests, business backlog, routines and the
+  last Wealthsimple check. Served only by the phone worker on 127.0.0.1 (Android allows plain http to 127.0.0.1 only).
+- Everything from the feed is redacted before the model sees it (long numbers keep their last 4; passwords, codes,
+  keys and tokens are hidden).
+- Hard rules in the prompt: read-only on Wealthsimple, ADP, banks and trading; never passwords or account numbers;
+  Wealthsimple is the master for money. Design: docs/ASKAI_OVERHAUL.md.
+
 ## 2026-12-12 Wealthsimple is the master
 - A Wealthsimple statement import now also moves a matched bank row to the statement's date (the bank feed is sometimes a day off); the next bank sync keeps it.
 - Pending charges (bank alerts and the bank's own pending records) stay out of the month's totals until they post.

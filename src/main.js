@@ -7,7 +7,7 @@ import { readOrderFile, productKey, mergeProduct, priceMove, restockDue, GROCERY
 import { classify as classifyGrocery, learnKey, sameKind, unitPrice } from './grocery.js';
 import { parseIngredient, toIng, ingsOf, scaleRecipe, proteinOf, styleOf, isDinner, isSweet, recipeId } from './recipes.js';
 import { allocate, leftover, storeMatch, priceContext as mealPriceCtx, priceIng, mealCost, weekBudget, plate, needsOf, compareStores, cleanMeals, sameFood, foodKey, amountText, daysLeft, NOT_FOOD, DEFAULT_STORES, MEAL_SCHEMA } from './meals.js';
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Capacitor, CapacitorHttp, registerPlugin } from '@capacitor/core';
 import { incomeStreams, ownNameSuggestions, unnamedGuesses, isOwnMove, payerOf, payerKey, BENEFIT_RE } from './money.js';
 import { readExif, groupPhotos } from './photos.js';
 import { notesFor, knowText, knowTopics } from './know.js';
@@ -17,7 +17,7 @@ import { PushNotifications } from '@capacitor/push-notifications';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { firebaseConfig as builtInConfig } from './firebase-config.js';
 import { forecast, debtPlan, debtNow, balanceFromEnd, leaks, weekSummary, goalPace, paydayPlan, taxGuess, TAX_TYPES, PER_MONTH } from './plan.js';
-import { PAY_RE, parseQuick, ALL_CATS, BILL_CATS, CANON, CATS, INC_CATS, RULES_TABLE, WS_TRANSFER, addDays, addMonths, billForPayment, canonName, cleanDesc, dayDiff, nextDue, pad, payeeKey, pd, ruleCategory, ruleClassify, titleCase, today, ymd, sameMoney, twinFix, isRefundText, unlinkedAccounts, isPendingTx, isGenericNote } from './shared.js';
+import { PAY_RE, parseQuick, ALL_CATS, BILL_CATS, CANON, CATS, INC_CATS, RULES_TABLE, WS_TRANSFER, addDays, addMonths, billForPayment, canonName, cleanDesc, dayDiff, nextDue, pad, payeeKey, pd, ruleCategory, ruleClassify, titleCase, today, ymd, sameMoney, twinFix, isRefundText, unlinkedAccounts, isPendingTx, isGenericNote, opsSection, OPS_SECTIONS } from './shared.js';
 
 const REPO = 'acowtan-glitch/Family-Hub';
 const APK_URL = `https://github.com/${REPO}/releases/latest/download/FamilyHub.apk`;
@@ -2270,6 +2270,7 @@ const TOOL_DEFS = [
   { name:'update_settings', description:'Change household settings: pay schedule (pays: list of {name, repeat weekly|biweekly|monthly, amount, next}), monthly budget per category (budget: {category: amount}), or the cash cushion (buffer).', parameters:{ type:'object', properties:{ pays:{ type:'array', items:{ type:'object' } }, budget:{ type:'object' }, buffer:{ type:'number' } } } },
   { name:'remember', description:'Save a lasting fact for future conversations (one short sentence). scope me = about the person asking only (private to them: their job, health, plans, feelings); family = shared facts everyone should know.', parameters:{ type:'object', properties:{ note:{ type:'string' }, scope:{ type:'string', enum:['me','family'] } }, required:['note'] } },
   { name:'forget', description:'Remove a saved fact by its number in the memory list.', parameters:{ type:'object', properties:{ number:{ type:'integer' } }, required:['number'] } },
+  { name:'operation', description:'Read-only status of the whole household operation, from the phone worker: overview, tev3 (paper trading engine: last runs, health, tickets), worker (phone jobs, open items, recent tasks), pc (PC requests), business (side-business backlog and plan), routines, money_check (last Family Hub vs Wealthsimple check; Wealthsimple is the master). Only on the phone that runs the worker.', parameters:{ type:'object', properties:{ section:{ type:'string', enum:OPS_SECTIONS } } } },
   { name:'read_web_page', description:'Read the text of a public web page (prices, plans, flyers, government benefit pages). Give a full https address.', parameters:{ type:'object', properties:{ url:{ type:'string' } }, required:['url'] } }
 ];
 const TOOLS = TOOL_DEFS.map(t => ({ name:t.name, description:t.description, input_schema:t.parameters }));
@@ -2466,6 +2467,7 @@ async function runTool(name, input, log = []){
       return `${q}: ${p ? `last paid ${fmt(p.lastPrice)}${p.unit&&p.unit!=='each'?p.unit:''}${paid} at ${p.store} on ${p.lastDate} (bought ${p.count}x)` : 'not in the price book'}; ${d ? `flyer deal: "${d.name}" ${fmt(d.price)}${d.unit?' per '+d.unit:' (price for that item as named)'} at ${d.store}${d.until?' until '+d.until:''} (say the flyer item name; it may be a different size or kind)` : 'no flyer deal found (run Check flyers)'}`;
     }).join('\n') || 'No items given.';
   }
+  if (name==='operation') return opsSection(await opsFeed(), OPS_SECTIONS.includes(inp.section) ? inp.section : 'overview');
   if (name==='read_web_page'){
     if (!hubOn()) throw new Error('Web reading needs the hub server.');
     const p = await bankCall('/web', { url:String(inp.url||'') });
@@ -2686,6 +2688,16 @@ async function quick(text){
 function seeChat(){ const t = Math.max(0, ...threadMsgs().map(m => +m.at||0)); if (t > chatSeen){ chatSeen = t; localStorage.setItem('fh-chatseen', String(t)); } }
 const SHARED = () => `\nThis chat is shared by the household: both partners see it live on their phones and can both write. Each user message starts with the sender's name, like "Natalie: ...". Address people by name when it helps, keep track of what each one said, and when they are planning together (meals, a weekend, a budget), pull their ideas together, point out where they disagree, and suggest a plan they can both say yes to.
 Meal plans: the snapshot has tonight's dinner and the week's plan; meal_plan has ingredients and costs. Only recipes stored in the family library (search_records collection recipes) can be planned; never make up a recipe, ingredients or steps. When they agree on dinners, use plan_meal for each day (they confirm), and add_to_list for ingredients they don't have, without duplicates. "Where should we shop": where_to_shop.`;
+// The operation feed lives only on the phone that runs the worker (127.0.0.1, never the internet); cached 2 minutes.
+let opsCache = null;
+async function opsFeed(){
+  if (opsCache && Date.now() - opsCache.at < 120e3) return opsCache.feed;
+  if (!native) throw new Error('The operation feed is only on the phone that runs the phone worker.');
+  let r; try { r = await CapacitorHttp.get({ url:'http://127.0.0.1:8765/ops.json', connectTimeout:3000, readTimeout:5000 }); }
+  catch (e){ throw new Error('The phone worker’s operation feed isn’t running on this phone.'); }
+  if (r.status !== 200) throw new Error('The phone worker’s operation feed isn’t running on this phone.');
+  const feed = typeof r.data === 'string' ? JSON.parse(r.data) : r.data; opsCache = { at:Date.now(), feed }; return feed;
+}
 // Ask AI's system prompt: everything the chat needs, as short as possible (fewer tokens = more free questions a day,
 // and Groq's free tier allows only 8,000 tokens a minute). The other AI features still use RULES().
 const CHAT_SYS = () => `You are the assistant in a couple's shared Family Hub app (Ontario, Canada; CAD). Now: ${today()} ${new Date().toLocaleDateString('en-CA',{weekday:'long'})} ${new Date().toTimeString().slice(0,5)}.
@@ -2696,6 +2708,8 @@ When they tell you something (a correction, a fact, "it comes out on the 15th"):
 No exact match? Name the closest one as the likely answer and why (don't offer to add a new record) ("nothing on the 15th, but the car insurance is on the 16th: banks often post a day after the payment is taken"). Banks post card and pre-authorized payments 1-2 days after they are taken.
 The chat is shared by the couple: bring up debt-relief plans, trustees, credit scores, collections or family loans only when the question is about them. Most answers need no extra line. Add one only if it is about this question, or something new and urgent in the next 2 days; never one already said in your last answer. When cash is short or debts are behind, don't suggest saving or investing products (TFSA, FHSA, RRSP); money in comes first.
 "Money we might be missing", free money, benefits, refunds: money_view freemoney and income, plus the benefits/tax notes (a child with the Disability Tax Credit may get the Child Disability Benefit and an RDSP bond).
+The household operation (TEV3 paper trading engine, the phone worker's jobs, PC requests, the side business, routines, the last Wealthsimple check): use the operation tool. Wealthsimple is the master for money: if Family Hub differs from it, Family Hub is wrong; say so and name the fix.
+Hard rules: you are read-only on Wealthsimple, ADP, banks and trading. Never move money or place, change or cancel a trade (TEV3 is paper only). Never ask for, keep or show passwords, codes, keys or full account numbers. If something needs a new account, an API key, a payment or accepting terms, say the owner has to do it.
 Example: "Can we afford takeout Friday?" -> money_view payday -> "Tight this week: after Thursday's bills you'd have about $40 until payday Dec 17. A homemade pizza night fits; takeout would be easier next week."
 Example: "What bill do I pay on the 15th?" -> search_records bills -> "Probably the car insurance ($120, autopay): the app has it on the 16th, likely the day the bank posts it."
 Example: "Hydro comes out on the 3rd, not the 5th" -> update_record that bill's due -> "Thanks, that makes sense. Tap Confirm and I'll move hydro to the 3rd."
@@ -2735,6 +2749,7 @@ const CHAT_DESC = {
   find_transactions:'Search transactions; up to 60 matches with a total.', set_category_for_payee:'File all transactions of a payee under a category and remember it (Confirm).',
   money_view:'Calculated view: outlook (month-end estimate), forecast (30-day cash), income (who pays us, how often, usual day, typical/last/next amount, missed), payday (this paycheque: bills before next payday, safe to spend), debt, goals, leaks, week, months, gifts, tax, paystubs, freemoney.',
   update_settings:'Change pay schedule, monthly budget or cash cushion (Confirm).', remember:'Save a lasting family fact.', forget:'Remove a saved fact by number.',
+  operation:'Status of the household operation (TEV3 paper trading, phone and PC jobs, business, routines, last Wealthsimple check). Read-only.',
   read_web_page:'Read a public web page (full https address).',
 };
 // drop parameter descriptions the short rules already cover, to save tokens

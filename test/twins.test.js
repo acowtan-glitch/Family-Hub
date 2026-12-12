@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sameMoney, twinFix, isRefundText, ownTransferPairs, unlinkedAccounts, ruleCategory, isPendingTx, isGenericNote } from '../src/shared.js';
+import { sameMoney, twinFix, isRefundText, ownTransferPairs, unlinkedAccounts, ruleCategory, isPendingTx, isGenericNote, redactOps, opsSection } from '../src/shared.js';
 
 // Made-up numbers only.
 const bankBuy = { id:'b1', source:'bank', kind:'expense', amount:12.34, date:'2030-05-06', note:'Card purchase', category:'Other', generic:true };

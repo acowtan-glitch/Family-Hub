@@ -216,3 +216,32 @@ export function unlinkedAccounts(statementAccounts, bankAccounts){
   const word = a => String(a).toLowerCase().replace(/wealthsimple|account|statement|[^a-z ]/g, ' ').trim().split(/\s+/).filter(w => w.length > 2);
   return [...new Set((statementAccounts || []).filter(a => { const ws = word(a); return ws.length && !ws.some(w => linked.some(l => l.includes(w))); }))];
 }
+
+// ---------- Ask AI: the household operation feed (phone only) ----------
+// Every string from the feed is cleaned again here before the model sees it: long numbers keep only their last 4,
+// and anything that looks like a password, code, key or token is hidden. ISO dates stay.
+export function redactOps(s){
+  s = String(s ?? '');
+  s = s.replace(/\b(password|passcode|token|secret|api[_ -]?key|pin|code)\b\s*[:=]\s*\S+/gi, '$1: [hidden]');
+  s = s.replace(/\b(?:sk|pk|ghp|gho|github_pat|xox[bp]|AIza)[A-Za-z0-9_-]{12,}/g, '[hidden]');
+  s = s.replace(/\d{4}-\d\d-\d\d/g, d => d.replace(/-/g, '‑'));
+  s = s.replace(/\b\d[\d -]{5,}\d\b/g, g => { const dg = g.replace(/\D/g, ''); return dg.length >= 7 ? '••' + dg.slice(-4) : g; });
+  return s.replace(/‑/g, '-');
+}
+export const OPS_SECTIONS = ['overview', 'tev3', 'worker', 'pc', 'business', 'routines', 'money_check'];
+// One section of the feed as compact text for the model (overview = a short line per area).
+export function opsSection(feed, section = 'overview'){
+  if (!feed || typeof feed !== 'object') return 'No operation feed.';
+  const j = v => redactOps(typeof v === 'string' ? v : JSON.stringify(v));
+  const head = `Feed built ${redactOps(feed.built_at || '?')}. ${redactOps(feed.rules || '')}`;
+  if (section !== 'overview') return `${head}\n${j(feed[section] ?? 'Nothing in this section.')}`.slice(0, 6000);
+  const t = feed.tev3 || {}, pc = feed.pc || [], mc = feed.money_check || {};
+  const open = pc.filter(x => !/^DONE|WITHDRAWN/i.test(String(x.status || '')));
+  const firstLine = s => String(s || '').split('\n').find(l => l.trim()) || '';
+  return [head,
+    `TEV3 (paper only): last run ${j((t.last_runs || []).slice(-1)[0] || 'none')}`,
+    `Phone worker open items: ${j(firstLine((feed.worker || {}).open_items) || 'none')}`,
+    `PC requests: ${pc.length} total, ${open.length} not done${open.length ? ': ' + j(open.map(x => `${x.id} (${x.status})`).join('; ')) : ''}`,
+    `Business: ${j(firstLine((feed.business || {}).backlog) || 'no backlog')}`,
+    `Money check (Wealthsimple is the master): ${mc.checked_at ? 'last run ' + j(mc.checked_at) : 'never run'}`].join('\n').slice(0, 6000);
+}
