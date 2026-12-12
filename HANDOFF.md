@@ -53,24 +53,12 @@ Private device/test details: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md` (outside
 - Private, outside the repo: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md`, `C:\Users\ACowt\Family Hub\audit-2026-12-10.md`.
 
 ## 4. Current state
-- Current goal: make Family Hub's money match the bank app (user asked for the root-cause fix).
-- Last task completed (2026-12-12, later): Plaid bank link removed at the owner's request (see CHANGELOG). Money =
-  bank alerts + statement imports; the phone worker's weekly/payday money-check reconciles with the bank. The GitHub
-  secrets PLAID_CLIENT_ID/PLAID_SECRET stay (CI checks PLAID_SECRET; pipeline unchanged) - the owner may delete them
-  later, after CI no longer requires it.
-- Earlier (2026-12-12): root causes of the bank-app gap. The Wealthsimple card feed (Plaid) sends every
-  card row as "Prepaid Card": no store name, refunds as purchases of the same amount, a wrong Plaid category. Only one
-  Wealthsimple account is connected; the statements show a second one whose bills/gas never arrive.
-  Fixes: `sameMoney`/`twinFix` (shared.js) used by Worker sync alert + duplicate matching, client `takeAlert`,
-  `matchAlerts`, statement import (`fixBank`): a named record (alert, statement row) names the bank row and turns a
-  refund booked as a purchase into money in / Refunds. Sync keeps an edited row's kind (was: only note/category) and
-  carries fixes from a pending row to its posted one. `ownTransferPairs`: both legs must be transfers, never an
-  Interac e-Transfer. `unlinkedAccounts` -> Money > Bank shows "Not connected" + "Add it to the connection"
-  (`/link-token` with `pick` = Plaid update mode with account selection). Rules: `\benergy\b`, `wrhn@` -> Transport,
-  `shoppers` -> Health. Verified: `npm test`, `vite build`, CI release.
-- Uncommitted / in-progress work: none.
-
-- 2026-12-12 (v162-v163): Wealthsimple is the master. A statement import fixes bank-feed dates and names hand-categorised "Card purchase" rows. Pending charges stay out of month totals. The phone worker feeds the WS list through a CSV import (private, never in this repo).
+- Current goal: Family Hub 2 (see `docs/REBUILD_PLAN.md`): owner approved stage 1 on 2026-12-12 and it shipped to main.
+- Stage 1 shipped: new bottom bar with + quick add, Today plan-first with person filter/colours, ideas folded,
+  home-screen widget (`TodayWidget`, `HubWidgetPlugin`; no money shown), long-press shortcuts (`res/xml/shortcuts.xml`),
+  `familyhub://tab/<name>` links handled in `MainActivity.deliverOpen` -> `window.fhOpen`.
+- Next: stage 2 = Money screen simplification; remove the hard-coded default employer in `pays()` with a migration that
+  saves it into the household doc first (so existing pay setups keep working).
 
 ## 5. Next steps
 1. The user: Money > Bank > "Add it to the connection" (sign in, tick the second account). Its payments then arrive.
