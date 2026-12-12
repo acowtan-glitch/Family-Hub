@@ -184,11 +184,13 @@ export const sameMoney = (r, t) => Math.abs((+t.amount||0) - (+r.amount||0)) < 0
 // The fields to write on bank row t from named record r ({note, category, kind}).
 // Not posted yet: a bank-app alert or the bank's own pending record. Shown, but kept out of the month's totals.
 export const isPendingTx = t => t.source === 'notif' || (t.source === 'bank' && !!t.pending);
+// The bank feed's label when it had no store name (kept even after someone picked a category by hand).
+export const isGenericNote = s => /^\s*card purchase\s*$/i.test(String(s || ''));
 export function twinFix(t, r, opt = {}){
   const p = {};
   // a statement (Wealthsimple is the master) also sets the date the bank feed got wrong
   if (opt.date && /^\d{4}-\d{2}-\d{2}$/.test(r.date || '') && t.date !== r.date){ p.date = r.date; p.dateFixed = true; }
-  if (r.note && (t.generic || !t.note)){ p.note = r.note; p.generic = false; }
+  if (r.note && (t.generic || !t.note || isGenericNote(t.note)) && !isGenericNote(r.note)){ p.note = r.note; p.generic = false; }
   if (r.kind && t.kind !== r.kind){ p.kind = r.kind; p.category = 'Refunds'; p.refund = true; }
   else if (r.category && r.category !== 'Other' && (t.generic || t.category === 'Other')) p.category = r.category;
   if (Object.keys(p).length) p.edited = true; // the next bank sync keeps it

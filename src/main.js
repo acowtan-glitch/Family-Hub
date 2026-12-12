@@ -17,7 +17,7 @@ import { PushNotifications } from '@capacitor/push-notifications';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { firebaseConfig as builtInConfig } from './firebase-config.js';
 import { forecast, debtPlan, debtNow, balanceFromEnd, leaks, weekSummary, goalPace, paydayPlan, taxGuess, TAX_TYPES, PER_MONTH } from './plan.js';
-import { PAY_RE, parseQuick, ALL_CATS, BILL_CATS, CANON, CATS, INC_CATS, RULES_TABLE, WS_TRANSFER, addDays, addMonths, billForPayment, canonName, cleanDesc, dayDiff, nextDue, pad, payeeKey, pd, ruleCategory, ruleClassify, titleCase, today, ymd, sameMoney, twinFix, isRefundText, unlinkedAccounts, isPendingTx } from './shared.js';
+import { PAY_RE, parseQuick, ALL_CATS, BILL_CATS, CANON, CATS, INC_CATS, RULES_TABLE, WS_TRANSFER, addDays, addMonths, billForPayment, canonName, cleanDesc, dayDiff, nextDue, pad, payeeKey, pd, ruleCategory, ruleClassify, titleCase, today, ymd, sameMoney, twinFix, isRefundText, unlinkedAccounts, isPendingTx, isGenericNote } from './shared.js';
 
 const REPO = 'acowtan-glitch/Family-Hub';
 const APK_URL = `https://github.com/${REPO}/releases/latest/download/FamilyHub.apk`;
@@ -3673,7 +3673,7 @@ async function onStatement(e){
     for (const r of rows){ if (r.skip) continue;
       let dup = fps.has(r.fp);
       // a refund on the statement is the bank feed's unnamed "purchase" of the same amount (the feed books refunds as purchases)
-      if (!dup){ const rr = { ...r, refund:r.kind==='income' && (r.category==='Refunds' || isRefundText(r.raw)) }; const m = S.txns.find(x => !used.has(x.id) && x.source!=='statement' && sameMoney(rr, x) && Math.abs(dayDiff(x.date, r.date)) <= 3); if (m){ used.add(m.id); dup = true; if (m.source==='bank' && (m.generic || m.kind!==r.kind || m.date!==r.date)) r.fixBank = m.id; } }
+      if (!dup){ const rr = { ...r, refund:r.kind==='income' && (r.category==='Refunds' || isRefundText(r.raw)) }; const m = S.txns.find(x => !used.has(x.id) && x.source!=='statement' && sameMoney(rr, x) && Math.abs(dayDiff(x.date, r.date)) <= 3); if (m){ used.add(m.id); dup = true; if (m.source==='bank' && (m.generic || isGenericNote(m.note) || m.kind!==r.kind || m.date!==r.date)) r.fixBank = m.id; } }
       r.dup = dup;
       r.bill = r.kind==='expense' ? (openBills().find(b => Math.abs((+b.amount||0)-r.amount) <= Math.max(1, r.amount*0.03) && (payeeKey(b.name)===payeeKey(r.note) || String(b.name).toLowerCase().split(/\s+/).some(w => w.length > 2 && String(r.raw).toLowerCase().includes(w))) && Math.abs(dayDiff(r.date, b.due)) <= 12)?.id || null) : null;
       r.on = !dup && !r.transfer;

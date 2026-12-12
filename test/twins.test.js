@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sameMoney, twinFix, isRefundText, ownTransferPairs, unlinkedAccounts, ruleCategory, isPendingTx } from '../src/shared.js';
+import { sameMoney, twinFix, isRefundText, ownTransferPairs, unlinkedAccounts, ruleCategory, isPendingTx, isGenericNote } from '../src/shared.js';
 
 // Made-up numbers only.
 const bankBuy = { id:'b1', source:'bank', kind:'expense', amount:12.34, date:'2030-05-06', note:'Card purchase', category:'Other', generic:true };
@@ -69,4 +69,12 @@ test('pending rows are kept out of totals', () => {
   assert.equal(isPendingTx({ source:'bank', pending:false }), false);
   assert.equal(isPendingTx({ source:'statement' }), false);
   assert.equal(isPendingTx({ by:'u1' }), false);
+});
+
+test('a hand-categorised "Card purchase" row still gets the statement name, keeping its category', () => {
+  const bank = { date:'2026-01-05', amount:9, kind:'expense', note:'Card purchase', generic:false, category:'Health', edited:true };
+  assert.deepEqual(twinFix(bank, { date:'2026-01-05', amount:9, kind:'expense', note:'Pharmacy', category:'Shopping' }, { date:true }), { note:'Pharmacy', generic:false, edited:true });
+  assert.deepEqual(twinFix({ ...bank, note:'Pharmacy' }, { note:'Card purchase', kind:'expense' }), {});
+  assert.equal(isGenericNote(' Card Purchase '), true);
+  assert.equal(isGenericNote('Card purchase · probably X'), false);
 });
