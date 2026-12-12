@@ -65,6 +65,8 @@ Private device/test details: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md` (outside
   `shoppers` -> Health. Verified: `npm test`, `vite build`, CI release.
 - Uncommitted / in-progress work: none.
 
+- 2026-12-12 (v162-v163): Wealthsimple is the master. A statement import fixes bank-feed dates and names hand-categorised "Card purchase" rows. Pending charges stay out of month totals. The phone worker feeds the WS list through a CSV import (private, never in this repo).
+
 ## 5. Next steps
 1. The user: Money > Bank > "Add it to the connection" (sign in, tick the second account). Its payments then arrive.
 2. Bank alerts are on but no app has posted one ("none seen yet"): check the bank app's own notification settings
