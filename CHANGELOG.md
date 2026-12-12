@@ -9,6 +9,8 @@ Newest first. 2-4 lines per task: what changed, where, how it was verified. Arch
 - Money now comes from the phone's bank alerts (counted right away, no longer "pending") plus statement imports, which
   confirm a matching alert row and fix its name and date. A weekly + payday check against the bank catches misses.
 - Verified: `npm test` (63), `npx vite build`.
+- CI (owner's OK): the Worker deploy no longer needs PLAID_SECRET, so the GitHub Plaid secrets can be deleted; the
+  Worker keeps its own copy until a deploy replaces its secrets, for the one-time link retirement.
 
 ## 2026-12-12 Ask AI: fresh operation status
 - Opening Ask AI re-reads the operation feed, so answers never use status from before the last change.

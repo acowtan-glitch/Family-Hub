@@ -55,8 +55,8 @@ jobs:
           # optional TheMealDB supporter key (the free test key "1" is used without it)
           MEALDB_KEY: ${{ secrets.MEALDB_KEY }}
         run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$PLAID_SECRET" ] || [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then
-            echo "::warning::Bank sync secrets missing; building the app without it."; echo "url=" >> "$GITHUB_OUTPUT"; exit 0
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            echo "::warning::Worker secrets missing; building the app without it."; echo "url=" >> "$GITHUB_OUTPUT"; exit 0
           fi
           API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain"
           SUB=$(curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$API" | jq -r '.result.subdomain // empty')
