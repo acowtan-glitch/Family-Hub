@@ -2,6 +2,13 @@
 
 Newest first. 2-4 lines per task: what changed, where, how it was verified. Archived decisions at the bottom.
 
+## 2026-12-12 Ask AI overhaul, stage 3: requests to the phone worker
+- New `ask_operation` tool: Ask AI can pass a request to the phone worker ("rerun the money check"). It waits for
+  Confirm, then goes to the phone's local inbox (127.0.0.1 only). The worker treats it as untrusted until the owner OKs
+  anything beyond status and app work.
+- Requests about money, trades, payments, passwords or codes are refused three times: in the app, by the phone's
+  inbox, and by the worker's own rules.
+
 ## 2026-12-12 Ask AI overhaul, stage 2: "do our numbers match?"
 - The operation feed's money check now carries a verdict (MATCH / NO MATCH / rerun), both totals, each gap, the extra
   rows and how to fix them. Ask AI answers from it, with Wealthsimple as the master, without reading the raw report.

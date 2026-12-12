@@ -17,7 +17,7 @@ import { PushNotifications } from '@capacitor/push-notifications';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { firebaseConfig as builtInConfig } from './firebase-config.js';
 import { forecast, debtPlan, debtNow, balanceFromEnd, leaks, weekSummary, goalPace, paydayPlan, taxGuess, TAX_TYPES, PER_MONTH } from './plan.js';
-import { PAY_RE, parseQuick, ALL_CATS, BILL_CATS, CANON, CATS, INC_CATS, RULES_TABLE, WS_TRANSFER, addDays, addMonths, billForPayment, canonName, cleanDesc, dayDiff, nextDue, pad, payeeKey, pd, ruleCategory, ruleClassify, titleCase, today, ymd, sameMoney, twinFix, isRefundText, unlinkedAccounts, isPendingTx, isGenericNote, opsSection, OPS_SECTIONS } from './shared.js';
+import { PAY_RE, parseQuick, ALL_CATS, BILL_CATS, CANON, CATS, INC_CATS, RULES_TABLE, WS_TRANSFER, addDays, addMonths, billForPayment, canonName, cleanDesc, dayDiff, nextDue, pad, payeeKey, pd, ruleCategory, ruleClassify, titleCase, today, ymd, sameMoney, twinFix, isRefundText, unlinkedAccounts, isPendingTx, isGenericNote, opsSection, OPS_SECTIONS, opsRequestBlocked } from './shared.js';
 
 const REPO = 'acowtan-glitch/Family-Hub';
 const APK_URL = `https://github.com/${REPO}/releases/latest/download/FamilyHub.apk`;
@@ -2164,13 +2164,14 @@ function fixArgs(name, a){
   return a;
 }
 // In the chat, changes wait for the user's Confirm tap; this says what each one will do.
-const WRITE_TOOLS = new Set(['add_record','update_record','delete_record','pay_bill','set_category_for_payee','update_settings','add_to_list','add_task','add_event','mark_done','plan_meal']);
+const WRITE_TOOLS = new Set(['ask_operation','add_record','update_record','delete_record','pay_bill','set_category_for_payee','update_settings','add_to_list','add_task','add_event','mark_done','plan_meal']);
 // Check a proposed chat change before it is shown for Confirm, so the model gets the error and can fix a wrong id,
 // name or value in the same turn (instead of the change failing only after the user taps Confirm).
 const MAX_HELD = 25;
 function checkWrite(name, a = {}){
   const coll = a.collection, has = (c, id) => (S[c]||[]).some(x => x.id===id);
   if (JSON.stringify(a).length > 20000) return 'This change is too long. Shorten it.';
+  if (name==='ask_operation') return !String(a.request||'').trim() ? 'request is required' : opsRequestBlocked(a.request) ? 'Refused: no money, trades, payments or passwords. The owner does those directly.' : '';
   if (['add_record','update_record','delete_record'].includes(name) && !COLL_ENUM.includes(coll)) return `collection must be one of ${COLL_ENUM.join(', ')}`;
   if ((name==='add_record' || name==='update_record') && (!a.data || typeof a.data!=='object')) return 'data is required';
   if ((name==='update_record' || name==='delete_record') && !has(coll, a.id)) return 'No record with that id. Look it up with search_records first.';
@@ -2195,6 +2196,7 @@ function holdWrite(confirm, name, a){
 }
 function writeLabel(name, a = {}){
   const rec = (c, id) => (S[c]||[]).find(x => x.id===id);
+  if (name==='ask_operation') return `Ask the phone worker: ${String(a.request||'').slice(0, 200)}`;
   if (name==='add_to_list') return `Add to the shopping list: ${listNames(a.items).join(', ')}`;
   if (name==='plan_meal') return `Meal plan, ${a.date ? dayLabel(a.date) : ''} ${a.slot==='lunch'?'lunch':'dinner'}: ${a.name||''}`;
   if (name==='add_task') return `New to-do: ${a.title||''}${a.due?`, due ${a.due}`:''}${a.who&&a.who!=='both'?` (${nm(a.who)})`:''}`;
@@ -2271,6 +2273,7 @@ const TOOL_DEFS = [
   { name:'remember', description:'Save a lasting fact for future conversations (one short sentence). scope me = about the person asking only (private to them: their job, health, plans, feelings); family = shared facts everyone should know.', parameters:{ type:'object', properties:{ note:{ type:'string' }, scope:{ type:'string', enum:['me','family'] } }, required:['note'] } },
   { name:'forget', description:'Remove a saved fact by its number in the memory list.', parameters:{ type:'object', properties:{ number:{ type:'integer' } }, required:['number'] } },
   { name:'operation', description:'Read-only status of the whole household operation, from the phone worker: overview, tev3 (paper trading engine: last runs, health, tickets), worker (phone jobs, open items, recent tasks), pc (PC requests), business (side-business backlog and plan), routines, money_check (last Family Hub vs Wealthsimple check; Wealthsimple is the master). Only on the phone that runs the worker.', parameters:{ type:'object', properties:{ section:{ type:'string', enum:OPS_SECTIONS } } } },
+  { name:'ask_operation', description:'Pass a request to the phone worker (Phone Master), e.g. "rerun the money check", "run the morning brief", "check last night\'s research". It is queued and done at the worker\'s next session. Never money, trades, payments or passwords: those are refused.', parameters:{ type:'object', properties:{ request:{ type:'string', description:'the request in plain words' } }, required:['request'] } },
   { name:'read_web_page', description:'Read the text of a public web page (prices, plans, flyers, government benefit pages). Give a full https address.', parameters:{ type:'object', properties:{ url:{ type:'string' } }, required:['url'] } }
 ];
 const TOOLS = TOOL_DEFS.map(t => ({ name:t.name, description:t.description, input_schema:t.parameters }));
@@ -2466,6 +2469,15 @@ async function runTool(name, input, log = []){
       const paid = line?.weight ? ` (paid ${fmt(line.price)} for ${line.weight} ${String(p.unit).slice(1)})` : '';
       return `${q}: ${p ? `last paid ${fmt(p.lastPrice)}${p.unit&&p.unit!=='each'?p.unit:''}${paid} at ${p.store} on ${p.lastDate} (bought ${p.count}x)` : 'not in the price book'}; ${d ? `flyer deal: "${d.name}" ${fmt(d.price)}${d.unit?' per '+d.unit:' (price for that item as named)'} at ${d.store}${d.until?' until '+d.until:''} (say the flyer item name; it may be a different size or kind)` : 'no flyer deal found (run Check flyers)'}`;
     }).join('\n') || 'No items given.';
+  }
+  if (name==='ask_operation'){
+    const text = String(inp.request || '').trim();
+    if (opsRequestBlocked(text)) return 'Refused: requests about money, trades, payments or passwords are not taken. The owner does those directly.';
+    if (!native) throw new Error('Requests to the phone worker can only be sent from the phone that runs it.');
+    let r; try { r = await CapacitorHttp.post({ url:'http://127.0.0.1:8765/inbox', headers:{ 'content-type':'application/json' }, data:{ text, by:nm(me.uid) }, connectTimeout:3000, readTimeout:5000 }); }
+    catch (e){ throw new Error('The phone worker isn’t reachable on this phone.'); }
+    const j = typeof r.data === 'string' ? JSON.parse(r.data || '{}') : (r.data || {});
+    opsCache = null; return j.ok ? 'Queued for the phone worker. It will pick it up at its next session (any Duet task starts one).' : (j.error || 'The phone worker did not take it.');
   }
   if (name==='operation') return opsSection(await opsFeed(), OPS_SECTIONS.includes(inp.section) ? inp.section : 'overview');
   if (name==='read_web_page'){
@@ -2750,6 +2762,7 @@ const CHAT_DESC = {
   find_transactions:'Search transactions; up to 60 matches with a total.', set_category_for_payee:'File all transactions of a payee under a category and remember it (Confirm).',
   money_view:'Calculated view: outlook (month-end estimate), forecast (30-day cash), income (who pays us, how often, usual day, typical/last/next amount, missed), payday (this paycheque: bills before next payday, safe to spend), debt, goals, leaks, week, months, gifts, tax, paystubs, freemoney.',
   update_settings:'Change pay schedule, monthly budget or cash cushion (Confirm).', remember:'Save a lasting family fact.', forget:'Remove a saved fact by number.',
+  ask_operation:'Queue a request for the phone worker (never money, trades or passwords).',
   operation:'Status of the household operation (TEV3 paper trading, phone and PC jobs, business, routines, last Wealthsimple check). Read-only.',
   read_web_page:'Read a public web page (full https address).',
 };

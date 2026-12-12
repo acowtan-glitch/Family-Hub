@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { redactOps, opsSection } from '../src/shared.js';
+import { redactOps, opsSection, opsRequestBlocked } from '../src/shared.js';
 
 test('redactOps hides account numbers, keys and passwords but keeps dates and money', () => {
   assert.equal(redactOps('card 4111 2222 3333 4444'), 'card ••4444');
@@ -29,4 +29,11 @@ test('money_check section gives the verdict without the raw report', () => {
   const s = opsSection(feed, 'money_check');
   assert.match(s, /NO MATCH/); assert.match(s, /12\.5/); assert.doesNotMatch(s, /long raw report/);
   assert.match(opsSection(feed), /Money check \(Wealthsimple is the master\): NO MATCH \(last run 2026-01-05 09:00\)/);
+});
+
+test('requests to the phone worker refuse money, trades and secrets', () => {
+  for (const t of ['Buy 5 shares of XYZ', 'transfer $50 to savings', 'pay the hydro bill', 'what is the password', 'switch TEV3 to mode: live', 'enter the 2FA code'])
+    assert.equal(opsRequestBlocked(t), true, t);
+  for (const t of ['rerun the money check', 'run the morning brief', 'check last night\'s research results'])
+    assert.equal(opsRequestBlocked(t), false, t);
 });

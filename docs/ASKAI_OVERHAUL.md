@@ -1,6 +1,6 @@
 # Ask AI overhaul: one assistant for the whole household operation
 
-Status: design 2026-12-12. Stages ship one at a time; each is tested and noted in CHANGELOG.md.
+Status: stages 1-3 shipped 2026-12-12 (v165-v167). Stages ship one at a time; each is tested and noted in CHANGELOG.md.
 
 ## How Ask AI works today
 - Models: free providers through the Worker's `/ai`, with failover: Groq (Qwen 3.8 27B, GPT-OSS 120B), Cloudflare
@@ -46,5 +46,6 @@ Ask AI becomes the front desk for the whole operation, read-first and safe:
 1. Operation feed + `operation` read tool + `redact()` + hard-rule prompt lines. Tests: redaction, refusal words,
    feed parsing.
 2. Money-check awareness: "do the numbers match?" answers from the last check, Wealthsimple as the master.
-3. `ask_operation` inbox (Confirm-gated) + the worker reading its inbox.
+3. `ask_operation` inbox (Confirm-gated) + the worker reading its inbox. Note: any app on the phone can reach
+   127.0.0.1, so inbox lines are only requests: the worker never runs them blindly.
 4. Later, if the owner wants: Claude for Ask AI (needs the owner's API key and billing), and voice.

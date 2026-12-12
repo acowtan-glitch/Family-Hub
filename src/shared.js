@@ -246,3 +246,6 @@ export function opsSection(feed, section = 'overview'){
     `Business: ${j(firstLine((feed.business || {}).backlog) || 'no backlog')}`,
     `Money check (Wealthsimple is the master): ${mc.checked_at ? `${j(mc.verdict || 'see money_check')} (last run ${j(mc.checked_at)})` : 'never run'}`].join('\n').slice(0, 6000);
 }
+// Requests to the phone worker never carry money, trade or secret actions (the phone refuses them again).
+export const OPS_BLOCK = /\b(buy|sell|trade|trades|order|transfer|e-?transfer|send money|pay|payment|withdraw|deposit|short|options?|crypto|password|passcode|pin|2fa|code|token|api key|account number|go live|mode: live)\b/i;
+export const opsRequestBlocked = t => OPS_BLOCK.test(String(t || ''));
