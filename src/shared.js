@@ -234,6 +234,7 @@ export function opsSection(feed, section = 'overview'){
   if (!feed || typeof feed !== 'object') return 'No operation feed.';
   const j = v => redactOps(typeof v === 'string' ? v : JSON.stringify(v));
   const head = `Feed built ${redactOps(feed.built_at || '?')}. ${redactOps(feed.rules || '')}`;
+  if (section === 'money_check' && feed.money_check?.verdict){ const { report, ...mc } = feed.money_check; return `${head}\n${j(mc)}`.slice(0, 6000); }
   if (section !== 'overview') return `${head}\n${j(feed[section] ?? 'Nothing in this section.')}`.slice(0, 6000);
   const t = feed.tev3 || {}, pc = feed.pc || [], mc = feed.money_check || {};
   const open = pc.filter(x => !/^DONE|WITHDRAWN/i.test(String(x.status || '')));
@@ -243,5 +244,5 @@ export function opsSection(feed, section = 'overview'){
     `Phone worker open items: ${j(firstLine((feed.worker || {}).open_items) || 'none')}`,
     `PC requests: ${pc.length} total, ${open.length} not done${open.length ? ': ' + j(open.map(x => `${x.id} (${x.status})`).join('; ')) : ''}`,
     `Business: ${j(firstLine((feed.business || {}).backlog) || 'no backlog')}`,
-    `Money check (Wealthsimple is the master): ${mc.checked_at ? 'last run ' + j(mc.checked_at) : 'never run'}`].join('\n').slice(0, 6000);
+    `Money check (Wealthsimple is the master): ${mc.checked_at ? `${j(mc.verdict || 'see money_check')} (last run ${j(mc.checked_at)})` : 'never run'}`].join('\n').slice(0, 6000);
 }

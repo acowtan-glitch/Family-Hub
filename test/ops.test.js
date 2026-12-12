@@ -23,3 +23,10 @@ test('opsSection gives a short overview and redacts sections', () => {
   assert.doesNotMatch(opsSection(feed, 'money_check'), /99887766554/);
   assert.equal(opsSection(null), 'No operation feed.');
 });
+
+test('money_check section gives the verdict without the raw report', () => {
+  const feed = { built_at:'x', money_check:{ verdict:'NO MATCH', checked_at:'2026-01-05 09:00', gaps:{ family_hub_only:12.5 }, report:'long raw report acct 99887766554' } };
+  const s = opsSection(feed, 'money_check');
+  assert.match(s, /NO MATCH/); assert.match(s, /12\.5/); assert.doesNotMatch(s, /long raw report/);
+  assert.match(opsSection(feed), /Money check \(Wealthsimple is the master\): NO MATCH \(last run 2026-01-05 09:00\)/);
+});

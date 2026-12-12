@@ -2,6 +2,10 @@
 
 Newest first. 2-4 lines per task: what changed, where, how it was verified. Archived decisions at the bottom.
 
+## 2026-12-12 Ask AI overhaul, stage 2: "do our numbers match?"
+- The operation feed's money check now carries a verdict (MATCH / NO MATCH / rerun), both totals, each gap, the extra
+  rows and how to fix them. Ask AI answers from it, with Wealthsimple as the master, without reading the raw report.
+
 ## 2026-12-12 Ask AI overhaul, stage 1: the household operation
 - New read-only `operation` tool: TEV3 paper status, phone worker jobs, PC requests, business backlog, routines and the
   last Wealthsimple check. Served only by the phone worker on 127.0.0.1 (Android allows plain http to 127.0.0.1 only).
