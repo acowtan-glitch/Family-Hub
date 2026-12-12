@@ -2,6 +2,10 @@
 
 Newest first. 2-4 lines per task: what changed, where, how it was verified. Archived decisions at the bottom.
 
+## 2026-12-12 Wealthsimple is the master
+- A Wealthsimple statement import now also moves a matched bank row to the statement's date (the bank feed is sometimes a day off); the next bank sync keeps it.
+- Pending charges (bank alerts and the bank's own pending records) stay out of the month's totals until they post.
+
 ## 2026-12-12 Bank feed vs Wealthsimple: refunds, names, missing account
 - Found: the Wealthsimple card feed sends every card row as "Prepaid Card" (no store, refunds as purchases, wrong
   Plaid category); only one Wealthsimple account is connected, so the other account's payments never arrive.

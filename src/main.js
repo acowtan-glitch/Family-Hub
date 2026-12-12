@@ -17,7 +17,7 @@ import { PushNotifications } from '@capacitor/push-notifications';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { firebaseConfig as builtInConfig } from './firebase-config.js';
 import { forecast, debtPlan, debtNow, balanceFromEnd, leaks, weekSummary, goalPace, paydayPlan, taxGuess, TAX_TYPES, PER_MONTH } from './plan.js';
-import { PAY_RE, parseQuick, ALL_CATS, BILL_CATS, CANON, CATS, INC_CATS, RULES_TABLE, WS_TRANSFER, addDays, addMonths, billForPayment, canonName, cleanDesc, dayDiff, nextDue, pad, payeeKey, pd, ruleCategory, ruleClassify, titleCase, today, ymd, sameMoney, twinFix, isRefundText, unlinkedAccounts } from './shared.js';
+import { PAY_RE, parseQuick, ALL_CATS, BILL_CATS, CANON, CATS, INC_CATS, RULES_TABLE, WS_TRANSFER, addDays, addMonths, billForPayment, canonName, cleanDesc, dayDiff, nextDue, pad, payeeKey, pd, ruleCategory, ruleClassify, titleCase, today, ymd, sameMoney, twinFix, isRefundText, unlinkedAccounts, isPendingTx } from './shared.js';
 
 const REPO = 'acowtan-glitch/Family-Hub';
 const APK_URL = `https://github.com/${REPO}/releases/latest/download/FamilyHub.apk`;
@@ -222,7 +222,7 @@ function saveHome(patch){ S.home = { ...S.home, ...patch }; render(); return upd
 // ---------- derived ----------
 const ym0 = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}`; };
 const ym = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth()+mOff); return `${d.getFullYear()}-${pad(d.getMonth()+1)}`; };
-function month(key){ needTx(`${key}-01`); const tx = S.txns.filter(t => String(t.date).startsWith(key) && !ownMove(t)); const inc = tx.filter(t => t.kind==='income').reduce((a,t)=>a+(+t.amount||0),0); const out = tx.filter(t => t.kind!=='income').reduce((a,t)=>a+(+t.amount||0),0); const by = {}; tx.filter(t => t.kind!=='income').forEach(t => by[t.category||'Other'] = (by[t.category||'Other']||0)+(+t.amount||0)); return { tx, inc, out, by }; }
+function month(key){ needTx(`${key}-01`); const tx = S.txns.filter(t => String(t.date).startsWith(key) && !ownMove(t)), posted = tx.filter(t => !isPendingTx(t)); const inc = posted.filter(t => t.kind==='income').reduce((a,t)=>a+(+t.amount||0),0); const out = posted.filter(t => t.kind!=='income').reduce((a,t)=>a+(+t.amount||0),0); const by = {}; posted.filter(t => t.kind!=='income').forEach(t => by[t.category||'Other'] = (by[t.category||'Other']||0)+(+t.amount||0)); return { tx, inc, out, by }; }
 // ---------- reading our bank ----------
 const ownMove = t => isOwnMove(t, S.home.ownNames || []);
 let gKey = '', gVal = {};
@@ -3673,7 +3673,7 @@ async function onStatement(e){
     for (const r of rows){ if (r.skip) continue;
       let dup = fps.has(r.fp);
       // a refund on the statement is the bank feed's unnamed "purchase" of the same amount (the feed books refunds as purchases)
-      if (!dup){ const rr = { ...r, refund:r.kind==='income' && (r.category==='Refunds' || isRefundText(r.raw)) }; const m = S.txns.find(x => !used.has(x.id) && x.source!=='statement' && sameMoney(rr, x) && Math.abs(dayDiff(x.date, r.date)) <= 3); if (m){ used.add(m.id); dup = true; if (m.source==='bank' && (m.generic || m.kind!==r.kind)) r.fixBank = m.id; } }
+      if (!dup){ const rr = { ...r, refund:r.kind==='income' && (r.category==='Refunds' || isRefundText(r.raw)) }; const m = S.txns.find(x => !used.has(x.id) && x.source!=='statement' && sameMoney(rr, x) && Math.abs(dayDiff(x.date, r.date)) <= 3); if (m){ used.add(m.id); dup = true; if (m.source==='bank' && (m.generic || m.kind!==r.kind || m.date!==r.date)) r.fixBank = m.id; } }
       r.dup = dup;
       r.bill = r.kind==='expense' ? (openBills().find(b => Math.abs((+b.amount||0)-r.amount) <= Math.max(1, r.amount*0.03) && (payeeKey(b.name)===payeeKey(r.note) || String(b.name).toLowerCase().split(/\s+/).some(w => w.length > 2 && String(r.raw).toLowerCase().includes(w))) && Math.abs(dayDiff(r.date, b.due)) <= 12)?.id || null) : null;
       r.on = !dup && !r.transfer;
@@ -3734,7 +3734,7 @@ async function saveImport(){
   const sids = new Map(imp.sources.map(s => [s, newId()]));
   rows.forEach(x => writes.push(['txns', newId(), { date:x.date, amount:x.amount, kind:x.kind, category:x.category, note:x.note, source:'statement', statement:sids.get(x.src), fp:x.fp }]));
   // Bank purchases that only said "Card purchase" get the store name and category from the statement.
-  imp.rows.filter(x => x.fixBank).forEach(x => { const b = S.txns.find(t => t.id===x.fixBank); if (b) writes.push(['txns', b.id, { ...b, ...twinFix(b, x) }]); });
+  imp.rows.filter(x => x.fixBank).forEach(x => { const b = S.txns.find(t => t.id===x.fixBank); if (b) writes.push(['txns', b.id, { ...b, ...twinFix(b, x, { date:true }) }]); });
   const paid = new Set();
   rows.filter(x => x.bill).sort((a,b) => a.date.localeCompare(b.date)).forEach(x => { if (paid.has(x.bill)) return; const b = S.bills.find(y => y.id===x.bill); if (!b) return; paid.add(b.id); writes.push(['bills', b.id, b.repeat && b.repeat!=='none' ? { ...b, due:nextDue(b.due, b.repeat), lastPaid:x.date } : { ...b, paidOn:x.date }]); });
   imp.recs.filter(x => x.on).forEach(x => { let due = /^\d{4}-\d{2}-\d{2}$/.test(x.last_date) ? x.last_date : today(); for (let n = 0; due < today() && n < 400; n++) due = nextDue(due, x.repeat); writes.push(['bills', newId(), { name:String(x.name).slice(0,60), type:x.type==='subscription'?'subscription':'bill', amount:Math.round(+x.amount*100)/100, due, repeat:x.repeat, category:x.category || (x.type==='subscription'?'Subscriptions':'Other'), autopay:true }]); });

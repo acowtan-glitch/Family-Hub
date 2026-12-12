@@ -211,7 +211,7 @@ async function syncItem(env, item){
     // A posted record replaces its pending version under a new id, so the fixes carry over from that one too.
     const prev = mine.get(`bank_${t.transaction_id}`), prevP = t.pending_transaction_id && mine.get(`bank_${t.pending_transaction_id}`);
     const kept = prev?.edited ? prev : prevP?.edited ? prevP : null;
-    if (kept && !al){ x.note = kept.note; x.category = kept.category; x.kind = kept.kind || x.kind; x.edited = true; x.generic = !!kept.generic && x.generic; if (kept.refund) x.refund = true; }
+    if (kept && !al){ x.note = kept.note; x.category = kept.category; x.kind = kept.kind || x.kind; x.edited = true; x.generic = !!kept.generic && x.generic; if (kept.refund) x.refund = true; if (kept.dateFixed){ x.date = kept.date; x.dateFixed = true; } }
     writes.push(setW(env, tpath(t.transaction_id), x)); if (!prev){ count++; if (dayDiff(x.date, ymd(new Date())) <= 3) news.push(x); }
     // A posted payment that matches a bill moves the bill to its next due date.
     if (x.kind === 'expense' && !x.pending){

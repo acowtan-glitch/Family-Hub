@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sameMoney, twinFix, isRefundText, ownTransferPairs, unlinkedAccounts, ruleCategory } from '../src/shared.js';
+import { sameMoney, twinFix, isRefundText, ownTransferPairs, unlinkedAccounts, ruleCategory, isPendingTx } from '../src/shared.js';
 
 // Made-up numbers only.
 const bankBuy = { id:'b1', source:'bank', kind:'expense', amount:12.34, date:'2030-05-06', note:'Card purchase', category:'Other', generic:true };
@@ -53,4 +53,20 @@ test('categories: gas bars named Energy, hospital parking, Shoppers', () => {
   assert.equal(ruleCategory('wrhn@lot').category, 'Transport');
   assert.equal(ruleCategory('shoppers').category, 'Health');
   assert.notEqual(ruleCategory('shoppers stop').category, 'Health');
+});
+
+test('statement date wins over the bank feed date, only when asked', () => {
+  const bank = { date:'2026-01-02', amount:4.5, kind:'expense', note:'Card purchase', generic:true, category:'Other' };
+  const st = { date:'2026-01-01', amount:4.5, kind:'expense', note:'Coffee Shop', category:'Dining' };
+  assert.deepEqual(twinFix(bank, st, { date:true }), { date:'2026-01-01', dateFixed:true, note:'Coffee Shop', generic:false, category:'Dining', edited:true });
+  assert.equal(twinFix(bank, st).date, undefined); // alerts never move a date
+  assert.deepEqual(twinFix({ ...bank, date:'2026-01-01', generic:false, note:'Coffee Shop', category:'Dining' }, st, { date:true }), {});
+});
+
+test('pending rows are kept out of totals', () => {
+  assert.equal(isPendingTx({ source:'notif' }), true);
+  assert.equal(isPendingTx({ source:'bank', pending:true }), true);
+  assert.equal(isPendingTx({ source:'bank', pending:false }), false);
+  assert.equal(isPendingTx({ source:'statement' }), false);
+  assert.equal(isPendingTx({ by:'u1' }), false);
 });

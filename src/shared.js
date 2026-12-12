@@ -182,8 +182,12 @@ export const isRefundText = s => /\b(refund(ed)?|return(ed)?|reversal|reversed|c
 export const sameMoney = (r, t) => Math.abs((+t.amount||0) - (+r.amount||0)) < 0.005
   && (t.kind === r.kind || (r.kind === 'income' && !!r.refund && t.kind === 'expense' && !!t.generic));
 // The fields to write on bank row t from named record r ({note, category, kind}).
-export function twinFix(t, r){
+// Not posted yet: a bank-app alert or the bank's own pending record. Shown, but kept out of the month's totals.
+export const isPendingTx = t => t.source === 'notif' || (t.source === 'bank' && !!t.pending);
+export function twinFix(t, r, opt = {}){
   const p = {};
+  // a statement (Wealthsimple is the master) also sets the date the bank feed got wrong
+  if (opt.date && /^\d{4}-\d{2}-\d{2}$/.test(r.date || '') && t.date !== r.date){ p.date = r.date; p.dateFixed = true; }
   if (r.note && (t.generic || !t.note)){ p.note = r.note; p.generic = false; }
   if (r.kind && t.kind !== r.kind){ p.kind = r.kind; p.category = 'Refunds'; p.refund = true; }
   else if (r.category && r.category !== 'Other' && (t.generic || t.category === 'Other')) p.category = r.category;
