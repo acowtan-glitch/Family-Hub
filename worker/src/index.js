@@ -5,7 +5,7 @@ import * as Push from './push.js';
 import { importRecipe, mealdb, RecipeFail } from './recipes.js';
 import { paydayPlan, debtNow } from '../../src/plan.js';
 import { BENEFIT_RE } from '../../src/money.js';
-import { ALL_CATS, ruleCategory, canonName, titleCase, payeeKey, PAY_RE, nextDue, dayDiff, ymd, billForPayment } from '../../src/shared.js';
+import { ALL_CATS, ruleCategory, canonName, titleCase, payeeKey, PAY_RE, nextDue, dayDiff, ymd, billForPayment, sameMoney, twinFix, isRefundText, ownTransferPairs } from '../../src/shared.js';
 
 const J = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' } });
 const CLAUDE_CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, OPTIONS',
@@ -177,12 +177,8 @@ async function syncItem(env, item){
   }
   const writes = [], tpath = id => `households/${hid}/txns/bank_${id}`;
   // Leave out money moving between your own accounts: Plaid's transfer label, Wealthsimple's own wording,
-  // or a matching out/in pair (same amount, within 2 days) across two connected accounts.
-  const all = [...added, ...modified], wsOwn = /^(transfer (in|out)( from| to)?\b|transfer\b(?!.*e-?transfer))/i, pair = new Set();
-  for (const t of all) if (t.amount > 0 && !pair.has(t.transaction_id)){
-    const o = all.find(u => u.amount === -t.amount && u.account_id !== t.account_id && !pair.has(u.transaction_id) && Math.abs(dayDiff(u.date, t.date)) <= 2 && /transfer/i.test(`${u.name} ${t.name} ${u.personal_finance_category?.primary} ${t.personal_finance_category?.primary}`));
-    if (o){ pair.add(t.transaction_id); pair.add(o.transaction_id); }
-  }
+  // or a matching out/in pair (same amount, within 2 days, both legs labelled transfer) across two connected accounts.
+  const all = [...added, ...modified], wsOwn = /^(transfer (in|out)( from| to)?\b|transfer\b(?!.*e-?transfer))/i, pair = ownTransferPairs(all);
   const fresh = all.filter(t => t.amount < 0 && PAY_RE.test(`${t.name||''} ${t.merchant_name||''} ${t.original_description||''}`) || !OWN_TRANSFER.test(t.personal_finance_category?.detailed || '') && !wsOwn.test(String(t.name||'').trim()) && !pair.has(t.transaction_id));
   // Transfers saved before this check was added get cleaned up too.
   for (const t of all) if (!fresh.includes(t)) writes.push(delW(env, tpath(t.transaction_id)));
@@ -201,16 +197,21 @@ async function syncItem(env, item){
   for (const t of fresh){
     const x = toTxn(t, accounts);
     if (t.pending_transaction_id) writes.push(delW(env, tpath(t.pending_transaction_id)));
-    const al = alerts.find(a => !used.has(a.id) && a.kind === x.kind && Math.abs((+a.amount||0) - x.amount) < 0.015 && dayDiff(a.date, x.date) >= -1 && dayDiff(a.date, x.date) <= 7);
+    // an alert for the same money names the row; a refund alert turns the feed's "purchase" into money back
+    const al = alerts.find(a => !used.has(a.id) && sameMoney({ ...a, refund:a.refund || isRefundText(a.alertText) }, x) && dayDiff(a.date, x.date) >= -1 && dayDiff(a.date, x.date) <= 7);
     if (al){ used.add(al.id); writes.push(delW(env, `households/${hid}/txns/${al.id}`));
       x.alertId = al.id;
-      if (al.merchant && (!x.note || /^(pos|visa|debit|purchase|point of sale|interac|card|payment|bill payment|pre-?authori[sz]ed)\b/i.test(x.note))) x.note = al.merchant; }
+      const vague = !x.note || x.generic || /^(pos|visa|debit|purchase|point of sale|interac|card|payment|bill payment|pre-?authori[sz]ed|prepaid)\b/i.test(x.note);
+      Object.assign(x, twinFix({ ...x, generic:vague }, { note:al.merchant || '', kind:al.kind, category:al.category })); }
     // the settled record keeps the alert link its pending version had (so a bill the alert marked paid isn't moved twice)
     const alId = al?.id || (t.pending_transaction_id && mine.get(`bank_${t.pending_transaction_id}`)?.alertId) || ''; if (alId) x.alertId = alId;
-    const m = existing.find(e => !used.has(e.id) && e.kind === x.kind && Math.abs((+e.amount||0) - x.amount) < 0.01 && Math.abs(dayDiff(e.date, x.date)) <= 3);
+    const m = existing.find(e => !used.has(e.id) && sameMoney({ ...e, refund:e.category === 'Refunds' || isRefundText(e.note) }, x) && Math.abs(dayDiff(e.date, x.date)) <= 3);
     if (m){ used.add(m.id); writes.push(delW(env, tpath(t.transaction_id))); continue; }
-    const prev = mine.get(`bank_${t.transaction_id}`);
-    if (prev?.edited){ x.note = prev.note; x.category = prev.category; x.edited = true; }
+    // what the family (or a statement/alert) fixed on this row stays: name, category and money in/out.
+    // A posted record replaces its pending version under a new id, so the fixes carry over from that one too.
+    const prev = mine.get(`bank_${t.transaction_id}`), prevP = t.pending_transaction_id && mine.get(`bank_${t.pending_transaction_id}`);
+    const kept = prev?.edited ? prev : prevP?.edited ? prevP : null;
+    if (kept && !al){ x.note = kept.note; x.category = kept.category; x.kind = kept.kind || x.kind; x.edited = true; x.generic = !!kept.generic && x.generic; if (kept.refund) x.refund = true; }
     writes.push(setW(env, tpath(t.transaction_id), x)); if (!prev){ count++; if (dayDiff(x.date, ymd(new Date())) <= 3) news.push(x); }
     // A posted payment that matches a bill moves the bill to its next due date.
     if (x.kind === 'expense' && !x.pending){
@@ -360,7 +361,7 @@ async function handle(req, env, ctx){
     let access_token;
     if (body.item){ const it = await getDoc(env, `plaidItems/${body.item}`); if (!it || it.hid !== hid) throw new Fail('Bank not found', 404); access_token = it.access_token; }
     const j = await plaid(env, '/link/token/create', { client_name:'Family Hub', language:'en', country_codes:['CA'], user:{ client_user_id:uid },
-      webhook:`${url.origin}/webhook`, ...(access_token ? { access_token } : { products:['transactions'], transactions:{ days_requested:180 } }) });
+      webhook:`${url.origin}/webhook`, ...(access_token ? { access_token, ...(body.pick ? { update:{ account_selection_enabled:true } } : {}) } : { products:['transactions'], transactions:{ days_requested:180 } }) });
     return J({ link_token:j.link_token });
   }
   if (path === '/exchange'){

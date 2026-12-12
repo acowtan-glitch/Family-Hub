@@ -1,5 +1,5 @@
 # HANDOFF
-Last updated: 2026-12-12 (Toronto) | Branch: main | Last commit: see `git log -1` (merge of ai/tests)
+Last updated: 2026-12-12 (Toronto) | Branch: main | Last commit: see `git log -1`
 
 Rules for this file: overwrite §4 and §5 every task; add a 2-4 line entry to the top of `CHANGELOG.md`; touch §2, §6,
 §7 only when something changed; real paths/functions/errors only; max 250 lines (move old decisions and failed
@@ -53,22 +53,24 @@ Private device/test details: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md` (outside
 
 ## 4. Current state
 - Current goal: make Family Hub's money match the bank app (user asked for the root-cause fix).
-- Last task completed: bills now clear from unnamed bank rows. `billForPayment` (src/shared.js, tests in
-  test/bills.test.js) is used by the Worker sync; an unnamed "Card purchase" matches a bill only on the exact amount,
-  within 5 days of the due date, and only when one open bill has that amount. Client `settleBills()` (main.js) clears
-  bills already left overdue the same way. Verified: `npm test` 48/48, `vite build`, CI run after push.
-- Not fixed yet (needs the stored bank fields of the affected rows, which the phone worker can't open):
-  refunds arriving as positive amounts (booked as spending), some charges never arriving from the feed, unnamed
-  "Card purchase" rows, wrong categories on some rows.
+- Last task completed (2026-12-12): root causes of the bank-app gap. The Wealthsimple card feed (Plaid) sends every
+  card row as "Prepaid Card": no store name, refunds as purchases of the same amount, a wrong Plaid category. Only one
+  Wealthsimple account is connected; the statements show a second one whose bills/gas never arrive.
+  Fixes: `sameMoney`/`twinFix` (shared.js) used by Worker sync alert + duplicate matching, client `takeAlert`,
+  `matchAlerts`, statement import (`fixBank`): a named record (alert, statement row) names the bank row and turns a
+  refund booked as a purchase into money in / Refunds. Sync keeps an edited row's kind (was: only note/category) and
+  carries fixes from a pending row to its posted one. `ownTransferPairs`: both legs must be transfers, never an
+  Interac e-Transfer. `unlinkedAccounts` -> Money > Bank shows "Not connected" + "Add it to the connection"
+  (`/link-token` with `pick` = Plaid update mode with account selection). Rules: `\benergy\b`, `wrhn@` -> Transport,
+  `shoppers` -> Health. Verified: `npm test`, `vite build`, CI release.
 - Uncommitted / in-progress work: none.
 
 ## 5. Next steps
-1. Read the stored `plaid` fields (Description, Original description, Transaction code, Plaid category) of a refund
-   row and of an unnamed row (PC tools `js.py` on a test build, or the user taps the row and the worker dumps it);
-   then fix `toTxn` (refund sign) and `payeeOf` (merchant) with tests.
-2. Turn on bank alerts (Money > Month > Turn on): alerts carry the shop name and arrive instantly, which covers
-   unnamed rows and charges the feed is slow to send.
-3. Check Invite on the second phone; "Whose pay is X?" in Money > Pay.
+1. The user: Money > Bank > "Add it to the connection" (sign in, tick the second account). Its payments then arrive.
+2. Bank alerts are on but no app has posted one ("none seen yet"): check the bank app's own notification settings
+   (purchase alerts on). Alerts are the only same-day source of store names and refund signs for card rows.
+3. Unnamed card rows get names from the month's statement import (Bank, statements & tax > import) or alerts.
+4. Check Invite on the second phone; "Whose pay is X?" in Money > Pay.
 
 ## 6. Known issues and failed approaches
 - Not yet tried live: a real bank alert settling; Invite between two phones.
@@ -89,6 +91,8 @@ Private device/test details: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md` (outside
 - UNKNOWN - ask the user: whether the loans found in bills were entered in Money > Debt and the 0% rates checked.
 
 ## 7. Decisions log (10 most recent; older ones in CHANGELOG.md)
+- 2026-12-12: an edited bank row keeps its kind (money in/out) through syncs; alerts/statement refunds may flip an
+  unnamed bank "purchase" to Refunds (exact amount). Why: the card feed books refunds as purchases.
 - 2026-12-11: Ask AI chats are private to the phone until shared with Invite; shared chats live in
   `households/{hid}/chat` with `home.sharedChats`. Why: the user wants chats private by default.
 - 2026-12-11: bank alerts become pending txns (`source:'notif'`), settled by the Worker when the bank record arrives.

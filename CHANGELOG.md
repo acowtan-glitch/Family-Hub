@@ -2,6 +2,14 @@
 
 Newest first. 2-4 lines per task: what changed, where, how it was verified. Archived decisions at the bottom.
 
+## 2026-12-12 Bank feed vs Wealthsimple: refunds, names, missing account
+- Found: the Wealthsimple card feed sends every card row as "Prepaid Card" (no store, refunds as purchases, wrong
+  Plaid category); only one Wealthsimple account is connected, so the other account's payments never arrive.
+- shared.js `sameMoney`/`twinFix`/`ownTransferPairs`/`unlinkedAccounts` (tests: test/twins.test.js): alerts and
+  statement refunds now name the bank row and flip a refund booked as a purchase; sync keeps edited kind (and fixes on
+  a pending row carry to its posted one); own-transfer pairs need both legs to be transfers (no e-Transfers);
+  Money shows "Not connected: <account>" with "Add it to the connection" (Plaid update mode, account selection).
+
 ## 2026-12-12 Bills clear from unnamed bank rows
 - `billForPayment` in shared.js (Worker sync + new client `settleBills`): unnamed bank rows pay a bill on exact amount,
   5-day window, single candidate. Tests: test/bills.test.js. Refund sign and missing merchants still open (HANDOFF §5).

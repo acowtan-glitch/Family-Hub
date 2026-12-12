@@ -17,7 +17,7 @@ import { PushNotifications } from '@capacitor/push-notifications';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { firebaseConfig as builtInConfig } from './firebase-config.js';
 import { forecast, debtPlan, debtNow, balanceFromEnd, leaks, weekSummary, goalPace, paydayPlan, taxGuess, TAX_TYPES, PER_MONTH } from './plan.js';
-import { PAY_RE, parseQuick, ALL_CATS, BILL_CATS, CANON, CATS, INC_CATS, RULES_TABLE, WS_TRANSFER, addDays, addMonths, billForPayment, canonName, cleanDesc, dayDiff, nextDue, pad, payeeKey, pd, ruleCategory, ruleClassify, titleCase, today, ymd } from './shared.js';
+import { PAY_RE, parseQuick, ALL_CATS, BILL_CATS, CANON, CATS, INC_CATS, RULES_TABLE, WS_TRANSFER, addDays, addMonths, billForPayment, canonName, cleanDesc, dayDiff, nextDue, pad, payeeKey, pd, ruleCategory, ruleClassify, titleCase, today, ymd, sameMoney, twinFix, isRefundText, unlinkedAccounts } from './shared.js';
 
 const REPO = 'acowtan-glitch/Family-Hub';
 const APK_URL = `https://github.com/${REPO}/releases/latest/download/FamilyHub.apk`;
@@ -306,7 +306,9 @@ function takeAlert(a){
   const t = parseAlert(a); if (!t) return;
   const id = 'na' + Number(a.at).toString(36) + Math.round(t.amount*100).toString(36);
   if (S.txns.some(x => x.id === id) || ls.get('fh-notif-done', []).includes(id)) return;
-  if (S.txns.some(x => x.source === 'bank' && x.kind === t.kind && Math.abs((+x.amount||0) - t.amount) < 0.015 && x.date >= addDays(t.date, -1) && x.date <= addDays(t.date, 7))) return; // the bank already has it
+  // the bank already has it: give its row the alert's name (and turn a refund the feed booked as a purchase into money back)
+  const have = S.txns.find(x => x.source === 'bank' && sameMoney(t, x) && x.date >= addDays(t.date, -1) && x.date <= addDays(t.date, 7));
+  if (have){ const p = twinFix(have, { note:t.merchant, kind:t.kind, category:t.category }); if (Object.keys(p).length) put('txns', have.id, { ...have, ...p, alertId:id }); return; }
   // a payment that matches a bill (amount, name, near its due date) marks the bill paid now, like the bank would later
   const b = t.kind === 'expense' && S.bills.find(b => !b.paidOn && !b.paused && b.alertPaid !== id && Math.abs((+b.amount||0) - t.amount) <= Math.max(1, t.amount*0.03) && Math.abs(dayDiff(t.date, b.due)) <= 12
     && (payeeKey(b.name) === payeeKey(t.note) || String(b.name).toLowerCase().split(/\s+/).some(w => w.length > 2 && t.note.toLowerCase().includes(w)) || String(t.note).toLowerCase().split(/\s+/).some(w => w.length > 2 && b.name.toLowerCase().includes(w))));
@@ -328,7 +330,8 @@ function parseAlert(a){
   if (/^(card|account|chequing|checking|savings|visa|mastercard|debit|credit)\b/i.test(merchant) || merchant.length < 2) merchant = '';
   merchant = merchant ? (canonName(merchant) || titleCase(merchant.toLowerCase())) : '';
   const date = new Date(+a.at || Date.now()).toLocaleDateString('en-CA');
-  return { date, amount, kind:inc ? 'income' : 'expense', category:inc ? 'Gifts & other income' : (merchant ? ruleCategory(merchant).category : 'Other'),
+  const refund = inc && isRefundText(s);
+  return { date, amount, kind:inc ? 'income' : 'expense', ...(refund ? { refund:true } : {}), category:refund ? 'Refunds' : inc ? 'Gifts & other income' : (merchant ? ruleCategory(merchant).category : 'Other'),
     note:merchant || `${a.app || 'Bank'} alert`, merchant, source:'notif', pending:true, alertAt:+a.at || Date.now(), alertApp:a.app || '', alertText:s.slice(0, 240) };
 }
 // alerts the bank has now supplied: drop the pending copy, keep the bank's record (with the merchant name if the bank's is vague)
@@ -354,11 +357,11 @@ function matchAlerts(){
     const ns = S.txns.filter(t => t.source === 'notif').sort((a, b) => (a.alertAt||0) - (b.alertAt||0)); if (!ns.length) return;
     const used = new Set(ls.get('fh-notif-used', [])), done = ls.get('fh-notif-done', []);
     for (const n of ns){
-      const b = S.txns.find(t => t.source === 'bank' && !used.has(t.id) && t.kind === n.kind && Math.abs((+t.amount||0) - (+n.amount||0)) < 0.015 && t.date >= addDays(n.date, -1) && t.date <= addDays(n.date, 7));
+      const b = S.txns.find(t => t.source === 'bank' && !used.has(t.id) && sameMoney({ ...n, refund:n.refund || isRefundText(n.alertText) }, t) && t.date >= addDays(n.date, -1) && t.date <= addDays(n.date, 7));
       if (!b) continue;
       used.add(b.id); done.push(n.id);
-      const vague = n.merchant && (b.generic || !b.note || /^(pos|visa|debit|purchase|point of sale|interac|card|payment|bill payment)\b/i.test(b.note));
-      put('txns', b.id, { ...b, alertId:n.id, ...(vague ? { note:n.merchant, generic:false } : {}), ...(vague && b.category === 'Other' && n.category !== 'Other' ? { category:n.category } : {}) });
+      const vague = b.generic || !b.note || /^(pos|visa|debit|purchase|point of sale|interac|card|payment|bill payment|prepaid)\b/i.test(b.note);
+      put('txns', b.id, { ...b, alertId:n.id, ...twinFix({ ...b, generic:vague }, { note:n.merchant || '', kind:n.kind, category:n.category }) });
       w('txns', n.id, null); S.txns = S.txns.filter(t => t.id !== n.id);
     }
     ls.set('fh-notif-used', [...used].slice(-400)); ls.set('fh-notif-done', done.slice(-400)); render();
@@ -1855,7 +1858,7 @@ document.addEventListener('click', e => {
     payedit:()=>{ payEdit = t.dataset.i === '' ? null : t.dataset.i; render(); },
     payrm:()=>{ const ps = pays().slice(); ps.splice(+t.dataset.i, 1); payEdit = null; saveHome({ pays:ps }); },
     fcacct:()=>{ if (goalAccts().has(t.dataset.v)) return; const n = t.dataset.v, skip = new Set(S.home.fcSkip||[]); skip.has(n) ? skip.delete(n) : skip.add(n); saveHome({ fcSkip:[...skip] }); }, mnext:()=>{ mOff = Math.min(0,mOff+1); render(); },
-    budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), order:()=>$('orderFile').click(), flyers:()=>checkFlyers(), tidy:()=>tidyGroceries(), fixprod:()=>fixProduct(t.dataset.id), orderview:()=>showOrder(t.dataset.id), restock:()=>restock(t.dataset.id), stmt:()=>$('stmtFile').click(), bank:()=>connectBank(), banksync:()=>bankSync(true), relink:()=>connectBank(id), unbank:()=>removeBank(id), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
+    budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), order:()=>$('orderFile').click(), flyers:()=>checkFlyers(), tidy:()=>tidyGroceries(), fixprod:()=>fixProduct(t.dataset.id), orderview:()=>showOrder(t.dataset.id), restock:()=>restock(t.dataset.id), stmt:()=>$('stmtFile').click(), bank:()=>connectBank(), banksync:()=>bankSync(true), relink:()=>connectBank(id), pickacct:()=>connectBank(id, true), unbank:()=>removeBank(id), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
     family:()=>openFamily(), baby:()=>openBaby(),
     babydo:()=>{ const f = fam(); f.done = { ...f.done, [t.dataset.k]:!f.done[t.dataset.k] }; saveFam(f); openBaby(); },
     babyhere:()=>{ const was = fam(), f = { ...was, kids:[...was.kids, { name:was.babyName || '', born:today() }], born:today(), dueWas:was.due, due:today() }; saveFam(f); closeSheet(); undoFn = () => saveFam(was); toast('Congratulations! 🎉 Check the “after she’s born” list', true); },
@@ -3464,7 +3467,13 @@ let bankBusy = false, plaidLoad = null;
 function bankCard(){
   if (!S.banks.length) return `<p style="margin:0 0 6px"><b>Get transactions automatically.</b></p><p class="muted" style="margin:0">Connect your Wealthsimple (or any Canadian bank) once. New purchases, e-Transfers and bill payments show up on both phones on their own, usually within minutes to a few hours, sorted and matched to your bills. Your bank login goes to Plaid's secure screen, never to Family Hub.</p>`;
   return S.banks.map(b => `<div class="row" style="padding:8px 0"><span class="main"><span class="t">${esc(b.institution||'Bank')}</span><span class="m">${b.status==='relink'?'<b style="color:var(--warn)">Needs you to sign in again</b>':b.status==='syncing'||!b.lastSync?'Getting transactions…':'Updated '+esc(ago(b.lastSync))}${(b.accounts||[]).length?' · '+esc(b.accounts.join(', ')):''}</span></span>${b.status==='relink'?`<button class="btn sm" data-act="relink" data-id="${esc(b.id)}">Fix</button>`:''}<button class="btn sm ghost" data-act="unbank" data-id="${esc(b.id)}" aria-label="Disconnect ${esc(b.institution||'bank')}">Remove</button></div>`).join('')
+    + unlinkedNote()
     + '<p class="muted" style="margin:8px 0 0">Transfers between your own accounts are left out. Anything already imported from a statement or added by hand isn’t added twice.</p>';
+}
+// Statements show an account the live connection doesn't read: its bills and purchases never arrive by themselves.
+function unlinkedNote(){
+  const miss = unlinkedAccounts(S.statements.map(st => st.account), S.banks.flatMap(b => b.accounts || []));
+  return miss.length ? `<p style="margin:8px 0 0;color:var(--warn)"><b>Not connected: ${esc(miss.join(', '))}.</b> Your statements show ${miss.length > 1 ? 'these accounts' : 'this account'}, but the bank connection only reads ${esc(S.banks.flatMap(b => b.accounts || []).join(', ') || 'other accounts')}, so ${miss.length > 1 ? 'their' : 'its'} payments are missing here.</p>${S.banks[0] ? `<button class="btn sm" style="margin-top:6px" data-act="pickacct" data-id="${esc(S.banks[0].id)}">Add ${miss.length > 1 ? 'them' : 'it'} to the connection</button>` : ''}` : '';
 }
 const ago = t => { const m = Math.round((Date.now()-t)/60e3); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m/60)} h ago` : short(ymd(new Date(t))); };
 // Claude runs through the bank Worker, which adds the household's key on the server: the key never reaches this phone.
@@ -3497,10 +3506,10 @@ async function bankCall(path, body = {}){
 function loadPlaid(){
   return plaidLoad ||= new Promise((ok, no) => { const sc = document.createElement('script'); sc.src = 'https://cdn.plaid.com/link/v2/stable/link-initialize.js'; sc.onload = () => ok(window.Plaid); sc.onerror = () => { plaidLoad = null; no(new Error('Couldn’t open the bank screen. Check your connection.')); }; document.head.appendChild(sc); });
 }
-async function connectBank(item){
+async function connectBank(item, pick){
   if (bankBusy) return; bankBusy = true; render();
   try {
-    const [Plaid, { link_token }] = await Promise.all([loadPlaid(), bankCall('/link-token', item ? { item } : {})]);
+    const [Plaid, { link_token }] = await Promise.all([loadPlaid(), bankCall('/link-token', item ? { item, ...(pick ? { pick:true } : {}) } : {})]);
     await new Promise((done) => {
       const h = Plaid.create({ token:link_token,
         onSuccess: async (public_token, meta) => {
@@ -3663,7 +3672,8 @@ async function onStatement(e){
     const fps = new Set(S.txns.map(x => x.fp).filter(Boolean)), used = new Set();
     for (const r of rows){ if (r.skip) continue;
       let dup = fps.has(r.fp);
-      if (!dup){ const m = S.txns.find(x => !used.has(x.id) && x.source!=='statement' && x.kind===r.kind && Math.abs((+x.amount||0)-r.amount) < 0.01 && Math.abs(dayDiff(x.date, r.date)) <= 3); if (m){ used.add(m.id); dup = true; if (m.source==='bank' && m.generic) r.fixBank = m.id; } }
+      // a refund on the statement is the bank feed's unnamed "purchase" of the same amount (the feed books refunds as purchases)
+      if (!dup){ const rr = { ...r, refund:r.kind==='income' && (r.category==='Refunds' || isRefundText(r.raw)) }; const m = S.txns.find(x => !used.has(x.id) && x.source!=='statement' && sameMoney(rr, x) && Math.abs(dayDiff(x.date, r.date)) <= 3); if (m){ used.add(m.id); dup = true; if (m.source==='bank' && (m.generic || m.kind!==r.kind)) r.fixBank = m.id; } }
       r.dup = dup;
       r.bill = r.kind==='expense' ? (openBills().find(b => Math.abs((+b.amount||0)-r.amount) <= Math.max(1, r.amount*0.03) && (payeeKey(b.name)===payeeKey(r.note) || String(b.name).toLowerCase().split(/\s+/).some(w => w.length > 2 && String(r.raw).toLowerCase().includes(w))) && Math.abs(dayDiff(r.date, b.due)) <= 12)?.id || null) : null;
       r.on = !dup && !r.transfer;
@@ -3724,7 +3734,7 @@ async function saveImport(){
   const sids = new Map(imp.sources.map(s => [s, newId()]));
   rows.forEach(x => writes.push(['txns', newId(), { date:x.date, amount:x.amount, kind:x.kind, category:x.category, note:x.note, source:'statement', statement:sids.get(x.src), fp:x.fp }]));
   // Bank purchases that only said "Card purchase" get the store name and category from the statement.
-  imp.rows.filter(x => x.fixBank).forEach(x => { const b = S.txns.find(t => t.id===x.fixBank); if (b) writes.push(['txns', b.id, { ...b, note:x.note, category:x.category, generic:false }]); });
+  imp.rows.filter(x => x.fixBank).forEach(x => { const b = S.txns.find(t => t.id===x.fixBank); if (b) writes.push(['txns', b.id, { ...b, ...twinFix(b, x) }]); });
   const paid = new Set();
   rows.filter(x => x.bill).sort((a,b) => a.date.localeCompare(b.date)).forEach(x => { if (paid.has(x.bill)) return; const b = S.bills.find(y => y.id===x.bill); if (!b) return; paid.add(b.id); writes.push(['bills', b.id, b.repeat && b.repeat!=='none' ? { ...b, due:nextDue(b.due, b.repeat), lastPaid:x.date } : { ...b, paidOn:x.date }]); });
   imp.recs.filter(x => x.on).forEach(x => { let due = /^\d{4}-\d{2}-\d{2}$/.test(x.last_date) ? x.last_date : today(); for (let n = 0; due < today() && n < 400; n++) due = nextDue(due, x.repeat); writes.push(['bills', newId(), { name:String(x.name).slice(0,60), type:x.type==='subscription'?'subscription':'bill', amount:Math.round(+x.amount*100)/100, due, repeat:x.repeat, category:x.category || (x.type==='subscription'?'Subscriptions':'Other'), autopay:true }]); });

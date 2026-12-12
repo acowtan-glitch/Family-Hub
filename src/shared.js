@@ -24,8 +24,8 @@ export const RULES_TABLE = [
   ['Housing', /landlord|\brent\b|mortgage|property tax|condo fee/, 'bill'],
   ['Groceries', /walmart|wal-mart|no ?frills|food basics|freshco|loblaw|sobeys|\bmetro\b|zehrs|fortinos|costco|superstore|farm boy|giant tiger|foodland|longo|t&t|national pasta|bulk barn|m&m food|valu-?mart|independent grocer|dollar tree/],
   ['Dining', /tim hortons|mcdonald|starbucks|subway|a&w|wendy|burger king|pizza|kfc|taco bell|popeyes|harvey|swiss chalet|kelseys|chuck's roadhouse|skipthedishes|skip the dishes|uber ?eats|doordash|dairy queen|booster juice|krispy kreme|chick-fil-a|firehouse subs|baskin|creamer|\bcone\b|ice cream|take-out|halibut house|simply south|restaurant|cafe|coffee|kitchen\b|tbj concessions|shawarma|sushi|bakery|donut/],
-  ['Transport', /petro-?canada|esso|shell|pioneer|ultramar|husky|mobil|circle k|gas|energy station|air-serv|parking|parkedin|\bpark\b|presto|metrolinx|go transit|407|mr lube|car wash|auto service|k-tuned|princess auto|\buber\b|lyft|serviceontario|ontario service/],
-  ['Health', /hospital|health network|pharmacy|shoppers drug|rexall|dental|dentist|clinic|optical|physio|obgyn|\bdr\b|medical|chiro|massage/],
+  ['Transport', /petro-?canada|esso|shell|pioneer|ultramar|husky|mobil|circle k|gas|energy station|\benergy\b|wrhn@|air-serv|parking|parkedin|\bpark\b|presto|metrolinx|go transit|407|mr lube|car wash|auto service|k-tuned|princess auto|\buber\b|lyft|serviceontario|ontario service/],
+  ['Health', /hospital|health network|pharmacy|shoppers drug|\bshoppers\b(?! stop)|rexall|dental|dentist|clinic|optical|physio|obgyn|\bdr\b|medical|chiro|massage/],
   ['Kids', /school|catholic dist|daycare|children|toys|carter|pegasus|birth\/other|buddyleague/],
   ['Entertainment', /cineplex|steam|ticketmaster|eventbrite|zoo|wonderland|conserva|jays shop|xsolla|pokemon|kingshot|google \*|xbox|playstation|bowling|arcade|cannabis|canna|vape|vapour|cigar|highlife/],
   ['Shopping', /amazon|amzn|dollarama|canadian tire|home depot|best buy|winners|marshalls|temu|shein|ikea|staples|ebay|aliexpress|party ?city|pet valu|tip top|apple\.com|future tech|nails|great clips|laundr|variety|convenie|7-eleven|store/],
@@ -171,4 +171,42 @@ export function billForPayment(bills, p){
   if (named || !p.generic) return named || null;
   const exact = open.filter(b => Math.abs((+b.amount||0) - amt) < 0.015 && Math.abs(dayDiff(p.date, b.due)) <= 5);
   return exact.length === 1 ? exact[0] : null;
+}
+
+// ---------- named records vs. the bank's unnamed rows ----------
+// Wealthsimple's card feed (through Plaid) sends every card purchase as "Prepaid Card": no store name, and a refund
+// comes through as a purchase of the same amount. A named record of the same money (a bank alert, a statement row)
+// fixes the bank row: it gets the name and category, and a refund booked as a purchase becomes money back.
+export const isRefundText = s => /\b(refund(ed)?|return(ed)?|reversal|reversed|credited back|money back)\b/i.test(String(s || ''));
+// r (a named record: {amount, kind, refund}) is the same money as bank row t.
+export const sameMoney = (r, t) => Math.abs((+t.amount||0) - (+r.amount||0)) < 0.005
+  && (t.kind === r.kind || (r.kind === 'income' && !!r.refund && t.kind === 'expense' && !!t.generic));
+// The fields to write on bank row t from named record r ({note, category, kind}).
+export function twinFix(t, r){
+  const p = {};
+  if (r.note && (t.generic || !t.note)){ p.note = r.note; p.generic = false; }
+  if (r.kind && t.kind !== r.kind){ p.kind = r.kind; p.category = 'Refunds'; p.refund = true; }
+  else if (r.category && r.category !== 'Other' && (t.generic || t.category === 'Other')) p.category = r.category;
+  if (Object.keys(p).length) p.edited = true; // the next bank sync keeps it
+  return p;
+}
+// Pairs of rows that are your own money moving between two connected accounts (same amount out and in, within
+// 2 days). Both legs must look like a transfer: an Interac e-Transfer is money to or from a person, and a bill or
+// a purchase that happens to match a top-up is still spending.
+const moveLeg = x => !/e-?transfer/i.test(`${x.name||''} ${x.original_description||''}`)
+  && (/\btransfer/i.test(x.name || '') || /^TRANSFER_(IN|OUT)$/.test(x.personal_finance_category?.primary || ''));
+export function ownTransferPairs(all){
+  const pair = new Set();
+  for (const t of all) if (t.amount > 0 && !pair.has(t.transaction_id) && moveLeg(t)){
+    const o = all.find(u => u.amount === -t.amount && u.account_id !== t.account_id && !pair.has(u.transaction_id) && Math.abs(dayDiff(u.date, t.date)) <= 2 && moveLeg(u));
+    if (o){ pair.add(t.transaction_id); pair.add(o.transaction_id); }
+  }
+  return pair;
+}
+// Accounts that statements show but the live bank connection doesn't read (their payments never arrive by themselves).
+// "Wealthsimple Home" vs connected "Wallet ••3378": the account's own word must appear in a connected account's name.
+export function unlinkedAccounts(statementAccounts, bankAccounts){
+  const linked = (bankAccounts || []).map(a => String(a).toLowerCase());
+  const word = a => String(a).toLowerCase().replace(/wealthsimple|account|statement|[^a-z ]/g, ' ').trim().split(/\s+/).filter(w => w.length > 2);
+  return [...new Set((statementAccounts || []).filter(a => { const ws = word(a); return ws.length && !ws.some(w => linked.some(l => l.includes(w))); }))];
 }
