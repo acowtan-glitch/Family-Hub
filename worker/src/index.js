@@ -5,7 +5,7 @@ import * as Push from './push.js';
 import { importRecipe, mealdb, RecipeFail } from './recipes.js';
 import { paydayPlan, debtNow } from '../../src/plan.js';
 import { BENEFIT_RE } from '../../src/money.js';
-import { ALL_CATS, ruleCategory, canonName, titleCase, payeeKey, PAY_RE, nextDue, dayDiff, ymd } from '../../src/shared.js';
+import { ALL_CATS, ruleCategory, canonName, titleCase, payeeKey, PAY_RE, nextDue, dayDiff, ymd, billForPayment } from '../../src/shared.js';
 
 const J = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' } });
 const CLAUDE_CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, OPTIONS',
@@ -214,7 +214,7 @@ async function syncItem(env, item){
     writes.push(setW(env, tpath(t.transaction_id), x)); if (!prev){ count++; if (dayDiff(x.date, ymd(new Date())) <= 3) news.push(x); }
     // A posted payment that matches a bill moves the bill to its next due date.
     if (x.kind === 'expense' && !x.pending){
-      const b = bills.find(b => !b.paidOn && Math.abs((+b.amount||0) - x.amount) <= Math.max(1, x.amount*0.03) && Math.abs(dayDiff(x.date, b.due)) <= 12 && (payeeKey(b.name) === payeeKey(x.note) || String(b.name).toLowerCase().split(/\s+/).some(w => w.length > 2 && x.note.toLowerCase().includes(w))));
+      const b = billForPayment(bills.filter(b => !billWrites.has(b.id)), x);
       // a bill the phone already marked paid from this same alert isn't moved a second time
       if (b && !billWrites.has(b.id) && !(alId && b.alertPaid === alId) && (!b.lastPaid || b.lastPaid < x.date)){
         const upd = b.repeat && b.repeat !== 'none' ? { due:nextDue(b.due, b.repeat), lastPaid:x.date } : { paidOn:x.date };

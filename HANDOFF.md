@@ -1,5 +1,5 @@
 # HANDOFF
-Last updated: 2026-12-11 evening (Toronto) | Branch: main | Last commit: see `git log -1` (merge of ai/tests)
+Last updated: 2026-12-12 (Toronto) | Branch: main | Last commit: see `git log -1` (merge of ai/tests)
 
 Rules for this file: overwrite §4 and §5 every task; add a 2-4 line entry to the top of `CHANGELOG.md`; touch §2, §6,
 §7 only when something changed; real paths/functions/errors only; max 250 lines (move old decisions and failed
@@ -52,20 +52,23 @@ Private device/test details: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md` (outside
 - Private, outside the repo: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md`, `C:\Users\ACowt\Family Hub\audit-2026-12-10.md`.
 
 ## 4. Current state
-- Current goal: none in progress; the user picks the next task.
-- Last task completed: merged `ai/tests` into main (unit tests in CI via `npm test`, session handoff system:
-  `HANDOFF.md` template, `CHANGELOG.md`, `docs/DEV.md`, `docs/FEATURES.md`, start/end protocol in `CLAUDE.md`).
-  Verified: CI run on main (deploy, tests, build, release) checked after the push.
-- Last prompt from the user: "yes merge it" (merge ai/tests into main).
-- Awaiting the user's decision: nothing.
+- Current goal: make Family Hub's money match the bank app (user asked for the root-cause fix).
+- Last task completed: bills now clear from unnamed bank rows. `billForPayment` (src/shared.js, tests in
+  test/bills.test.js) is used by the Worker sync; an unnamed "Card purchase" matches a bill only on the exact amount,
+  within 5 days of the due date, and only when one open bill has that amount. Client `settleBills()` (main.js) clears
+  bills already left overdue the same way. Verified: `npm test` 48/48, `vite build`, CI run after push.
+- Not fixed yet (needs the stored bank fields of the affected rows, which the phone worker can't open):
+  refunds arriving as positive amounts (booked as spending), some charges never arriving from the feed, unnamed
+  "Card purchase" rows, wrong categories on some rows.
 - Uncommitted / in-progress work: none.
 
 ## 5. Next steps
-1. After the user turns on bank alerts (Money > Month > Turn on -> Notification access), check that a real
-   Wealthsimple alert shows under Pending and settles when the bank record arrives (Worker `/sync`).
-2. Check Invite on the second phone (shared chat appears there and updates live).
-3. The user still has to answer "Whose pay is X?" in Money > Pay for both income sources.
-4. Then the user picks the next feature (see §6 "Ideas waiting").
+1. Read the stored `plaid` fields (Description, Original description, Transaction code, Plaid category) of a refund
+   row and of an unnamed row (PC tools `js.py` on a test build, or the user taps the row and the worker dumps it);
+   then fix `toTxn` (refund sign) and `payeeOf` (merchant) with tests.
+2. Turn on bank alerts (Money > Month > Turn on): alerts carry the shop name and arrive instantly, which covers
+   unnamed rows and charges the feed is slow to send.
+3. Check Invite on the second phone; "Whose pay is X?" in Money > Pay.
 
 ## 6. Known issues and failed approaches
 - Not yet tried live: a real bank alert settling; Invite between two phones.
@@ -80,7 +83,8 @@ Private device/test details: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md` (outside
 - Installing Python packages on this PC (e.g. a JS engine) is blocked by the permission classifier; use the phone
   WebView or Chrome to parse JS.
 - `ReferenceError` in a view leaves the previous screen up with no visible error (how the New chat bug hid).
-- Ideas waiting (user chooses): Pay & Tax (paystub PDFs, CPP/EI, tax estimate); PC Express shelf prices; split
+- Ideas waiting (user chooses): Money > Month UX (one dump = ~300 elements): collapse Bills/Subs by default, show a
+  bank-vs-hub check line under the totals, put Pending + latest 10 transactions above the category list; Pay & Tax (paystub PDFs, CPP/EI, tax estimate); PC Express shelf prices; split
   `main.js` into modules.
 - UNKNOWN - ask the user: whether the loans found in bills were entered in Money > Debt and the 0% rates checked.
 

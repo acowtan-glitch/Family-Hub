@@ -17,7 +17,7 @@ import { PushNotifications } from '@capacitor/push-notifications';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { firebaseConfig as builtInConfig } from './firebase-config.js';
 import { forecast, debtPlan, debtNow, balanceFromEnd, leaks, weekSummary, goalPace, paydayPlan, taxGuess, TAX_TYPES, PER_MONTH } from './plan.js';
-import { PAY_RE, parseQuick, ALL_CATS, BILL_CATS, CANON, CATS, INC_CATS, RULES_TABLE, WS_TRANSFER, addDays, addMonths, canonName, cleanDesc, dayDiff, nextDue, pad, payeeKey, pd, ruleCategory, ruleClassify, titleCase, today, ymd } from './shared.js';
+import { PAY_RE, parseQuick, ALL_CATS, BILL_CATS, CANON, CATS, INC_CATS, RULES_TABLE, WS_TRANSFER, addDays, addMonths, billForPayment, canonName, cleanDesc, dayDiff, nextDue, pad, payeeKey, pd, ruleCategory, ruleClassify, titleCase, today, ymd } from './shared.js';
 
 const REPO = 'acowtan-glitch/Family-Hub';
 const APK_URL = `https://github.com/${REPO}/releases/latest/download/FamilyHub.apk`;
@@ -333,6 +333,22 @@ function parseAlert(a){
 }
 // alerts the bank has now supplied: drop the pending copy, keep the bank's record (with the merchant name if the bank's is vague)
 let matchT = 0;
+// A bill left overdue though the bank already shows its payment (an unnamed "Card purchase" the sync couldn't tie to it):
+// move it to its next due date, once, from the posted bank row.
+let settleT = 0;
+function settleBills(){
+  clearTimeout(settleT); settleT = setTimeout(() => {
+    const td = today(), rows = S.txns.filter(t => t.source === 'bank' && !t.pending && t.kind === 'expense' && dayDiff(t.date, td) <= 40);
+    let n = 0;
+    const open = S.bills.filter(b => !b.paused && !b.paidOn && b.due);
+    for (const b of open.filter(b => b.due < td)){
+      const t = rows.find(t => (!b.lastPaid || b.lastPaid < t.date) && billForPayment([b], t) && billForPayment(open, t)?.id === b.id);
+      if (!t) continue;
+      put('bills', b.id, b.repeat && b.repeat !== 'none' ? { ...b, due:nextDue(b.due, b.repeat), lastPaid:t.date } : { ...b, paidOn:t.date, lastPaid:t.date }); n++;
+    }
+    if (n) render();
+  }, 1500);
+}
 function matchAlerts(){
   clearTimeout(matchT); matchT = setTimeout(() => {
     const ns = S.txns.filter(t => t.source === 'notif').sort((a, b) => (a.alertAt||0) - (b.alertAt||0)); if (!ns.length) return;
@@ -3837,7 +3853,7 @@ function openHub(id){
     unsubs.push(onSnapshot(q, { includeMetadataChanges:true }, s => {
       if (!s.metadata.fromCache){ countReads(c, first ? (Date.now() - LAST_SEEN > 30*60e3 ? Math.max(1, s.size) : s.docChanges().length) : s.docChanges().length); first = false; }
       if (!s.docChanges().length && S[c].length + s.size > 0 && !(c==='txns' && !txRecent.length && s.size)) return; // metadata only: nothing to redraw
-      if (c==='txns'){ txRecent = s.docs.map(d => ({ id:d.id, ...d.data() })); mergeTx(); matchAlerts(); } else S[c] = s.docs.map(d => ({ id:d.id, ...d.data() }));
+      if (c==='txns'){ txRecent = s.docs.map(d => ({ id:d.id, ...d.data() })); mergeTx(); matchAlerts(); settleBills(); } else S[c] = s.docs.map(d => ({ id:d.id, ...d.data() }));
       if ((c==='bills' || c==='txns') && !s.metadata.fromCache) dedupeBills(); if (c==='txns') applyRules(); render(); }, () => sync('off')));
   }
   let chatFirst = true;

@@ -2,6 +2,10 @@
 
 Newest first. 2-4 lines per task: what changed, where, how it was verified. Archived decisions at the bottom.
 
+## 2026-12-12 Bills clear from unnamed bank rows
+- `billForPayment` in shared.js (Worker sync + new client `settleBills`): unnamed bank rows pay a bill on exact amount,
+  5-day window, single candidate. Tests: test/bills.test.js. Refund sign and missing merchants still open (HANDOFF §5).
+
 ## 2026-12-11: ai/tests merged to main
 - Unit tests (`npm test`, run in CI before the build) and the handoff system are on main.
 

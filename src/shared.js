@@ -159,3 +159,16 @@ export function parseQuick(input, now = new Date()){
   if (w.date || w.time){ const title = cap1(tidy(w.rest)) || 'Plan'; return [{ coll:'events', data:{ title, date:w.date || ymd(now), time:w.time || '', who:'both', repeat:'none', notes:'' } }]; }
   return [];
 }
+
+// The bill a posted payment pays, or null. A named payment matches on name, amount (within 3% or $1) and a due date
+// within 12 days. A bank row with no shop name ("Card purchase") can't match on name, so it matches only on the exact
+// amount, within 5 days of the due date, and only when exactly one open bill has that amount.
+export function billForPayment(bills, p){
+  const amt = +p.amount || 0, note = String(p.note || '').toLowerCase();
+  const open = (bills || []).filter(b => !b.paidOn && !b.paused && b.due);
+  const named = open.find(b => Math.abs((+b.amount||0) - amt) <= Math.max(1, amt*0.03) && Math.abs(dayDiff(p.date, b.due)) <= 12
+    && (payeeKey(b.name) === payeeKey(p.note) || String(b.name).toLowerCase().split(/\s+/).some(w => w.length > 2 && note.includes(w))));
+  if (named || !p.generic) return named || null;
+  const exact = open.filter(b => Math.abs((+b.amount||0) - amt) < 0.015 && Math.abs(dayDiff(p.date, b.due)) <= 5);
+  return exact.length === 1 ? exact[0] : null;
+}
