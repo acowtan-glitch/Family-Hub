@@ -726,6 +726,7 @@ function chatRow(c){
   return `<div class="msg ${c.role==='user'?(mine?'u':'u p'):'a'}">${who}${esc(text)}${c.kind==='photoAsk' ? photoAskBox(c) : ''}${pend}${chg}${by}${ts}</div>`;
 }
 function vAsk(){
+  opsCache = null; // opening Ask AI re-reads the operation feed: answers never use stale status
   if (askView==='list') return vChats();
   const ms = threadMsgs(), th = thread(), shared = isShared(th), meta = sharedMeta(th), others = members().filter(u => u !== me.uid), two = members().length > 1;
   const inChat = meta ? (meta.members || []).filter(u => u !== me.uid) : shared ? [...new Set(ms.map(m => m.by).filter(u => u && u !== me.uid))] : [];
@@ -2701,7 +2702,7 @@ function seeChat(){ const t = Math.max(0, ...threadMsgs().map(m => +m.at||0)); i
 const SHARED = () => `\nThis chat is shared by the household: both partners see it live on their phones and can both write. Each user message starts with the sender's name, like "Natalie: ...". Address people by name when it helps, keep track of what each one said, and when they are planning together (meals, a weekend, a budget), pull their ideas together, point out where they disagree, and suggest a plan they can both say yes to.
 Meal plans: the snapshot has tonight's dinner and the week's plan; meal_plan has ingredients and costs. Only recipes stored in the family library (search_records collection recipes) can be planned; never make up a recipe, ingredients or steps. When they agree on dinners, use plan_meal for each day (they confirm), and add_to_list for ingredients they don't have, without duplicates. "Where should we shop": where_to_shop.`;
 // The operation feed lives only on the phone that runs the worker (127.0.0.1, never the internet); cached 2 minutes.
-let opsCache = null;
+var opsCache = null; // var: vAsk (earlier in the file) may reset it before this line runs
 async function opsFeed(){
   if (opsCache && Date.now() - opsCache.at < 120e3) return opsCache.feed;
   if (!native) throw new Error('The operation feed is only on the phone that runs the phone worker.');

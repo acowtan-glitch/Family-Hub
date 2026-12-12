@@ -2,6 +2,9 @@
 
 Newest first. 2-4 lines per task: what changed, where, how it was verified. Archived decisions at the bottom.
 
+## 2026-12-12 Ask AI: fresh operation status
+- Opening Ask AI re-reads the operation feed, so answers never use status from before the last change.
+
 ## 2026-12-12 Ask AI overhaul, stage 3: requests to the phone worker
 - New `ask_operation` tool: Ask AI can pass a request to the phone worker ("rerun the money check"). It waits for
   Confirm, then goes to the phone's local inbox (127.0.0.1 only). The worker treats it as untrusted until the owner OKs
