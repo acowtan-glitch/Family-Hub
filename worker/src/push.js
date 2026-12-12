@@ -30,13 +30,3 @@ export async function send(env, fs, hid, msg){
   if (gone.length) await fs.commit(env, gone).catch(() => {});
   return { sent:results.filter(r => r.ok).length, results };
 }
-const money = n => '$' + (+n).toFixed(2);
-export function bankMessage(news){
-  const spend = news.filter(t => t.kind !== 'income' && !t.pending), inc = news.filter(t => t.kind === 'income');
-  const out = [];
-  for (const t of inc) out.push({ kind:'bank', amount:Infinity, tab:'money', tag:'bank-in', title:'Money in', body:`${money(t.amount)} from ${t.note}` });
-  if (spend.length === 1) out.push({ kind:'bank', amount:spend[0].amount, tab:'money', tag:'bank', title:`${money(spend[0].amount)} at ${spend[0].note}`, body:`${spend[0].category}${spend[0].account ? ' · ' + spend[0].account : ''}` });
-  else if (spend.length > 1){ const big = spend.slice().sort((a, b) => b.amount - a.amount);
-    out.push({ kind:'bank', amount:big[0].amount, tab:'money', tag:'bank', title:`${spend.length} new purchases`, body:big.slice(0, 4).map(t => `${money(t.amount)} ${t.note}`).join(', ') }); }
-  return out;
-}

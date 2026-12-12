@@ -16,10 +16,11 @@ Private device/test details: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md` (outside
   `grocery.js`, `orders.js`, `photos.js`, `know.js` (assistant expert notes), `style.css`. Entry: `index.html` -> `src/main.js`.
 - Android: Capacitor 9 (`android/`, appId `com.familyhub.app`). Native code in
   `android/app/src/main/java/com/familyhub/app/`: `MainActivity` (Back, Share), `PhoneCalendarPlugin` (read-only phone
-  calendars), `BankNotifService` + `BankNotifPlugin` (bank alerts -> pending transactions).
+  calendars), `BankNotifService` + `BankNotifPlugin` (bank alerts -> transactions, counted right away).
 - Data: Firebase Auth + Firestore. `households/{hid}` doc + collections in `COLLS` (live-synced into `S[coll]`);
   `users/{uid}` (household pointer + private assistant memory). Rules in `firestore.rules` (published by the user).
-- Server: Cloudflare Worker `family-hub-bank` (`worker/src/index.js`): Plaid bank sync (`/sync`, webhook, 6 h cron),
+- Server: Cloudflare Worker `family-hub-bank` (`worker/src/index.js`): no bank link (Plaid retired 2026-12-12; the 6 h cron cuts leftover links, then
+  runs the daily review for every hub),
   free AI chain (`worker/src/ai.js`: Groq -> Cloudflare Gemma 4 -> OpenRouter), optional `/claude` relay with the
   family's own key, push (`push.js`), recipes (`recipes.js`), photos in private R2 bucket `photostorage`.
 - Every route that touches data checks household membership (`member()`); never weaken it.
@@ -53,7 +54,11 @@ Private device/test details: `C:\Users\ACowt\Family Hub\LOCAL_NOTES.md` (outside
 
 ## 4. Current state
 - Current goal: make Family Hub's money match the bank app (user asked for the root-cause fix).
-- Last task completed (2026-12-12): root causes of the bank-app gap. The Wealthsimple card feed (Plaid) sends every
+- Last task completed (2026-12-12, later): Plaid bank link removed at the owner's request (see CHANGELOG). Money =
+  bank alerts + statement imports; the phone worker's weekly/payday money-check reconciles with the bank. The GitHub
+  secrets PLAID_CLIENT_ID/PLAID_SECRET stay (CI checks PLAID_SECRET; pipeline unchanged) - the owner may delete them
+  later, after CI no longer requires it.
+- Earlier (2026-12-12): root causes of the bank-app gap. The Wealthsimple card feed (Plaid) sends every
   card row as "Prepaid Card": no store name, refunds as purchases of the same amount, a wrong Plaid category. Only one
   Wealthsimple account is connected; the statements show a second one whose bills/gas never arrive.
   Fixes: `sameMoney`/`twinFix` (shared.js) used by Worker sync alert + duplicate matching, client `takeAlert`,

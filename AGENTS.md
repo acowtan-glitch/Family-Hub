@@ -21,4 +21,4 @@
    - update the private `LOCAL_NOTES.md` if device details changed,
    - commit with a clear message, pull --rebase, push.
 7. Hard rules: `firestore.rules` changes are published by the user (CI doesn't deploy them) — say so when you change
-   them. Never weaken the Worker's member check on `/claude`, `/ai`, Plaid routes. Never commit `android/app/*.jks`.
+   them. Never weaken the Worker's member check on `/claude`, `/ai`. Never commit `android/app/*.jks`.

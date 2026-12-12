@@ -2,6 +2,14 @@
 
 Newest first. 2-4 lines per task: what changed, where, how it was verified. Archived decisions at the bottom.
 
+## 2026-12-12 Bank link (Plaid) removed
+- The owner removed the live bank connection. Gone: Connect bank / Refresh / Fix / Remove, the bank sync, webhook and
+  link routes, and the bank and payday pushes that came from it. Past transactions stay.
+- The Worker's 6 h job cuts any stored bank link at Plaid's side, deletes it, then runs the daily review for every hub.
+- Money now comes from the phone's bank alerts (counted right away, no longer "pending") plus statement imports, which
+  confirm a matching alert row and fix its name and date. A weekly + payday check against the bank catches misses.
+- Verified: `npm test` (63), `npx vite build`.
+
 ## 2026-12-12 Ask AI: fresh operation status
 - Opening Ask AI re-reads the operation feed, so answers never use status from before the last change.
 

@@ -17,7 +17,7 @@ import { PushNotifications } from '@capacitor/push-notifications';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { firebaseConfig as builtInConfig } from './firebase-config.js';
 import { forecast, debtPlan, debtNow, balanceFromEnd, leaks, weekSummary, goalPace, paydayPlan, taxGuess, TAX_TYPES, PER_MONTH } from './plan.js';
-import { PAY_RE, parseQuick, ALL_CATS, BILL_CATS, CANON, CATS, INC_CATS, RULES_TABLE, WS_TRANSFER, addDays, addMonths, billForPayment, canonName, cleanDesc, dayDiff, nextDue, pad, payeeKey, pd, ruleCategory, ruleClassify, titleCase, today, ymd, sameMoney, twinFix, isRefundText, unlinkedAccounts, isPendingTx, isGenericNote, opsSection, OPS_SECTIONS, opsRequestBlocked } from './shared.js';
+import { PAY_RE, parseQuick, ALL_CATS, BILL_CATS, CANON, CATS, INC_CATS, RULES_TABLE, WS_TRANSFER, addDays, addMonths, billForPayment, canonName, cleanDesc, dayDiff, nextDue, pad, payeeKey, pd, ruleCategory, ruleClassify, titleCase, today, ymd, sameMoney, twinFix, isRefundText, isPendingTx, isGenericNote, opsSection, OPS_SECTIONS, opsRequestBlocked } from './shared.js';
 
 const REPO = 'acowtan-glitch/Family-Hub';
 const APK_URL = `https://github.com/${REPO}/releases/latest/download/FamilyHub.apk`;
@@ -572,12 +572,13 @@ function vSubs(){
   ${other.length ? `<h2>Other repeating bills</h2><div class="list">${other.map(line).join('')}</div>` : ''}
   <div class="acts"><button class="btn sm" data-act="new" data-c="bills">+ Add a bill or subscription</button></div>`;
 }
-// Pending: bank alerts caught from the phone's notifications (and the bank's own pending ones) until the bank settles them.
+// Bank alerts caught from the phone count as spending right away (they show in Transactions); a statement import
+// confirms them. Only old pending rows from the retired bank link are listed here.
 function vPending(){
-  const xs = S.txns.filter(t => t.source === 'notif' || (t.source === 'bank' && t.pending)).sort((a, b) => (b.alertAt || tms(b.updated) || 0) - (a.alertAt || tms(a.updated) || 0) || String(b.date).localeCompare(a.date));
+  const xs = S.txns.filter(t => t.source === 'bank' && t.pending).sort((a, b) => (b.alertAt || tms(b.updated) || 0) - (a.alertAt || tms(a.updated) || 0) || String(b.date).localeCompare(a.date));
   const apps = Object.values(notifApps()), onApps = apps.filter(a => a.on).map(a => a.name);
   const setup = !BankNotif ? '' : !notifOn
-    ? `<button class="row card" data-act="notifon" style="margin-bottom:10px"><span class="main"><span class="t">Catch purchases the moment they happen</span><span class="m">Let Family Hub read your bank app's alerts. Each one shows here as pending right away, then settles when the bank sends it.</span></span><span class="tag">Turn on</span></button>`
+    ? `<button class="row card" data-act="notifon" style="margin-bottom:10px"><span class="main"><span class="t">Catch purchases the moment they happen</span><span class="m">Let Family Hub read your bank app's alerts. Each one is added to your spending right away; a statement import confirms it.</span></span><span class="tag">Turn on</span></button>`
     : `<p class="muted" style="margin:0 4px 8px;font-size:13px">Reading alerts from ${esc(onApps.join(', ') || 'your bank apps (none seen yet)')} <button class="link" data-act="notifapps">Choose apps</button></p>`;
   if (!xs.length) return setup ? `<h2>Pending</h2>${setup}` : '';
   return `<h2>Pending <small>${esc(plural(xs.length, 'transaction'))} · waiting for the bank</small></h2>${setup}
@@ -608,16 +609,14 @@ function vMonth(){
   <h2>Subscriptions <small>${fmt(subs.reduce((a,b)=>a+perMonth(b),0))}/mo · ${fmt0(subs.reduce((a,b)=>a+perMonth(b),0)*12)}/yr</small></h2>
   <div class="list">${subs.map(billRow).join('') || '<div class="empty">Streaming, apps, memberships, gym… Add them here, or import a statement and the hub finds them for you.</div>'}</div>
   <div class="acts"><button class="btn sm ghost" data-act="newsub">+ Subscription</button></div>
-  <details class="brief"><summary>Bank, statements & tax</summary>
-  ${BANK_URL ? `<h2>Bank accounts <span class="acts" style="margin:0">${S.banks.length?`<button class="btn sm ghost" data-act="banksync" ${bankBusy?'disabled':''}>${bankBusy?'Syncing…':'Refresh'}</button>`:''}<button class="btn sm" data-act="bank" ${bankBusy?'disabled':''}>Connect bank</button></span></h2>
-  <div class="card">${bankCard()}</div>` : ''}
-  <h2>Bank statements <button class="btn sm${BANK_URL&&S.banks.length?' ghost':''}" data-act="stmt">Import statement</button></h2>
+  <details class="brief"><summary>Statements & tax</summary>
+  <h2>Bank statements <button class="btn sm" data-act="stmt">Import statement</button></h2>
   <div class="card">${stmtCard()}</div>
   ${taxRow()}
   </details>
   ${mOff === 0 ? vPending() : ''}
   <h2>Transactions <span class="acts" style="margin:0"><button class="btn sm ghost" data-act="scan" ${noScan()?'disabled title="Needs the hub server (connect your bank) or a Claude key"':''}>Scan receipt</button><button class="btn sm" data-act="new" data-c="txns">+ Add</button></span></h2>
-  <div class="list">${m.tx.filter(t => mOff !== 0 || !(t.source === 'notif' || (t.source === 'bank' && t.pending))).sort((a,b) => String(b.date).localeCompare(a.date)).slice(0, txAll ? 9999 : 15).map(t => row(`<span class="main"><span class="t">${esc(t.note||t.category)}${t.generic&&guesses()[t.id]?` <small class="muted">· probably ${esc(guesses()[t.id].note)}</small>`:''}</span><span class="m">${esc(short(t.date))} · ${esc(ownMove(t)?'your own transfer':t.category)}${t.source==='statement'?' · from statement':t.source==='bank'?(t.pending?' · pending':' · from bank'):t.by?' · '+esc(nm(t.by)):''}</span></span><span class="amt" style="${t.kind==='income'?'color:var(--ok)':''}">${t.kind==='income'?'+':''}${fmt(t.amount)}</span>`, `data-act="edit" data-c="txns" data-id="${esc(t.id)}"`)).join('') || '<div class="empty">No transactions this month yet.</div>'}</div>
+  <div class="list">${m.tx.filter(t => mOff !== 0 || !(t.source === 'bank' && t.pending)).sort((a,b) => String(b.date).localeCompare(a.date)).slice(0, txAll ? 9999 : 15).map(t => row(`<span class="main"><span class="t">${esc(t.note||t.category)}${t.generic&&guesses()[t.id]?` <small class="muted">· probably ${esc(guesses()[t.id].note)}</small>`:''}</span><span class="m">${esc(short(t.date))} · ${esc(ownMove(t)?'your own transfer':t.category)}${t.source==='statement'?' · from statement':t.source==='bank'?(t.pending?' · pending':' · from bank'):t.by?' · '+esc(nm(t.by)):''}</span></span><span class="amt" style="${t.kind==='income'?'color:var(--ok)':''}">${t.kind==='income'?'+':''}${fmt(t.amount)}</span>`, `data-act="edit" data-c="txns" data-id="${esc(t.id)}"`)).join('') || '<div class="empty">No transactions this month yet.</div>'}</div>
   ${m.tx.length > 15 ? `<div class="acts"><button class="btn sm ghost" data-act="txall">${txAll ? 'Show fewer' : `Show all ${m.tx.length} transactions`}</button></div>` : ''}
   <p class="muted">Amounts in CAD. Don’t store bank passwords or full card numbers here.</p>`;
 }
@@ -1859,7 +1858,7 @@ document.addEventListener('click', e => {
     payedit:()=>{ payEdit = t.dataset.i === '' ? null : t.dataset.i; render(); },
     payrm:()=>{ const ps = pays().slice(); ps.splice(+t.dataset.i, 1); payEdit = null; saveHome({ pays:ps }); },
     fcacct:()=>{ if (goalAccts().has(t.dataset.v)) return; const n = t.dataset.v, skip = new Set(S.home.fcSkip||[]); skip.has(n) ? skip.delete(n) : skip.add(n); saveHome({ fcSkip:[...skip] }); }, mnext:()=>{ mOff = Math.min(0,mOff+1); render(); },
-    budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), order:()=>$('orderFile').click(), flyers:()=>checkFlyers(), tidy:()=>tidyGroceries(), fixprod:()=>fixProduct(t.dataset.id), orderview:()=>showOrder(t.dataset.id), restock:()=>restock(t.dataset.id), stmt:()=>$('stmtFile').click(), bank:()=>connectBank(), banksync:()=>bankSync(true), relink:()=>connectBank(id), pickacct:()=>connectBank(id, true), unbank:()=>removeBank(id), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
+    budget:openBudget, settings:openSettings, brief:()=>getBrief(t), cook:()=>cook(t), scan:()=>$('receipt').click(), order:()=>$('orderFile').click(), flyers:()=>checkFlyers(), tidy:()=>tidyGroceries(), fixprod:()=>fixProduct(t.dataset.id), orderview:()=>showOrder(t.dataset.id), restock:()=>restock(t.dataset.id), stmt:()=>$('stmtFile').click(), pickacct:()=>connectBank(id, true), newsub:()=>{ openForm('bills'); const f = $('sheet').querySelector('form'); f.elements.type.value='subscription'; f.elements.category.value='Subscriptions'; },
     family:()=>openFamily(), baby:()=>openBaby(),
     babydo:()=>{ const f = fam(); f.done = { ...f.done, [t.dataset.k]:!f.done[t.dataset.k] }; saveFam(f); openBaby(); },
     babyhere:()=>{ const was = fam(), f = { ...was, kids:[...was.kids, { name:was.babyName || '', born:today() }], born:today(), dueWas:was.due, due:today() }; saveFam(f); closeSheet(); undoFn = () => saveFam(was); toast('Congratulations! 🎉 Check the “after she’s born” list', true); },
@@ -1980,7 +1979,7 @@ document.addEventListener('submit', async e => {
     const key = f.elements.aikey.value.trim();
     if (key){ await setDoc(doc(fs,'households',hid,'private','ai'), { key }).catch(() => toast('Could not save the AI key.')); await checkClaude(); }
     ls.set('fh-notif', f.elements.notif.checked); if (f.elements.notif.checked) await askNotif(); else cancelReminders();
-    if (f.elements.p_chat){ const pr = { payday:f.elements.p_payday.checked, chat:f.elements.p_chat.checked, bank:f.elements.p_bank.checked, ideas:f.elements.p_ideas.checked, alerts:f.elements.p_alerts.checked, bankMin:Math.max(0, +f.elements.p_min.value || 0) };
+    if (f.elements.p_chat){ const pr = { chat:f.elements.p_chat.checked, ideas:f.elements.p_ideas.checked, alerts:f.elements.p_alerts.checked };
       if (JSON.stringify(pr) !== JSON.stringify(myPush())) await saveHome({ [`push.${me.uid}`]:pr }); }
     closeSheet(); toast('Settings saved');
   } else if (k==='rimport'){ importLink(f.elements.url.value);
@@ -2285,7 +2284,7 @@ let aiLeft = null, aiLastBy = ''; // aiLastBy: which free provider answered the 
 const recLabel = (c, r) => !r ? c : c==='txns' ? `${r.note || r.category || 'Transaction'} ${fmt(r.amount)}${r.category ? ` (${r.category})` : ''}` : c==='bills' ? `${r.name} ${fmt(r.amount)} ${r.repeat||''}`.trim()
   : c==='events' ? `${r.title}${r.date ? ', '+short(r.date) : ''}` : c==='tasks' ? `To-do: ${r.title}` : c==='items' ? `${r.name}${r.onList ? ' (on the list)' : ''}` : c==='debts' ? `Debt: ${r.name}` : c==='goals' ? `Goal: ${r.name}` : c;
 const txnBrief = t => { const { id, date, amount, kind, category, note, generic, account, pending } = t, g = generic ? guesses()[id] : null;
-  return { id, date, amount, kind, category, note, ...(generic ? { unnamed:true } : {}), ...(g ? { probably:g.note } : {}), ...(ownMove(t) ? { ownTransfer:true } : {}), ...(pending ? { pending:true } : {}), ...(account ? { account } : {}) }; };
+  return { id, date, amount, kind, category, note, ...(generic ? { unnamed:true } : {}), ...(g ? { probably:g.note } : {}), ...(ownMove(t) ? { ownTransfer:true } : {}), ...(isPendingTx(t) ? { pending:true } : {}), ...(account ? { account } : {}) }; };
 function moneyView(v){
   const td = today();
   if (v==='forecast'){ const c = cashNow(); if (!c) return { note:'No bank balance or cash amount yet.' }; const f = forecast({ start:c.amount, bills:liveBills(), txns:S.txns, today:td, pays:pays(), caps:debtCaps(), extra:giftExtras() }); return { cashNow:c.amount, lowest:f.low, runsShortOn:f.short, in30days:f.end, dailyEverydaySpend:f.daily, paycheques:f.incomeTotal, bills:f.billsTotal, events:f.events.slice(0,40) }; }
@@ -3492,19 +3491,6 @@ const priceContext = () => [...S.products].sort((a,b) => String(b.lastDate).loca
   .map(p => ({ name:pname(p), store:p.store, last:p.lastPrice, unit:p.unit, bought:p.lastDate, times:p.count, everyDays:p.every || undefined, cat:p.cat || undefined }));
 
 // ---------- bank statement import ----------
-// ---------- live bank connection (Plaid, through our Cloudflare Worker) ----------
-let bankBusy = false, plaidLoad = null;
-function bankCard(){
-  if (!S.banks.length) return `<p style="margin:0 0 6px"><b>Get transactions automatically.</b></p><p class="muted" style="margin:0">Connect your Wealthsimple (or any Canadian bank) once. New purchases, e-Transfers and bill payments show up on both phones on their own, usually within minutes to a few hours, sorted and matched to your bills. Your bank login goes to Plaid's secure screen, never to Family Hub.</p>`;
-  return S.banks.map(b => `<div class="row" style="padding:8px 0"><span class="main"><span class="t">${esc(b.institution||'Bank')}</span><span class="m">${b.status==='relink'?'<b style="color:var(--warn)">Needs you to sign in again</b>':b.status==='syncing'||!b.lastSync?'Getting transactions…':'Updated '+esc(ago(b.lastSync))}${(b.accounts||[]).length?' · '+esc(b.accounts.join(', ')):''}</span></span>${b.status==='relink'?`<button class="btn sm" data-act="relink" data-id="${esc(b.id)}">Fix</button>`:''}<button class="btn sm ghost" data-act="unbank" data-id="${esc(b.id)}" aria-label="Disconnect ${esc(b.institution||'bank')}">Remove</button></div>`).join('')
-    + unlinkedNote()
-    + '<p class="muted" style="margin:8px 0 0">Transfers between your own accounts are left out. Anything already imported from a statement or added by hand isn’t added twice.</p>';
-}
-// Statements show an account the live connection doesn't read: its bills and purchases never arrive by themselves.
-function unlinkedNote(){
-  const miss = unlinkedAccounts(S.statements.map(st => st.account), S.banks.flatMap(b => b.accounts || []));
-  return miss.length ? `<p style="margin:8px 0 0;color:var(--warn)"><b>Not connected: ${esc(miss.join(', '))}.</b> Your statements show ${miss.length > 1 ? 'these accounts' : 'this account'}, but the bank connection only reads ${esc(S.banks.flatMap(b => b.accounts || []).join(', ') || 'other accounts')}, so ${miss.length > 1 ? 'their' : 'its'} payments are missing here.</p>${S.banks[0] ? `<button class="btn sm" style="margin-top:6px" data-act="pickacct" data-id="${esc(S.banks[0].id)}">Add ${miss.length > 1 ? 'them' : 'it'} to the connection</button>` : ''}` : '';
-}
 const ago = t => { const m = Math.round((Date.now()-t)/60e3); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m/60)} h ago` : short(ymd(new Date(t))); };
 // Claude runs through the bank Worker, which adds the household's key on the server: the key never reaches this phone.
 function claudeClient(){
@@ -3533,39 +3519,6 @@ async function bankCall(path, body = {}){
   if (!r.ok) throw Object.assign(new Error(j.error || 'The bank connection isn’t responding. Try again in a minute.'), { status:r.status, code:j.code, until:j.until, tried:j.tried });
   return j;
 }
-function loadPlaid(){
-  return plaidLoad ||= new Promise((ok, no) => { const sc = document.createElement('script'); sc.src = 'https://cdn.plaid.com/link/v2/stable/link-initialize.js'; sc.onload = () => ok(window.Plaid); sc.onerror = () => { plaidLoad = null; no(new Error('Couldn’t open the bank screen. Check your connection.')); }; document.head.appendChild(sc); });
-}
-async function connectBank(item, pick){
-  if (bankBusy) return; bankBusy = true; render();
-  try {
-    const [Plaid, { link_token }] = await Promise.all([loadPlaid(), bankCall('/link-token', item ? { item, ...(pick ? { pick:true } : {}) } : {})]);
-    await new Promise((done) => {
-      const h = Plaid.create({ token:link_token,
-        onSuccess: async (public_token, meta) => {
-          toast(item ? 'Reconnected. Updating…' : 'Connected. Getting your transactions…');
-          try { const r = item ? await bankCall('/relinked', { item }) : await bankCall('/exchange', { public_token, institution:meta?.institution?.name || 'Bank' });
-            toast(r.errors?.length ? r.errors[0] : `Bank connected: ${r.added} transaction${r.added===1?'':'s'} added${r.billsPaid?`, ${r.billsPaid} bill${r.billsPaid>1?'s':''} marked paid`:''}`); }
-          catch (e){ toast(e.message); }
-          done();
-        },
-        onExit: (err) => { if (err) toast(err.display_message || err.error_message || 'Bank connection was cancelled.'); done(); } });
-      h.open();
-    });
-  } catch (e){ toast(e.message); }
-  bankBusy = false; render();
-}
-async function bankSync(manual){
-  if (bankBusy || !BANK_URL || !S.banks.length) return; bankBusy = true; if (manual) render();
-  try { const r = await bankCall('/sync'); if (manual) toast(r.errors?.length ? r.errors[0] : r.added ? `${r.added} new transaction${r.added===1?'':'s'}` : 'Up to date'); }
-  catch (e){ if (manual) toast(e.message); }
-  bankBusy = false; if (manual) render();
-}
-async function removeBank(item){
-  const b = S.banks.find(x => x.id===item); if (!b || !confirm(`Disconnect ${b.institution||'this bank'}? Transactions already added stay.`)) return;
-  try { await bankCall('/remove', { item }); toast('Bank disconnected'); } catch (e){ toast(e.message); }
-}
-
 function stmtCard(){
   const st = S.statements.slice().sort((a,b) => String(b.periodEnd).localeCompare(a.periodEnd));
   const live = BANK_URL && S.banks.length, due = !live && !st.some(x => String(x.periodEnd||'') >= lastMonthKey()+'-27');
@@ -3703,7 +3656,7 @@ async function onStatement(e){
     for (const r of rows){ if (r.skip) continue;
       let dup = fps.has(r.fp);
       // a refund on the statement is the bank feed's unnamed "purchase" of the same amount (the feed books refunds as purchases)
-      if (!dup){ const rr = { ...r, refund:r.kind==='income' && (r.category==='Refunds' || isRefundText(r.raw)) }; const m = S.txns.find(x => !used.has(x.id) && x.source!=='statement' && sameMoney(rr, x) && Math.abs(dayDiff(x.date, r.date)) <= 3); if (m){ used.add(m.id); dup = true; if (m.source==='bank' && (m.generic || isGenericNote(m.note) || m.kind!==r.kind || m.date!==r.date)) r.fixBank = m.id; } }
+      if (!dup){ const rr = { ...r, refund:r.kind==='income' && (r.category==='Refunds' || isRefundText(r.raw)) }; const m = S.txns.find(x => !used.has(x.id) && x.source!=='statement' && sameMoney(rr, x) && Math.abs(dayDiff(x.date, r.date)) <= 3); if (m){ used.add(m.id); dup = true; if (m.source==='notif' || m.source==='bank' && (m.generic || isGenericNote(m.note) || m.kind!==r.kind || m.date!==r.date)) r.fixBank = m.id; } }
       r.dup = dup;
       r.bill = r.kind==='expense' ? (openBills().find(b => Math.abs((+b.amount||0)-r.amount) <= Math.max(1, r.amount*0.03) && (payeeKey(b.name)===payeeKey(r.note) || String(b.name).toLowerCase().split(/\s+/).some(w => w.length > 2 && String(r.raw).toLowerCase().includes(w))) && Math.abs(dayDiff(r.date, b.due)) <= 12)?.id || null) : null;
       r.on = !dup && !r.transfer;
@@ -3764,7 +3717,7 @@ async function saveImport(){
   const sids = new Map(imp.sources.map(s => [s, newId()]));
   rows.forEach(x => writes.push(['txns', newId(), { date:x.date, amount:x.amount, kind:x.kind, category:x.category, note:x.note, source:'statement', statement:sids.get(x.src), fp:x.fp }]));
   // Bank purchases that only said "Card purchase" get the store name and category from the statement.
-  imp.rows.filter(x => x.fixBank).forEach(x => { const b = S.txns.find(t => t.id===x.fixBank); if (b) writes.push(['txns', b.id, { ...b, ...twinFix(b, x, { date:true }) }]); });
+  imp.rows.filter(x => x.fixBank).forEach(x => { const b = S.txns.find(t => t.id===x.fixBank); if (b) writes.push(['txns', b.id, { ...b, ...twinFix(b, x, { date:true }), ...(b.source==='notif' ? { pending:false, confirmed:true } : {}) }]); });
   const paid = new Set();
   rows.filter(x => x.bill).sort((a,b) => a.date.localeCompare(b.date)).forEach(x => { if (paid.has(x.bill)) return; const b = S.bills.find(y => y.id===x.bill); if (!b) return; paid.add(b.id); writes.push(['bills', b.id, b.repeat && b.repeat!=='none' ? { ...b, due:nextDue(b.due, b.repeat), lastPaid:x.date } : { ...b, paidOn:x.date }]); });
   imp.recs.filter(x => x.on).forEach(x => { let due = /^\d{4}-\d{2}-\d{2}$/.test(x.last_date) ? x.last_date : today(); for (let n = 0; due < today() && n < 400; n++) due = nextDue(due, x.repeat); writes.push(['bills', newId(), { name:String(x.name).slice(0,60), type:x.type==='subscription'?'subscription':'bill', amount:Math.round(+x.amount*100)/100, due, repeat:x.repeat, category:x.category || (x.type==='subscription'?'Subscriptions':'Other'), autopay:true }]); });
@@ -3783,8 +3736,7 @@ function pushHtml(){
   if (!hubOn()) return '';
   const p = myPush(), c = (k, l) => `<label class="f c"><input type="checkbox" name="p_${k}" ${p[k]?'checked':''}><span>${l}</span></label>`;
   return `<p class="muted" style="margin:4px 0 8px">${!native ? 'Pushed notifications arrive on the phone app.' : !PUSH ? 'Pushed notifications aren’t set up in this version yet.' : pushOn ? 'These arrive even when Family Hub is closed.' : 'Allow notifications for Family Hub in your phone’s settings to get these.'}</p>
-   ${c('payday','Payday plan when a paycheque lands')}${c('chat','Messages in the shared Ask AI chat')}${c('bank','New bank transactions')}
-   <label class="f" style="margin-left:34px"><span>Only purchases of at least ($)</span><input name="p_min" type="number" step="any" inputmode="decimal" value="${esc(p.bankMin)}"></label>
+   ${c('chat','Messages in the shared Ask AI chat')}
    ${c('ideas','Morning money ideas from the assistant')}${c('alerts','Bill went up or possible double charge')}
    ${PUSH ? '<div class="acts"><button type="button" class="btn sm ghost" data-act="pushtest">Send a test notification</button></div>' : ''}`;
 }
@@ -3907,11 +3859,7 @@ function openHub(id){
   checkClaude(); loadPhoneCal(true);
   if (ls.get('fh-notif', true)) askNotif();
   setupPush();
-  // Webhooks keep the hub current; this is a light backup pull when the app is opened.
-  setTimeout(autoBankSync, 5000);
 }
-function autoBankSync(){ if (Date.now() - ls.get('fh-banksync', 0) < 15*60e3) return; ls.set('fh-banksync', Date.now()); bankSync(false); }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState==='visible' && hid) autoBankSync(); });
 async function startFor(user){
   me = user;
   try { const u = await getDoc(doc(fs,'users',user.uid)); const h = u.exists() ? u.data().household : null; if (h) openHub(h); else joinView(); }

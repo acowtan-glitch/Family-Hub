@@ -4,7 +4,7 @@ compatibility_date = "2026-11-01"
 account_id = "c9a97d2203fdba318f1763228ba7377b"
 workers_dev = true
 
-# Backup sync in case a Plaid webhook is missed.
+# Daily money review; also cuts any leftover (retired) Plaid bank link once.
 [triggers]
 crons = ["17 */6 * * *"]
 
@@ -16,7 +16,7 @@ binding = "AI"
 FIREBASE_PROJECT = "family-hub-ec46c"
 FIREBASE_API_KEY = "AIzaSyDZ__P0OPvBgiM8X7kZwP8xC7xKSMRbpHM"
 PLAID_ENV = "production"
-# Secrets (set by GitHub Actions): PLAID_CLIENT_ID, PLAID_SECRET, FIREBASE_SERVICE_ACCOUNT
+# Secrets (set by GitHub Actions): FIREBASE_SERVICE_ACCOUNT; PLAID_* only for retiring old bank links
 
 # Test copy for ai/** branches (deployed by CI with --env test): same code and secrets, no schedule, so branch test
 # builds can try Worker changes without touching the live Worker.

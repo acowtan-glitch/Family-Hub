@@ -7,7 +7,7 @@ Code patterns, build/release details and the phone testing workflow. Linked from
   wrapped by Capacitor 9 (`android/`, appId `com.familyhub.app`).
 - Data: Firebase Firestore, household doc `households/{hid}` + collections listed in `COLLS` in main.js
   (each is live-synced into `S[coll]`). `private/` docs are write-only for members (`firestore.rules`).
-- Cloudflare Worker `family-hub-bank` (`worker/`): Plaid bank sync, free AI (Workers AI
+- Cloudflare Worker `family-hub-bank` (`worker/`): no bank link (Plaid retired 2026-12-12), free AI (Workers AI
   `@cf/google/gemma-4-26b-a4b-it`, `ai.js`), `/claude` relay (user's own Anthropic key from Firestore
   `private/ai`, member-checked, 20 MB cap), `/flyers` (Flipp search, 6 h cache), push (`push.js`).
 

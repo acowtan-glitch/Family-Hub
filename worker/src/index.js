@@ -1,11 +1,9 @@
-// Family Hub bank sync: connects bank accounts through Plaid and writes new transactions into the household's hub.
-// Plaid keys and bank access tokens live only here and in a Firestore collection the app can't read.
+// Family Hub server: AI relay, photos, recipes, push and the daily money review for the household's hub.
+// The old Plaid bank link is retired (see retirePlaid); keys stay only here, never in the app.
 import * as AI from './ai.js';
 import * as Push from './push.js';
 import { importRecipe, mealdb, RecipeFail } from './recipes.js';
-import { paydayPlan, debtNow } from '../../src/plan.js';
-import { BENEFIT_RE } from '../../src/money.js';
-import { ALL_CATS, ruleCategory, canonName, titleCase, payeeKey, PAY_RE, nextDue, dayDiff, ymd, billForPayment, sameMoney, twinFix, isRefundText, ownTransferPairs } from '../../src/shared.js';
+import { ymd } from '../../src/shared.js';
 
 const J = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' } });
 const CLAUDE_CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, OPTIONS',
@@ -74,7 +72,6 @@ async function commit(env, writes){
   for (let i = 0; i < writes.length; i += 400)
     await fsFetch(env, `${fsBase(env)}:commit`, { method:'POST', body:JSON.stringify({ writes:writes.slice(i, i+400) }) });
 }
-const setW = (env, path, data) => ({ update:{ name:docName(env, path), fields:toF(data) } });
 const mergeW = (env, path, data) => ({ update:{ name:docName(env, path), fields:toF(data) }, updateMask:{ fieldPaths:Object.keys(data).map(k => /^[A-Za-z_][A-Za-z_0-9]*$/.test(k) ? k : '`'+k+'`') } });
 const delW = (env, path) => ({ delete:docName(env, path) });
 
@@ -104,179 +101,24 @@ async function member(env, req, hid){
   return uid;
 }
 
-// ---------- Plaid ----------
-async function plaid(env, path, body){
-  const r = await fetch(`https://${env.PLAID_ENV||'production'}.plaid.com${path}`, { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({ client_id:env.PLAID_CLIENT_ID, secret:env.PLAID_SECRET, ...body }) });
-  const j = await r.json();
-  if (!r.ok){ const e = new Fail(j.display_message || j.error_message || 'Bank connection error', 502); e.code = j.error_code; throw e; }
-  return j;
-}
-
-// Plaid's own category, used when our rules don't recognise the payee.
-function plaidCategory(t, kind){
-  const p = t.personal_finance_category?.primary || '', d = t.personal_finance_category?.detailed || '';
-  if (kind === 'income') return d === 'INCOME_WAGES' ? 'Paycheque' : d === 'INCOME_INTEREST_EARNED' ? 'Interest' : /REFUND|RETURN/.test(d) ? 'Refunds' : 'Gifts & other income';
-  if (d === 'FOOD_AND_DRINK_GROCERIES') return 'Groceries';
-  if (d === 'RENT_AND_UTILITIES_RENT') return 'Housing';
-  if (d === 'GENERAL_SERVICES_INSURANCE') return 'Insurance';
-  return ({ FOOD_AND_DRINK:'Dining', TRANSPORTATION:'Transport', TRAVEL:'Transport', RENT_AND_UTILITIES:'Utilities', LOAN_PAYMENTS:'Debt & loans', MEDICAL:'Health', PERSONAL_CARE:'Health',
-    ENTERTAINMENT:'Entertainment', GENERAL_MERCHANDISE:'Shopping', HOME_IMPROVEMENT:'Shopping' })[p] || 'Other';
-}
-const OWN_TRANSFER = /^TRANSFER_(IN|OUT)_(ACCOUNT_TRANSFER|SAVINGS|INVESTMENT_AND_RETIREMENT_FUNDS)$/;
-// Card purchases sometimes come through with only a generic label; then the store name is in the original description.
-const GENERIC = /^(prepaid card|prepaid card purchase|visa debit|debit card|card purchase|purchase|pos purchase|point of sale|interac purchase|mastercard|wealthsimple card)$/i;
-const cleanOrig = s => String(s||'').replace(/^(prepaid card|card purchase|pos|purchase)\s*[-:*]?\s*/i, '').replace(/\s+#?\d{3,}.*$/, '').replace(/\s+(ON|QC|BC|AB|MB|SK|NS|NB|NL|PE)(\s+CA[N]?)?$/i, '').replace(/\s{2,}/g, ' ').trim();
-function payeeOf(t){
-  const cp = (t.counterparties||[]).find(c => c.name && c.type !== 'financial_institution' && !GENERIC.test(c.name.trim()));
-  for (const c of [t.merchant_name, cp?.name, cleanOrig(t.original_description), t.name]) if (c && !GENERIC.test(String(c).trim())) return String(c).trim();
-  return '';
-}
-// Everything Plaid sent that could name the store, shown under "From your bank" when you tap a transaction.
-function bankDetails(t){
-  const s = v => v == null ? '' : String(v).slice(0, 120), d = {};
-  const add = (k, v) => { v = s(v); if (v) d[k] = v; };
-  add('Description', t.name); add('Merchant', t.merchant_name); add('Original description', t.original_description); add('Website', t.website);
-  (t.counterparties||[]).forEach((c, i) => add(`Counterparty ${i+1}`, [c.name, c.type].filter(Boolean).join(' · ')));
-  for (const [k, v] of Object.entries(t.payment_meta||{})) add(`Payment ${k.replace(/_/g,' ')}`, v);
-  const loc = t.location || {}; add('Location', [loc.address, loc.city, loc.region, loc.postal_code, loc.store_number && `store ${loc.store_number}`].filter(Boolean).join(', '));
-  add('Channel', t.payment_channel); add('Plaid category', t.personal_finance_category && `${t.personal_finance_category.detailed} (${t.personal_finance_category.confidence_level||'?'})`);
-  add('Transaction code', t.transaction_code); if (t.merchant_entity_id) d['Merchant ID'] = 'yes';
-  return d;
-}
-function toTxn(t, accounts){
-  const kind = t.amount > 0 ? 'expense' : 'income';
-  const payee = payeeOf(t), generic = !payee, raw = payee || 'Card purchase';
-  const low = `${payee} ${t.original_description||''}`.toLowerCase();
-  let category = kind === 'expense' ? ruleCategory(low).category : null;
-  // Plaid's guess is unreliable when it only saw a generic label, so leave those as Other for you (or a statement import) to fix.
-  if ((!category || category === 'Other') && !generic) category = plaidCategory(t, kind);
-  if (kind === 'income' && PAY_RE.test(low)) category = 'Paycheque';
-  else if (kind === 'income' && BENEFIT_RE.test(String(t.original_description || t.name || '').replace(/\s*-\s*direct deposit$/i, ''))) category = 'Government benefits';
-  if (!category) category = kind === 'income' ? 'Gifts & other income' : 'Other';
-  if (!ALL_CATS.includes(category)) category = kind === 'income' ? 'Gifts & other income' : 'Other';
-  return { date:t.authorized_date || t.date, amount:Math.round(Math.abs(t.amount)*100)/100, kind, category,
-    note:String(canonName(low) || (/[a-z]/.test(raw) ? raw : titleCase(String(raw).toLowerCase()))).slice(0,80), source:'bank', bank:t.transaction_id, ...(generic ? { generic:true } : {}), desc:String(t.original_description || t.name || '').slice(0,80), plaid:bankDetails(t),
-    pending:!!t.pending, account:accounts[t.account_id] || '', by:'bank', updated:Date.now() };
-}
-
-// Pull everything new for one connected bank and write it into the hub.
-async function syncItem(env, item){
-  const { hid } = item, start = item.v === 5 ? (item.cursor || '') : ''; let cursor = start, added = [], modified = [], removed = [], accounts = {}, balances = {};
-  for (let n = 0; n < 50; n++){
-    let j;
-    try { j = await plaid(env, '/transactions/sync', { access_token:item.access_token, cursor:cursor || undefined, count:500, options:{ include_personal_finance_category:true, include_original_description:true } }); }
-    catch (e){
-      if (e.code === 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION'){ cursor = start; added = []; modified = []; removed = []; continue; }
-      if (/ITEM_LOGIN_REQUIRED|PENDING_EXPIRATION|ACCESS_NOT_GRANTED|ITEM_NOT_FOUND/.test(e.code||'')) await commit(env, [mergeW(env, `households/${hid}/banks/${item.id}`, { status:'relink', error:e.message })]);
-      throw e;
+// ---------- Plaid (retired) ----------
+// The bank link was removed: Family Hub now gets money from the phone's bank alerts and statement imports.
+// Any bank link still stored is cut at Plaid's side and deleted on the next scheduled run, then this does nothing.
+async function retirePlaid(env){
+  const items = await runQuery(env, '', { from:[{ collectionId:'plaidItems' }] }).catch(() => []);
+  for (const it of items){
+    if (it.access_token && env.PLAID_SECRET){
+      const r = await fetch(`https://${env.PLAID_ENV||'production'}.plaid.com/item/remove`, { method:'POST', headers:{ 'content-type':'application/json' },
+        body:JSON.stringify({ client_id:env.PLAID_CLIENT_ID, secret:env.PLAID_SECRET, access_token:it.access_token }) }).catch(() => null);
+      const j = r ? await r.json().catch(() => ({})) : {};
+      // keep it for the next run unless Plaid confirmed (or the link is already gone there)
+      if (!r || (!r.ok && !/ITEM_NOT_FOUND|INVALID_ACCESS_TOKEN/.test(j.error_code || ''))) continue;
     }
-    (j.accounts||[]).forEach(a => { accounts[a.account_id] = a.name + (a.mask ? ` ••${a.mask}` : '');
-      balances[a.account_id] = { name:accounts[a.account_id], type:a.type||'', subtype:a.subtype||'', current:a.balances?.current ?? null, available:a.balances?.available ?? null, at:Date.now() }; });
-    added.push(...j.added); modified.push(...j.modified); removed.push(...j.removed); cursor = j.next_cursor;
-    if (!j.has_more) break;
+    await commit(env, [delW(env, `plaidItems/${it.id}`), ...(it.hid ? [delW(env, `households/${it.hid}/banks/${it.id}`)] : [])]);
   }
-  const writes = [], tpath = id => `households/${hid}/txns/bank_${id}`;
-  // Leave out money moving between your own accounts: Plaid's transfer label, Wealthsimple's own wording,
-  // or a matching out/in pair (same amount, within 2 days, both legs labelled transfer) across two connected accounts.
-  const all = [...added, ...modified], wsOwn = /^(transfer (in|out)( from| to)?\b|transfer\b(?!.*e-?transfer))/i, pair = ownTransferPairs(all);
-  const fresh = all.filter(t => t.amount < 0 && PAY_RE.test(`${t.name||''} ${t.merchant_name||''} ${t.original_description||''}`) || !OWN_TRANSFER.test(t.personal_finance_category?.detailed || '') && !wsOwn.test(String(t.name||'').trim()) && !pair.has(t.transaction_id));
-  // Transfers saved before this check was added get cleaned up too.
-  for (const t of all) if (!fresh.includes(t)) writes.push(delW(env, tpath(t.transaction_id)));
-  // Skip anything already in the hub from a statement import or typed in by hand (same amount within 3 days).
-  let existing = [];
-  if (fresh.length){
-    const since = fresh.reduce((m, t) => (t.authorized_date||t.date) < m ? (t.authorized_date||t.date) : m, '9999');
-    existing = (await runQuery(env, `households/${hid}`, { from:[{ collectionId:'txns' }], where:{ fieldFilter:{ field:{ fieldPath:'date' }, op:'GREATER_THAN_OR_EQUAL', value:{ stringValue:ymd(new Date(new Date(since).getTime() - 4*864e5)) } } } }))
-  }
-  const mine = new Map(existing.filter(x => x.source === 'bank').map(x => [x.id, x]));
-  // Pending copies caught from the phone's bank alerts: the bank's record replaces them (it's the settled one).
-  const alerts = existing.filter(x => x.source === 'notif');
-  existing = existing.filter(x => x.source !== 'bank' && x.source !== 'notif');
-  const used = new Set(), bills = fresh.length ? await runQuery(env, `households/${hid}`, { from:[{ collectionId:'bills' }] }) : [], billWrites = new Map();
-  let count = 0; const news = [];
-  for (const t of fresh){
-    const x = toTxn(t, accounts);
-    if (t.pending_transaction_id) writes.push(delW(env, tpath(t.pending_transaction_id)));
-    // an alert for the same money names the row; a refund alert turns the feed's "purchase" into money back
-    const al = alerts.find(a => !used.has(a.id) && sameMoney({ ...a, refund:a.refund || isRefundText(a.alertText) }, x) && dayDiff(a.date, x.date) >= -1 && dayDiff(a.date, x.date) <= 7);
-    if (al){ used.add(al.id); writes.push(delW(env, `households/${hid}/txns/${al.id}`));
-      x.alertId = al.id;
-      const vague = !x.note || x.generic || /^(pos|visa|debit|purchase|point of sale|interac|card|payment|bill payment|pre-?authori[sz]ed|prepaid)\b/i.test(x.note);
-      Object.assign(x, twinFix({ ...x, generic:vague }, { note:al.merchant || '', kind:al.kind, category:al.category })); }
-    // the settled record keeps the alert link its pending version had (so a bill the alert marked paid isn't moved twice)
-    const alId = al?.id || (t.pending_transaction_id && mine.get(`bank_${t.pending_transaction_id}`)?.alertId) || ''; if (alId) x.alertId = alId;
-    const m = existing.find(e => !used.has(e.id) && sameMoney({ ...e, refund:e.category === 'Refunds' || isRefundText(e.note) }, x) && Math.abs(dayDiff(e.date, x.date)) <= 3);
-    if (m){ used.add(m.id); writes.push(delW(env, tpath(t.transaction_id))); continue; }
-    // what the family (or a statement/alert) fixed on this row stays: name, category and money in/out.
-    // A posted record replaces its pending version under a new id, so the fixes carry over from that one too.
-    const prev = mine.get(`bank_${t.transaction_id}`), prevP = t.pending_transaction_id && mine.get(`bank_${t.pending_transaction_id}`);
-    const kept = prev?.edited ? prev : prevP?.edited ? prevP : null;
-    if (kept && !al){ x.note = kept.note; x.category = kept.category; x.kind = kept.kind || x.kind; x.edited = true; x.generic = !!kept.generic && x.generic; if (kept.refund) x.refund = true; if (kept.dateFixed){ x.date = kept.date; x.dateFixed = true; } }
-    writes.push(setW(env, tpath(t.transaction_id), x)); if (!prev){ count++; if (dayDiff(x.date, ymd(new Date())) <= 3) news.push(x); }
-    // A posted payment that matches a bill moves the bill to its next due date.
-    if (x.kind === 'expense' && !x.pending){
-      const b = billForPayment(bills.filter(b => !billWrites.has(b.id)), x);
-      // a bill the phone already marked paid from this same alert isn't moved a second time
-      if (b && !billWrites.has(b.id) && !(alId && b.alertPaid === alId) && (!b.lastPaid || b.lastPaid < x.date)){
-        const upd = b.repeat && b.repeat !== 'none' ? { due:nextDue(b.due, b.repeat), lastPaid:x.date } : { paidOn:x.date };
-        billWrites.set(b.id, mergeW(env, `households/${hid}/bills/${b.id}`, { ...upd, updated:Date.now() }));
-      }
-    }
-  }
-  for (const r of removed) writes.push(delW(env, tpath(r.transaction_id)));
-  writes.push(...billWrites.values());
-  writes.push(mergeW(env, `plaidItems/${item.id}`, { cursor, v:5 }));
-  writes.push(mergeW(env, `households/${hid}/banks/${item.id}`, { status:'ok', error:'', lastSync:Date.now(), ...(Object.keys(accounts).length ? { accounts:Object.values(accounts), balances:Object.values(balances) } : {}) }));
-  await commit(env, writes);
-  // Tell the family about new money moving (each person picks what they hear about in Settings).
-  // Skipped on the first sync of a new bank, which brings months of history.
-  if (news.length && start){
-    const pay = news.filter(t => t.kind === 'income' && (t.category === 'Paycheque' || PAY_RE.test(t.note || '')));
-    for (const m of Push.bankMessage(news.filter(t => !pay.includes(t)))) await Push.send(env, FS, hid, { ...m, except:item.quiet }).catch(() => {});
-    for (const t of pay) await paydayPush(env, hid, t).catch(() => {});
-  }
-  return { added:count, removed:removed.length, billsPaid:billWrites.size };
-}
-const itemsOf = (env, hid) => runQuery(env, '', { from:[{ collectionId:'plaidItems' }], where:{ fieldFilter:{ field:{ fieldPath:'hid' }, op:'EQUAL', value:{ stringValue:hid } } } });
-async function syncAll(env, items, quiet){
-  if (quiet) items = items.map(i => ({ ...i, quiet }));
-  const out = { added:0, removed:0, billsPaid:0, errors:[] };
-  for (const it of items){ try { const r = await syncItem(env, it); out.added += r.added; out.removed += r.removed; out.billsPaid += r.billsPaid; } catch (e){ out.errors.push(`${it.institution||'Bank'}: ${e.message}`); } }
-  return out;
+  return items.length;
 }
 
-// A paycheque landed: work out where it goes and tell the family.
-const REPS = { weekly:1, biweekly:1, monthly:1 };
-async function paydayPush(env, hid, t){
-  const home = await getDoc(env, `households/${hid}`); if (!home) return;
-  const today = ymd(new Date()), ps = home.pays || [{ name:'Egar Tool & Die', repeat:'weekly' }];
-  const p = ps.find(x => payeeKey(x.name) === payeeKey(t.note)) || ps[0] || { repeat:'weekly' }, repeat = REPS[p.repeat] ? p.repeat : 'weekly';
-  const q = c => runQuery(env, `households/${hid}`, { from:[{ collectionId:c }] }).catch(() => []);
-  const [bills, debts, goals, gifts] = await Promise.all([q('bills'), q('debts'), q('goals'), q('gifts')]);
-  const since = debts.reduce((m, d) => d.asOf && d.asOf < m ? d.asOf : m, today);
-  const txns = debts.length ? await runQuery(env, `households/${hid}`, { from:[{ collectionId:'txns' }], where:{ fieldFilter:{ field:{ fieldPath:'date' }, op:'GREATER_THAN', value:{ stringValue:since } } } }).catch(() => []) : [];
-  const caps = debts.map(d => ({ keys:[payeeKey(d.name), d.billName ? payeeKey(d.billName) : ''].filter(Boolean), left:debtNow(d, txns, today) }));
-  const plan = paydayPlan({ amount:+t.amount, paid:t.date, next:nextDue(t.date, repeat), repeat, bills, caps, goals:goals.filter(g => +g.per > 0 && (+g.saved || 0) < (+g.target || 0)), extras:giftExtras(home, gifts, today), today });
-  const $ = n => '$' + Math.round(n).toLocaleString('en-CA');
-  const body = plan.left >= 0 ? `Bills before next payday ${$(plan.due)} · set aside ${$(plan.save + plan.goals)} · safe to spend ${$(plan.left)} (about ${$(plan.perDay)} a day)`
-    : `Bills and set-asides need ${$(plan.total)}, ${$(-plan.left)} more than this cheque. Open the plan to see what can wait.`;
-  await Push.send(env, FS, hid, { kind:'payday', tab:'today', tag:'payday', title:`Payday: $${(+t.amount).toFixed(2)} from ${t.note}`, body });
-}
-// Gifts still to buy, as planned spending before each occasion.
-function giftExtras(home, gifts, today){
-  const by = {};
-  for (const g of gifts){ const o = g.occasion || 'Christmas'; (by[o] ||= []).push(g); }
-  return Object.entries(by).map(([o, gs]) => {
-    const due = occasionDate(o, gs, today), bought = gs.filter(g => g.bought).reduce((a, g) => a + (+g.price || 0), 0);
-    const todo = gs.filter(g => !g.bought).reduce((a, g) => a + (+g.price || 0), 0), budget = +(home.giftBudget || {})[o] || 0;
-    return { label:`${o} gifts`, amount:Math.max(todo, budget - bought, 0), due };
-  }).filter(e => e.due && e.due >= today && e.amount > 0);
-}
-function occasionDate(o, gs, today){
-  const d = gs.map(g => g.when).filter(Boolean).sort()[0]; if (d) return d;
-  if (/christmas/i.test(o)){ const y = (o.match(/20\d\d/) || [])[0] || today.slice(0, 4); return `${y}-12-25`; }
-  return '';
-}
 // The daily review, then a push for anything new: alerts first (they can cost money), then the ideas.
 async function reviewAndTell(env, hid, only){
   const r = await AI.reviewHousehold(env, FS, hid); if (!r) return r;
@@ -314,21 +156,7 @@ async function handle(req, env, ctx){
   if (req.method !== 'POST') throw new Fail('Not found', 404);
   const body = await req.json().catch(() => ({}));
 
-  // Plaid tells us when there's something new: just sync that item (the webhook carries no data we trust).
-  if (path === '/webhook'){
-    if (body.item_id && /^[A-Za-z0-9_-]{10,100}$/.test(body.item_id)){
-      const it = await getDoc(env, `plaidItems/${body.item_id}`);
-      if (it){
-        if (body.webhook_type === 'ITEM' && /ERROR|PENDING_EXPIRATION|PENDING_DISCONNECT/.test(body.webhook_code||'')) await commit(env, [mergeW(env, `households/${it.hid}/banks/${it.id}`, { status:'relink', error:body.error?.display_message || 'Reconnect this bank' })]);
-        else ctx.waitUntil(syncItem(env, it).catch(() => {}));
-      }
-    }
-    return J({ ok:true });
-  }
-
   const hid = String(body.hid||''), uid = await member(env, req, hid);
-  // The test copy (ai/** branches) shares the live Plaid and Firestore: it must never point a bank's webhook at itself.
-  if (env.TEST_WORKER && ['/link-token', '/exchange', '/relinked', '/remove'].includes(path)) throw new Fail('Bank linking is off in test builds. Use the released app.', 403);
   // Memories: photos in R2 under the household id; only members get here (checked above). JPEG only, base64 in JSON.
   if (['/photo-put', '/photo-get', '/photo-del'].includes(path)){
     if (!env.PHOTOS) throw new Fail('Photo storage is not set up yet.', 503);
@@ -356,22 +184,6 @@ async function handle(req, env, ctx){
     const spot = j.name || a.park || a.leisure || a.amenity || a.tourism || a.shop || a.attraction || '';
     const town = a.city || a.town || a.village || a.municipality || a.county || '';
     return J({ ok:true, place:[spot, town].filter(Boolean).join(', ') || a.state || '', town });
-  }
-  if (path === '/link-token'){
-    let access_token;
-    if (body.item){ const it = await getDoc(env, `plaidItems/${body.item}`); if (!it || it.hid !== hid) throw new Fail('Bank not found', 404); access_token = it.access_token; }
-    const j = await plaid(env, '/link/token/create', { client_name:'Family Hub', language:'en', country_codes:['CA'], user:{ client_user_id:uid },
-      webhook:`${url.origin}/webhook`, ...(access_token ? { access_token, ...(body.pick ? { update:{ account_selection_enabled:true } } : {}) } : { products:['transactions'], transactions:{ days_requested:180 } }) });
-    return J({ link_token:j.link_token });
-  }
-  if (path === '/exchange'){
-    if (!/^public-/.test(body.public_token||'')) throw new Fail('Missing bank token');
-    const j = await plaid(env, '/item/public_token/exchange', { public_token:body.public_token });
-    const institution = String(body.institution||'Bank').slice(0,60);
-    await commit(env, [setW(env, `plaidItems/${j.item_id}`, { hid, uid, access_token:j.access_token, cursor:'', institution, at:Date.now() }),
-      setW(env, `households/${hid}/banks/${j.item_id}`, { institution, by:uid, at:Date.now(), status:'syncing', lastSync:0, accounts:[] })]);
-    const r = await syncAll(env, [{ id:j.item_id, hid, access_token:j.access_token, cursor:'', institution }]);
-    return J({ ok:true, ...r });
   }
   // Family Hub AI: the app runs the conversation and makes the changes itself; this relays model calls
   // (so the model and allowance stay on your Cloudflare account) and reads web pages for it.
@@ -425,7 +237,6 @@ async function handle(req, env, ctx){
   }
   if (path === '/web') return J({ ok:true, ...(await AI.readPage(body.url)) });
   if (path === '/review'){ const h = await getDoc(env, `households/${hid}`); if (h?.review?.date) await commit(env, [mergeW(env, `households/${hid}`, { review:{ ...h.review, date:'' } })]); const r = await reviewAndTell(env, hid, uid) || {}; return J({ ok:true, ideas:r.ideas, alerts:r.alerts }); }
-  if (path === '/sync') return J({ ok:true, ...(await syncAll(env, await itemsOf(env, hid), uid)) });
   if (path === '/notify-chat'){
     const text = String(body.text||'').slice(0, 240); if (!text) throw new Fail('Nothing to send');
     const h = await getDoc(env, `households/${hid}`), name = String(h?.names?.[uid] || 'Your partner').split(' ')[0];
@@ -460,13 +271,6 @@ async function handle(req, env, ctx){
     return J({ ok:true, loan:out, by:r.label || '' });
   }
   if (path === '/push-test') return J({ ok:true, ...(await Push.send(env, FS, hid, { kind:'test', title:'Family Hub', body:'Notifications are working on this phone.', only:uid })) });
-  if (path === '/relinked'){ const it = await getDoc(env, `plaidItems/${body.item}`); if (!it || it.hid !== hid) throw new Fail('Bank not found', 404); return J({ ok:true, ...(await syncAll(env, [it])) }); }
-  if (path === '/remove'){
-    const it = await getDoc(env, `plaidItems/${body.item}`); if (!it || it.hid !== hid) throw new Fail('Bank not found', 404);
-    await plaid(env, '/item/remove', { access_token:it.access_token }).catch(() => {});
-    await commit(env, [delW(env, `plaidItems/${it.id}`), delW(env, `households/${hid}/banks/${it.id}`)]);
-    return J({ ok:true });
-  }
   throw new Fail('Not found', 404);
 }
 
@@ -477,8 +281,10 @@ export default {
     finally { ctx.waitUntil(flushFs(env).catch(() => {})); }
   },
   async scheduled(event, env, ctx){
-    const items = await runQuery(env, '', { from:[{ collectionId:'plaidItems' }] });
-    // Sync banks first, then the once-a-day review for each household (skips if already done today).
-    ctx.waitUntil(syncAll(env, items).then(async () => { for (const hid of [...new Set(items.map(i => i.hid))]) await reviewAndTell(env, hid).catch(() => {}); }).finally(() => flushFs(env, true).catch(() => {})));
+    // Cut any bank link left from before, then the once-a-day review for each household (skips if already done today).
+    ctx.waitUntil(retirePlaid(env).catch(() => {}).then(async () => {
+      const homes = await runQuery(env, '', { from:[{ collectionId:'households' }] }).catch(() => []);
+      for (const h of homes) await reviewAndTell(env, h.id).catch(() => {});
+    }).finally(() => flushFs(env, true).catch(() => {})));
   },
 };

@@ -63,8 +63,9 @@ test('statement date wins over the bank feed date, only when asked', () => {
   assert.deepEqual(twinFix({ ...bank, date:'2026-01-01', generic:false, note:'Coffee Shop', category:'Dining' }, st, { date:true }), {});
 });
 
-test('pending rows are kept out of totals', () => {
-  assert.equal(isPendingTx({ source:'notif' }), true);
+test('pending rows are kept out of totals; phone alerts count now that the bank link is gone', () => {
+  assert.equal(isPendingTx({ source:'notif' }), false);
+  assert.equal(isPendingTx({ source:'notif', pending:true }), false);
   assert.equal(isPendingTx({ source:'bank', pending:true }), true);
   assert.equal(isPendingTx({ source:'bank', pending:false }), false);
   assert.equal(isPendingTx({ source:'statement' }), false);

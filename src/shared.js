@@ -183,7 +183,9 @@ export const sameMoney = (r, t) => Math.abs((+t.amount||0) - (+r.amount||0)) < 0
   && (t.kind === r.kind || (r.kind === 'income' && !!r.refund && t.kind === 'expense' && !!t.generic));
 // The fields to write on bank row t from named record r ({note, category, kind}).
 // Not posted yet: a bank-app alert or the bank's own pending record. Shown, but kept out of the month's totals.
-export const isPendingTx = t => t.source === 'notif' || (t.source === 'bank' && !!t.pending);
+// Bank alerts caught on the phone are the record now (the bank link is gone), so they count; only the old
+// bank feed's pending rows wait.
+export const isPendingTx = t => t.source === 'bank' && !!t.pending;
 // The bank feed's label when it had no store name (kept even after someone picked a category by hand).
 export const isGenericNote = s => /^\s*card purchase\s*$/i.test(String(s || ''));
 export function twinFix(t, r, opt = {}){
