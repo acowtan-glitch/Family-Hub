@@ -2,6 +2,12 @@
 
 Newest first. 2-4 lines per task: what changed, where, how it was verified. Archived decisions at the bottom.
 
+## 2026-12-12 - Family Hub 2 test build (branch ai/rebuild, prerelease)
+- New bottom bar (Today, Calendar, +, Money, Ask AI); More moved to the header; one quick-add sheet with chips + voice.
+- Today: plan first, Everyone / Mine / partner filter, colour stripe per person, ideas folded into one row.
+- Android: home-screen widget (today's plan, no money), long-press shortcuts, familyhub://tab/<name> links.
+- Money card: points to entering today's balance (the old "connect your bank" text predates the Plaid removal).
+
 ## 2026-12-12 Bank link (Plaid) removed
 - The owner removed the live bank connection. Gone: Connect bank / Refresh / Fix / Remove, the bank sync, webhook and
   link routes, and the bank and payday pushes that came from it. Past transactions stay.

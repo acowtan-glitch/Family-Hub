@@ -22,8 +22,11 @@ Money numbers: the bank app is the source of truth; nothing here changes how tot
 5. Phone integration: app shortcuts (long-press the icon: Add, Money, Calendar, Chat), a home-screen widget with
    today's glance, deep links `familyhub://tab/<name>` so routes and shortcuts land directly.
 6. Runs: first paint from the local cache, no blocking work before the shell; time-to-usable measured by routes.
-7. No personal defaults in code (the default employer name is removed).
+7. No personal defaults in code (the default employer name; follow-up with a migration).
 
-## Status
-- [ ] 1 look  - [ ] 2 nav  - [ ] 3 Today  - [ ] 4 two people  - [ ] 5 shortcuts/widget/deep links  - [ ] 6 runs
-- [ ] tests + build  - [ ] prerelease installed on the owner's phone  - [ ] routes saved  - [ ] owner approves -> main
+## Status (2026-12-12)
+- Done on ai/rebuild: 1 look, 2 nav, 3 Today, 4 two people (filter + colours), 5 widget + shortcuts + familyhub://
+  links. Prerelease v171 installed on the owner's phone; phone routes use the direct links (Money 15 s -> 8 s).
+- Measured after: Today 25 tap targets (was 27) with the plan on the first screen; suggestions folded into one row.
+- Open: Money screen simplification (still 71 targets), item 7 (default employer name; needs a data migration so
+  existing pay setups keep working), owner + partner try it, owner approves -> merge to main.

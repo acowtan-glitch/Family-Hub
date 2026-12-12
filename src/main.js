@@ -523,7 +523,7 @@ function todayMoney(){
   if (!w) return `<button class="money card" data-act="goplan" data-v="pay"><span class="big"><b>${esc(fmt0(c.amount))}</b><span>in the bank</span></span></button>`;
   const who = w.pay?.who ? (w.pay.who===me.uid ? 'your' : `${nm(w.pay.who)}’s`) : '';
   const payLine = `Next paycheque ${dayLabel(w.next)}${w.pay ? ` · ${who ? who + ' ' : ''}~${fmt0(w.pay.typical)}` : ''}`;
-  if (!c) return `<button class="money card" data-act="goplan" data-v="pay"><span class="big"><b>${esc(fmt0(w.out))}</b><span>in bills before ${esc(dayLabel(w.next))}</span></span><span class="m">${esc(payLine)} · connect your bank to see what's left</span></button>`;
+  if (!c) return `<button class="money card" data-act="goplan" data-v="forecast"><span class="big"><b>${esc(fmt0(w.out))}</b><span>in bills before ${esc(dayLabel(w.next))}</span></span><span class="m">${esc(payLine)} · tap to enter today's bank balance and see what's left</span></button>`;
   const al = c.from === 'bank' ? alertsSinceBalance() : { xs:[], net:0 }, left = c.amount + al.net - w.out + w.in, big = [...w.bills].sort((a, b) => b.amt - a.amt)[0];
   return `<button class="money card" data-act="goplan" data-v="pay">
     <span class="big"><b${left < 0 ? ' style="color:var(--warn)"' : ''}>${esc(fmt0(Math.abs(left)))}</b><span>${left < 0 ? 'short' : 'left'} by ${esc(dayLabel(w.next).toLowerCase() === 'today' ? 'today' : dayLabel(w.next))}</span></span>
