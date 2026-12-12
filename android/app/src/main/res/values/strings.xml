@@ -4,4 +4,9 @@
     <string name="title_activity_main">Family Hub</string>
     <string name="package_name">com.familyhub.app</string>
     <string name="custom_url_scheme">com.familyhub.app</string>
+    <string name="sc_add">Add anything</string>
+    <string name="sc_money">Money</string>
+    <string name="sc_plan">Calendar</string>
+    <string name="sc_ask">Ask AI</string>
+    <string name="widget_desc">Today\'s plan at a glance, with a quick add button</string>
 </resources>

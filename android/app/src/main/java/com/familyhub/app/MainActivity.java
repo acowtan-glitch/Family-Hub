@@ -18,6 +18,7 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(PhoneCalendarPlugin.class); // read-only phone calendars (Calendar tab)
         registerPlugin(BankNotifPlugin.class); // bank alerts -> pending transactions (Money)
+        registerPlugin(HubWidgetPlugin.class); // home-screen widget (today's plan)
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
         // Android Back: the web app closes an open sheet or returns to Today (window.fhBack);
@@ -33,6 +34,7 @@ public class MainActivity extends BridgeActivity {
             }
         });
         deliverShare(getIntent());
+        deliverOpen(getIntent());
     }
 
     @Override
@@ -40,6 +42,7 @@ public class MainActivity extends BridgeActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         deliverShare(intent);
+        deliverOpen(intent);
     }
 
     // Share -> Family Hub: hand the shared text (a recipe page link) to the web app, which imports it.
@@ -52,6 +55,17 @@ public class MainActivity extends BridgeActivity {
         if (text.length() > 2000) text = text.substring(0, 2000);
         final String js = "(window.fhShare && window.fhShare(" + JSONObject.quote(text) + ")) === true";
         tryShare(js, 40);
+    }
+
+    // familyhub://tab/<name> (shortcuts, widget, routes): open that screen once the web app is ready.
+    private void deliverOpen(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || intent.getData() == null) return;
+        android.net.Uri u = intent.getData();
+        if (!"familyhub".equals(u.getScheme()) || !"tab".equals(u.getHost())) return;
+        String name = u.getLastPathSegment();
+        if (name == null || !name.matches("[a-z]{2,12}")) return;
+        intent.setData(null); // only once
+        tryShare("(window.fhOpen && window.fhOpen(" + JSONObject.quote(name) + ")) === true", 40);
     }
 
     private void tryShare(String js, int left) {

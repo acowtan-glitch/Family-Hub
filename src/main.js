@@ -292,6 +292,23 @@ const PhoneCal = Capacitor.isNativePlatform() ? registerPlugin('PhoneCalendar') 
 // Alerts from bank apps become pending transactions at once; when the bank connection brings in the same amount
 // (same direction, within about a week) the pending one is removed and the bank's settled record stays.
 const BankNotif = Capacitor.isNativePlatform() ? registerPlugin('BankNotif') : null;
+// Home-screen widget: today's plan as plain lines (times + titles, never money), refreshed after Today renders.
+const HubWidget = Capacitor.isNativePlatform() ? registerPlugin('HubWidget') : null;
+let widgetT = null, widgetLast = '';
+function pushWidget(){
+  if (!HubWidget || !me) return; clearTimeout(widgetT);
+  widgetT = setTimeout(() => { try {
+    const ag = agenda(today(), 2, {}), lines = [];
+    for (const [d, xs] of Object.entries(ag)) for (const x of xs){ if (lines.length >= 5) break;
+      const r = x.r || {}, t = r.title || r.name || r.text || ''; if (!t) continue;
+      const when = x.k==='pay' || x.k==='bill' ? '' : r.allDay ? '' : r.time ? t12(r.time) + ' ' : '';
+      lines.push(`${d===today() ? '' : 'Tmrw '}${when}${t}`.trim()); }
+    const left = S.tasks.filter(t => !t.done && t.due && t.due <= today()).length;
+    const title = `Today · ${new Date().toLocaleDateString('en-CA',{weekday:'short',month:'short',day:'numeric'})}${left ? ` · ${left} to do` : ''}`;
+    const key = title + lines.join('|'); if (key === widgetLast) return; widgetLast = key;
+    HubWidget.set({ title, lines: lines.length ? lines : ['Nothing planned today'] }).catch(() => {});
+  } catch {} }, 1200);
+}
 const BANK_PKG = /wealthsimple|\btd\b|\.td|tdbank|rbc|royalbank|cibc|scotia|bmo|tangerine|simplii|desjardins|eqbank|koho|neofinancial|americanexpress|amex|capitalone|pcfinancial|\bpcf\b|nbc|nationalbank|atb|meridian|motusbank|paypal|mogo|brim|rogersbank|triangle|ctfs/i;
 let notifOn = false;
 const notifApps = () => ls.get('fh-notif-apps', {});
@@ -444,8 +461,8 @@ const TABS = [['today','Today','<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v
 const TAB_OF = { pantry:'more', memories:'more' }; // screens reached from More keep More lit
 function mountShell(){
   document.body.classList.remove('noapp');
-  $('app').innerHTML = `<header><div class="hrow"><div><h1 id="hName">Family Hub</h1><div class="sub" id="hSub"></div></div><div class="acts" style="margin:0;flex-wrap:nowrap"><div class="sync"><i class="dot" id="dot"></i><span id="syncT">Syncing</span></div><button class="hbtn" data-act="settings" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button></div></div></header>
-  <main id="view"></main><nav class="tabs" id="tabs">${TABS.map(([id,l,ic]) => `<button class="tab" data-tab="${id}" aria-label="${l}"><svg viewBox="0 0 24 24">${ic}</svg>${l}</button>`).join('')}</nav>
+  $('app').innerHTML = `<header><div class="hrow"><div><h1 id="hName">Family Hub</h1><div class="sub" id="hSub"></div></div><div class="acts" style="margin:0;flex-wrap:nowrap"><button class="btn sm ghost hmore" data-tab="more" aria-label="More"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="1.5"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/></svg></button><div class="sync"><i class="dot" id="dot"></i><span id="syncT">Syncing</span></div><button class="hbtn" data-act="settings" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button></div></div></header>
+  <main id="view"></main><nav class="tabs" id="tabs">${TABS.filter(([id]) => id!=='more').map(([id,l,ic], i) => (i===2 ? `<button class="tab add" data-act="addsheet" aria-label="Add anything"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>` : '') + `<button class="tab" data-tab="${id}" aria-label="${l}"><svg viewBox="0 0 24 24">${ic}</svg>${l}</button>`).join('')}</nav>
   <div class="sheet-bg" id="sheetBg"><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div></div>
   <div class="toast" id="toast"><span id="toastT"></span><button id="toastU" hidden>Undo</button></div>
   <input type="file" id="receipt" accept="image/*" hidden><input type="file" id="orderFile" hidden><input type="file" id="stubFile" accept="image/*" hidden><input type="file" id="loanFile" accept="image/*,application/pdf,.pdf" hidden>
@@ -514,23 +531,40 @@ function todayMoney(){
     <span class="m">${esc(payLine)}${left < 0 && big ? ` · biggest bill: ${esc(big.what)} ${esc(fmt0(big.amt))} ${esc(dayLabel(big.due))}` : ''}</span></button>`;
 }
 // The next few days, money and plans together (paydays and bills included).
+// Two people: show everything, only mine, or only my partner's (shared items always show). Colour per person.
+let whoF = 'all';
+const partner = () => members().find(u => u !== me?.uid);
+const whoOf = x => x.k==='pcal' ? (x.r.mine ? me?.uid : x.r.who) : (x.r?.who || 'both');
+const whoIdx = id => { const i = members().indexOf(id); return i < 0 ? 'b' : String(i); };
+function whoBar(){
+  const p = partner(); if (!p) return '';
+  return `<div class="seg who">${[['all','Everyone'],['me','Mine'],['p',nm(p)+'’s']].map(([v,l]) => `<button class="${whoF===v?'on':''}" data-act="whof" data-v="${v}">${esc(l)}</button>`).join('')}</div>`;
+}
+const whoOk = x => { if (whoF==='all') return true; const w = whoOf(x); if (!w || w==='both') return true; return whoF==='me' ? w===me?.uid : w===partner(); };
+// Suggestions and assistant ideas fold into one row so the plan comes first.
+let foldOpen = false;
+function todayFold(){
+  const inner = todayCards() + todayIdeas(); if (!inner.trim()) return '';
+  const n = (inner.match(/class="(row )?card"/g) || []).length;
+  return `<button class="row card fold" data-act="foldopen"><span class="main"><span class="t">💡 Ideas &amp; reminders</span><span class="m">${foldOpen ? 'Tap to hide' : esc(plural(Math.max(n,1), 'thing')) + ' from your hub and assistant'}</span></span><span class="amt">${foldOpen ? '▲' : '▼'}</span></button>${foldOpen ? inner : ''}`;
+}
 function todayAhead(){
   const ag = agenda(today(), 7, { money:true }), late = S.tasks.filter(t => !t.done && t.due && t.due<today());
   let n = 0, out = '';
-  for (const [d, xs0] of Object.entries(ag)){ const xs = xs0.filter(x => !(x.k==='task' && x.late)); if (!xs.length || n >= 9) continue;
-    out += `<div class="day">${esc(dayLabel(d))}</div><div class="list">${xs.slice(0, 9 - n).map(itemRow).join('')}</div>`; n += xs.length; }
+  for (const [d, xs0] of Object.entries(ag)){ const xs = xs0.filter(x => !(x.k==='task' && x.late) && whoOk(x)); if (!xs.length || n >= 9) continue;
+    out += `<div class="day">${esc(dayLabel(d))}</div><div class="list">${xs.slice(0, 9 - n).map(x => itemRow(x).replace('<button class="row"', `<button class="row" data-who="${whoIdx(whoOf(x))}"`)).join('')}</div>`; n += xs.length; }
   return `${late.length ? `<div class="list">${late.map(t => itemRow({ k:'task', r:t, late:true })).join('')}</div>` : ''}${out || '<div class="card muted">Nothing planned this week.</div>'}`;
 }
 function vToday(){
   const h = new Date().getHours(), g = h<12?'Good morning':h<18?'Good afternoon':'Good evening';
   return `${update?`<a class="update" href="${esc(APK_URL)}">Update available — tap to download version ${esc(update)}</a>`:''}
   <div class="greet"><h2>${g}, ${esc(nm(me.uid))}</h2><span>${esc(new Date().toLocaleDateString('en-CA',{weekday:'long',month:'long',day:'numeric'}))}</span></div>
-  <form class="ask" data-form="quick"><input id="quick" placeholder="Add anything: “dentist Thu 3pm”, “spent $40 gas”" autocomplete="off" aria-label="Tell the hub">${micBtn('quick')}<button class="btn sm">Add</button></form>
+  <button class="addbar" data-act="addsheet"><span>＋</span>Add anything: “dentist Thu 3pm”, “spent $40 gas”</button>
   ${todayMoney()}
-  ${todayCards()}
-  ${todayIdeas()}
   <h2>This week <button class="btn sm ghost" data-act="more" data-v="plan">Calendar</button></h2>
+  ${whoBar()}
   ${todayAhead()}
+  ${todayFold()}
   <details class="brief"${brief?' open':''}><summary>Daily briefing</summary><div class="card"><div class="ai ${brief?'':'load'}" id="briefT">${brief?esc(brief):'A short rundown of today: what’s due, money until payday, and anything to watch.'}</div><div class="acts" style="margin-bottom:0"><button class="btn sm ghost" data-act="brief" ${noAI()?'disabled':''}>${brief?'Refresh':'Get briefing'}</button></div></div></details>`;
 }
 // Debts with today's balance and their next payment date (yours, else the linked bill's, else from the balance date).
@@ -760,6 +794,7 @@ function render(){
   // in a chat: stay pinned to the newest message (on open, after sending, and when one arrives while at the bottom)
   if (tab==='ask' && askView==='chat' && (chatJump || atEnd)){ chatJump = false; requestAnimationFrame(() => scrollTo(0, document.documentElement.scrollHeight)); }
   scheduleReminders();
+  pushWidget();
 }
 
 const backTo = (t, l) => `<button class="back" data-act="more" data-v="${t}">‹ ${esc(l)}</button>`;
@@ -927,6 +962,8 @@ function closeCine(){ if (!cine) return; clearTimeout(cine.t); const el = cine.e
 function openSheet(html){ $('sheet').innerHTML = html; $('sheet').scrollTop = 0; $('sheetBg').classList.add('on'); }
 function closeSheet(){ $('sheetBg')?.classList.remove('on'); }
 // Android Back (MainActivity calls this): close a sheet, then return to Today; false lets the app go to the background.
+window.fhOpen = name => { if (!me) return false; closeSheet(); if (name==='add'){ tab = 'today'; render(); A_open_add(); return true; } if (!['today','plan','money','ask','more'].includes(name)) return false; if (name==='ask') askView = 'list'; tab = name; render(); scrollTo(0,0); return true; };
+const A_open_add = () => document.querySelector('[data-act="addsheet"]')?.click();
 window.fhBack = () => { if (cine){ closeCine(); return true; } if ($('sheetBg')?.classList.contains('on')){ closeSheet(); return true; } if (tab==='ask' && askView==='chat'){ askView = 'list'; render(); scrollTo(0,0); return true; } if (TAB_OF[tab]){ tab = TAB_OF[tab]; render(); scrollTo(0,0); return true; } if (tab !== 'today'){ tab = 'today'; render(); scrollTo(0,0); return true; } return false; };
 function openForm(coll,id,preset){
   const sp = SPEC[coll], rec = id ? S[coll].find(x => x.id===id) : { ...sp.def(), ...(preset||{}) }; if (!rec) return;
@@ -1831,6 +1868,10 @@ document.addEventListener('click', e => {
     pev:()=>openPhoneEvent(id),
     pcalcopy:()=>{ const e = phoneAll().find(x => x.id===id); if (!e) return; closeSheet(); openForm('events', null, { title:e.title, date:e.date, time:e.time||'', notes:e.loc||'' }); },
     more:()=>{ tab = t.dataset.v; render(); scrollTo(0,0); },
+    addsheet:()=>{ openSheet(`<h2>Add anything</h2><form class="ask" data-form="quick"><input id="quick" placeholder="“dentist Thu 3pm”, “spent $40 gas”, “milk”" autocomplete="off" aria-label="Tell the hub" enterkeyhint="done">${micBtn('quick')}<button class="btn sm">Add</button></form><div class="chips">${['Event Thu 3pm','Task: ','Spent $','Groceries: '].map(c => `<button type="button" class="chip" data-act="qchip" data-v="${esc(c)}">${esc(c.replace(/[:$ ]+$/,''))}</button>`).join('')}</div><p class="muted" style="margin-top:8px">Type or speak it the way you'd say it. The hub files it as an event, task, expense or grocery.</p>`); setTimeout(() => $('quick')?.focus(), 80); },
+    qchip:()=>{ const q = $('quick'); if (q){ q.value = t.dataset.v; q.focus(); } },
+    whof:()=>{ whoF = t.dataset.v; render(); },
+    foldopen:()=>{ foldOpen = !foldOpen; render(); },
     planweek:()=>planWeek(weekSlots()), mealswap:()=>{ const [d, s] = [id.slice(0, 10), id.slice(11)]; planWeek([{ date:d, slot:s }], 'Swapping'); },
     meallock:()=>lockMeal(id), meal:()=>openMeal(id), mealdel:()=>{ closeSheet(); removeMeal(id); }, recipes:openRecipes, recipe:()=>openRecipe(id), rtype:()=>openRecipeForm(), rtypein:()=>openRecipeForm(rPending || {}), rsave:saveRecipeDoc,
     redit:()=>openRecipeForm({}, id), rdel:()=>{ if (confirm('Delete this recipe from our library?')){ del('recipes', id); openRecipes(); } },
@@ -1993,7 +2034,7 @@ document.addEventListener('submit', async e => {
     if (!mp.stores.length) mp.stores = DEFAULT_STORES;
     saveHome({ mealPrefs:mp }); closeSheet(); toast('Meal preferences saved');
   } else if (k==='addList'){ addToList($('addList').value); $('addList').value=''; }
-  else if (k==='quick'){ const v = $('quick').value.trim(); if (v){ $('quick').value=''; quick(v); } }
+  else if (k==='quick'){ const v = $('quick').value.trim(); if (v){ $('quick').value=''; closeSheet(); quick(v); } }
   else if (k==='ask'){ const v = $('askI').value.trim(); if (v && busy){ toast('Still answering the last question. Send this one in a moment.'); return; } if (v){ $('askI').value = ''; askAI(v); } }
 });
 let tt; function toast(msg, undo){ const el = $('toast'); if (!el) return; $('toastT').textContent = msg; $('toastU').hidden = !undo; el.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => el.classList.remove('on'), undo?6000:3500); }

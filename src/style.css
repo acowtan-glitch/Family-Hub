@@ -167,3 +167,31 @@ form.ask.dock{position:sticky;bottom:calc(68px + env(safe-area-inset-bottom));z-
 .tog i{display:block;width:22px;height:22px;border-radius:50%;background:var(--card);transition:transform .15s}
 .tog.on{background:var(--hi)}
 .tog.on i{transform:translateX(18px)}
+
+/* ===== Family Hub 2 (2026-12): calmer look, one-thumb navigation, colour per person ===== */
+:root{--p0:light-dark(#2f6fde,#7aa7ff);--p1:light-dark(#d9480f,#ff9466);--pb:light-dark(#8a63d2,#b79cff);
+--r:20px;--shadow:0 1px 2px rgba(16,24,32,.05),0 6px 20px rgba(16,24,32,.06)}
+.card{border-radius:var(--r);box-shadow:var(--shadow);border-color:transparent}
+h2{font-size:16px;letter-spacing:-.01em}
+.money{padding:18px 18px 16px;background:linear-gradient(135deg,var(--band),var(--band2));color:#fff;border:0}
+.money .big b{font-size:34px;color:#fff}.money .big span,.money .m{color:rgba(255,255,255,.82)}
+/* bottom bar: Today, Calendar, (+), Money, Ask AI */
+.tabs{border-top:0;box-shadow:0 -6px 24px rgba(16,24,32,.08);border-radius:22px 22px 0 0}
+.tab{min-height:64px}
+.tab.add{flex:0 0 72px;max-width:72px;justify-content:center}
+.tab.add svg{width:30px;height:30px;stroke:#fff;stroke-width:2.6;background:var(--acc);border-radius:18px;padding:13px;box-sizing:content-box;
+  margin-top:-26px;box-shadow:0 6px 16px color-mix(in srgb,var(--acc) 45%,transparent)}
+.tab.add:active svg{transform:scale(.94)}
+.hmore{width:40px;height:40px;padding:0;display:grid;place-items:center;border-radius:12px;background:var(--soft);min-height:40px}
+.hmore svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:2}
+/* Today */
+.addbar{display:flex;align-items:center;gap:10px;width:100%;min-height:52px;margin:10px 0 2px;padding:0 16px;border:1px dashed var(--line);
+  border-radius:16px;background:var(--card);color:var(--mute);font:inherit;font-size:15px;text-align:left}
+.addbar span{color:var(--acc);font-size:22px;font-weight:800}
+.seg.who{margin:0 0 10px}
+.row[data-who]{border-left:4px solid transparent}
+.row[data-who="0"]{border-left-color:var(--p0)}.row[data-who="1"]{border-left-color:var(--p1)}.row[data-who="b"]{border-left-color:var(--pb)}
+.fold{margin:16px 0 10px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.chip{border:1px solid var(--line);background:var(--soft);color:var(--ink);border-radius:999px;min-height:40px;padding:0 14px;font:inherit;font-weight:700}
+@media (prefers-reduced-motion:no-preference){.sheet{transition:transform .22s cubic-bezier(.2,.8,.2,1)}}

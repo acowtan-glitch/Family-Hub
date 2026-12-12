@@ -22,12 +22,27 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
             <!-- Share -> Family Hub from the browser: imports that recipe page -->
+            <!-- familyhub://tab/<today|plan|money|ask|more|add>: home-screen shortcuts, the widget and phone routes land directly -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="familyhub" android:host="tab" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
             <intent-filter android:label="Add recipe">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <!-- Home-screen widget: today's plan (no money shown) -->
+        <receiver android:name=".TodayWidget" android:exported="false" android:label="Family Hub today">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_today_info" />
+        </receiver>
 
         <!-- Bank alerts -> pending transactions; Android runs it only after the person turns on Notification access -->
         <service
